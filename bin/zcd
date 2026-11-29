@@ -24,9 +24,9 @@
 # uploads to the dist bucket for CI.
 set -eu
 
-ZCD_VERSION="0.1.0"
+ZCD_VERSION="0.1.1"
 ZCD_REPO="Firsak/zero-cent-deploy"
-ZCD_SHA256_x86_64_unknown_linux_musl="3868ad2c088ee106822c57d9eeb0a0cd51c256914838845f6bca65c2b5d17432"
+ZCD_SHA256_x86_64_unknown_linux_musl="3e3776f35a7c7daceb1b2f1082fe1798f0cab3555e2d6b3a132b68ef77a86dad"
 
 die() {
     echo "zcd shim: $*" >&2
