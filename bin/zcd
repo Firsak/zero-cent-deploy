@@ -12,9 +12,9 @@
 #      both files.
 #      A new download keeps this version and the newest other one and removes older ones.
 #   3. A download of the release archive, verified against the sha256 pinned below:
-#      a. public GitHub Releases over HTTPS (works once the repository is public, v0.1);
-#      b. `gh release download` with your gh login (private repository);
-#      c. the GitHub API with ZCD_GITHUB_TOKEN (private repository without gh).
+#      a. public GitHub Releases over HTTPS (anonymous);
+#      b. `gh release download` with your gh login (fallback, e.g. behind a proxy that blocks a.);
+#      c. the GitHub API with ZCD_GITHUB_TOKEN (fallback without gh).
 #      A hash mismatch stops everything: nothing runs and no other source is tried.
 #   4. Nothing worked: the error explains how to build zcd locally and set ZCD_BIN.
 #
@@ -95,13 +95,13 @@ fi
 asset="zcd-cli-$target.tar.xz"
 tag="v$ZCD_VERSION"
 
-# a. Public release asset (anonymous once the repository is public).
+# a. Public release asset (anonymous).
 from_public() { # dest
     command -v curl >/dev/null 2>&1 || return 1
     curl -fsSL -o "$1" "https://github.com/$ZCD_REPO/releases/download/$tag/$asset" 2>/dev/null
 }
 
-# b. gh with the user's own login (private repository).
+# b. gh with the user's own login (fallback).
 from_gh() { # dest
     command -v gh >/dev/null 2>&1 || return 1
     gh release download "$tag" -R "$ZCD_REPO" -p "$asset" -D "$(dirname "$1")" >/dev/null 2>&1
@@ -153,8 +153,8 @@ for source in public gh token; do
     fi
 done
 if [ -z "$got" ]; then
-    die "cannot download $asset ($tag) from $ZCD_REPO. Any one of these fixes it:
-  - gh auth login        (the repository is private until v0.1)
+    die "cannot download $asset ($tag) from $ZCD_REPO (check the network and https://github.com/$ZCD_REPO/releases/tag/$tag). Other ways:
+  - gh auth login        (the shim then downloads with gh)
   - export ZCD_GITHUB_TOKEN=<token that can read $ZCD_REPO>
   - build zcd yourself:  cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
                          export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\""

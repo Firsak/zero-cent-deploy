@@ -120,7 +120,7 @@ schedule = ["17 2 * * 3"]        # five cron fields, always UTC
 
 `zcd ci` plans one Cloud Scheduler job per entry; the build runs without the layer cache. It needs a
 GitHub token that you store yourself with `zcd ci --set-github-token`. Cost, token and the
-`scheduler = "github"` alternative: [README](../README.md#scheduled-rebuilds).
+`scheduler = "github"` alternative: [Scheduled rebuilds](../docs/scheduled-rebuilds.md).
 
 ## Steps
 

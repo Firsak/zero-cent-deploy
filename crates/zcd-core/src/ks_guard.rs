@@ -290,7 +290,7 @@ pub fn unwritable_hint(object: &crate::ports::ObjectName) -> String {
         "Either the bucket is gone (`zcd init` creates it again), or it keeps the object from \
          being replaced: remove a retention policy with `gcloud storage buckets update gs://{0} \
          --clear-retention-period` (a locked one cannot be removed: then the bucket has to be \
-         replaced, see the README), turn off a default event-based hold with `gcloud storage \
+         replaced, see docs/kill-switch.md in the zcd repository), turn off a default event-based hold with `gcloud storage \
          buckets update gs://{0} --no-default-event-based-hold`, and release holds on the \
          object with `gcloud storage objects update gs://{0}/{1} --no-event-based-hold \
          --no-temporary-hold`",
