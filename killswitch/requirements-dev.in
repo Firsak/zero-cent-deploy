@@ -2,8 +2,8 @@
 #   uv pip compile requirements-dev.in --python-version 3.12 --python-platform linux \
 #     -o requirements-dev.txt
 -r requirements.in
-coverage==7.17.3
-hypothesis==6.170.15
+coverage==7.17.5
+hypothesis==6.170.17
 jsonschema==4.26.0
 pytest==9.2.0
 pytest-cov==7.1.0
