@@ -32,7 +32,7 @@ flowchart LR
     direction TB
     v04["v0.4: Beyond GitHub"] --> v05["v0.5: Provider-neutral core"] --> v06["v0.6: AWS"] --> v07["v0.7+: Hosts with built-in limits"]
   end
-  v03 --> v04
+  gc --> next
   classDef done fill:#2da44e,stroke:#1a7f37,color:#ffffff
 ```
 
