@@ -95,7 +95,8 @@ pub(super) fn ar_total(snapshot: &Snapshot) -> Checked {
             parts.join(", ")
         ),
         "deploy once more in each project (`zcd deploy` keeps 2 versions per package) or delete \
-         unused packages with `zcd down <app>`",
+         unused packages with `zcd down <app>`; right after a delete Google lowers the stored size \
+         only over several hours (up to about 12 h), so check again later",
     )])
 }
 

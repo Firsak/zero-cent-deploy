@@ -47,7 +47,7 @@ cache_root="${ZCD_CACHE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zcd}"
 
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) target="x86_64-unknown-linux-musl" ;;
-    *) die "no zcd release for $(uname -s)-$(uname -m) before v0.1 (Linux x86_64 only); build zcd yourself and set ZCD_BIN (see below)
+    *) die "no zcd release for $(uname -s)-$(uname -m) (releases cover Linux x86_64 only); build zcd yourself and set ZCD_BIN (see below)
   cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
   export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\"" ;;
 esac

@@ -13,7 +13,7 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell"]
 # Target platforms to build apps for (Rust target-triple syntax)
-# Linux only until v0.1 (private-repository Actions minutes are limited; macOS minutes cost 10x)
+# Linux x86_64 only for now
 targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"

@@ -8,7 +8,7 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.1.0, the first release.** Linux x86_64 only. Expect breaking changes before 1.0.
+> **Status: 0.1.1, a fix release of the first version.** Linux x86_64 only. Expect breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)

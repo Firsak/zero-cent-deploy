@@ -1,6 +1,6 @@
 //! Kill-switch image, built from sources embedded in the binary.
 //!
-//! Until v0.1 the repository is private, so `zcd init` builds the image locally (`docker
+//! Releases publish no kill-switch image, so `zcd init` builds it locally (`docker
 //! buildx`) from sources embedded in the zcd binary at compile time (`build.rs`) and pushes it
 //! into the project's Artifact Registry repository `zcd-system` in `us-central1` (CI has no
 //! access to it).
