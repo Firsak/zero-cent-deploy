@@ -19,7 +19,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await-macro"] }
 # The machine's time zone for "as of 14:02:31" (already in the build through google-cloud-auth).
-jiff = "0.2.42"
+jiff = "1.0.3"
 sha2 = "0.11.1"
 tokio = { version = "1.54", features = ["net", "rt", "sync", "time"] }
 zcd-core = { path = "../zcd-core" }
