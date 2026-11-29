@@ -24,14 +24,20 @@ run real projects at 0 € for a while.
 
 ```mermaid
 flowchart LR
-  v01["v0.1<br/>Google Cloud"]:::done --> v02["v0.2<br/>Google Cloud hardening"]
-  v02 --> v03["v0.3<br/>Growing past 0 €"]
-  v03 --> v04["v0.4<br/>Code hosting and CI<br/>beyond GitHub"]
-  v04 --> v05["v0.5<br/>Provider-neutral core"]
-  v05 -->|"previous provider: a release<br/>and 30 days of real 0 €"| v06["v0.6<br/>AWS"]
-  v06 -->|"previous provider: a release<br/>and 30 days of real 0 €"| v07["v0.7 and later<br/>Hosts with built-in limits"]
+  subgraph gc["Google Cloud"]
+    direction TB
+    v01["✅ v0.1: Google Cloud"]:::done --> v02["v0.2: Hardening"] --> v03["v0.3: Growing past 0 €"]
+  end
+  subgraph next["After that"]
+    direction TB
+    v04["v0.4: Beyond GitHub"] --> v05["v0.5: Provider-neutral core"] --> v06["v0.6: AWS"] --> v07["v0.7+: Hosts with built-in limits"]
+  end
+  v03 --> v04
   classDef done fill:#2da44e,stroke:#1a7f37,color:#ffffff
 ```
+
+A new provider (AWS, then the hosts with built-in limits) starts only after the previous one has a release
+and 30 days of real 0 €; see [Rules for moving between stages](#rules-for-moving-between-stages).
 
 ## What a provider must offer to be supported
 

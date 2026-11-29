@@ -34,30 +34,23 @@ It has three parts:
 ## How it works
 
 ```mermaid
-flowchart LR
-  you(["You"])
+flowchart TB
+  you(["You, or Claude Code with the zcd plugin<br/>(it asks before any change)"])
+  cli["zcd CLI: plan, then apply"]
+  gha["GitHub Actions: keyless CI"]
   visitors(["Visitors"])
-  subgraph machine["Your machine"]
-    claude["Claude Code<br/>zcd plugin: skill and consent hook"]
-    cli["zcd CLI<br/>plan, apply, audit"]
+  subgraph gcp["One shared Google Cloud project"]
+    hosting["Firebase Hosting: router and CDN"]
+    run["Cloud Run: one service per app"]
+    budget["Budget: 1 unit a month"]
+    ks["Kill switch"]
   end
-  gha["GitHub Actions<br/>keyless CI"]
-  subgraph gcp["Shared Google Cloud project zcd-home-…"]
-    hosting["Firebase Hosting<br/>router and CDN"]
-    apps["Cloud Run<br/>one service per app<br/>europe-west1 by default"]
-    budget["Budget<br/>1 unit a month"]
-    pubsub["Pub/Sub"]
-    ks["Kill switch<br/>Cloud Run, us-central1"]
-  end
-  you -->|"deploy this repo"| claude
-  claude -->|"zcd commands,<br/>asks before changes"| cli
-  you -.->|"or by hand"| cli
-  cli -->|"plans and applies"| gcp
-  gha -->|"push to the deploy branch"| apps
-  visitors --> hosting -->|"path prefix /app/"| apps
-  budget --> pubsub --> ks
-  ks -.->|"at 50 % and 100 %:<br/>close"| apps
-  ks -.->|"disable sites"| hosting
+  you --> cli
+  cli -->|"creates and changes"| gcp
+  gha -->|"deploys on push"| run
+  visitors --> hosting -->|"/app/ path"| run
+  budget -->|"budget messages"| ks
+  ks -.->|"closes at 50 % and 100 %"| run
 ```
 
 `zcd init` creates one shared Google Cloud project (`zcd-home-<6 hex digits>`) with the budget, the kill
