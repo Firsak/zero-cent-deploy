@@ -1,7 +1,7 @@
 # Roadmap
 
 Zero Cent Deploy starts with Google Cloud only. Other providers come **after** the Google Cloud version has
-run real projects at 0 € for a while.
+run every recipe at 0 € for 30 days in a row.
 
 > [!NOTE]
 > This file lists the direction, not commitments or dates.
@@ -37,7 +37,7 @@ flowchart LR
 ```
 
 A new provider (AWS, then the hosts with built-in limits) starts only after the previous one has a release
-and 30 days of real 0 €; see [Rules for moving between stages](#rules-for-moving-between-stages).
+and 30 days in a row at 0 €; see [Rules for moving between stages](#rules-for-moving-between-stages).
 
 ## What a provider must offer to be supported
 
@@ -216,8 +216,9 @@ When the tool has real users, an external security audit is added before major r
 
 ## Rules for moving between stages
 
-- A new provider starts only after the previous one has a release and **30 days of real 0 €** on the maintainer's
-  own projects.
+- A new provider starts only after the previous one has a release and **30 days in a row at 0 €** on the
+  maintainer's live test projects: every recipe deployed, synthetic traffic every 15 minutes, checked per SKU in
+  the billing report. A test that spends money on purpose restarts the count.
 - One provider at a time. A provider's adapters, kill switch and recipes are finished before the next starts.
 - The guarantees stay the same on every provider: plan/apply with a human gate for destructive actions, a
   budget signal, an `audit` that flags anything that can cost money, and tests that never call the cloud.

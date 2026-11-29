@@ -38,5 +38,5 @@ rustix = { version = "1.1.6", features = ["termios", "pty", "fs"] }
 zcd-testkit = { path = "../zcd-testkit" }
 
 [package.metadata.dist]
-# publish = false (private until v0.1) hides the binary from dist unless enabled explicitly.
+# publish = false (zcd is not published to crates.io) hides the binary from dist unless enabled explicitly.
 dist = true
