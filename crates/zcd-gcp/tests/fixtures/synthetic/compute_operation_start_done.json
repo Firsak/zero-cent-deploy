@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "compute#operation",
+    "id": "7890123456789012345",
+    "name": "operation-1794830400000-5f1a2b3c4d5e6-7f8a9b0c-1d2e3f4a",
+    "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+    "operationType": "start",
+    "targetLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro",
+    "targetId": "4567890123456789012",
+    "status": "DONE",
+    "user": "owner@example.com",
+    "progress": 100,
+    "insertTime": "2026-11-20T10:40:00.000-08:00",
+    "startTime": "2026-11-20T10:40:00.100-08:00",
+    "endTime": "2026-11-20T10:40:12.500-08:00",
+    "selfLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/operations/operation-1794830400000-5f1a2b3c4d5e6-7f8a9b0c-1d2e3f4a"
+  }
+}

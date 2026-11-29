@@ -1,0 +1,33 @@
+---
+source: crates/zcd-cli/src/commands/ls.rs
+expression: output.text
+---
+zcd ls: 2 projects, billing month from 2026-11-01T07:00:00Z
+
+PROJECTS
+PROJECT                       HOST      APP   REGION        KILL SWITCH  COST THIS MONTH
+zcd-home-4f2a1c               shared    -     europe-west1  level 0      0.05
+zcd-shop-7b1d2e (incomplete)  isolated  shop  europe-west1  level 0      no data
+
+SERVICES
+PROJECT          SERVICE         REGION        ROLE     INGRESS   MIN-MAX  REVISION                 IMAGE  COLD    URL
+zcd-home-4f2a1c  blog            europe-west1  app      all       0-2      blog-00003-xyz           48 MB  812 ms  https://blog-fake.europe-west1.run.app
+zcd-home-4f2a1c  blog-preview    europe-west1  preview  all       0-1      blog-preview-00002-abc   49 MB  790 ms  https://blog-preview-fake.europe-west1.run.app
+zcd-home-4f2a1c  zcd-dispatch    us-central1   system   internal  0-1      zcd-dispatch-00001-dp    -      -       https://zcd-dispatch-fake.us-central1.run.app
+zcd-home-4f2a1c  zcd-killswitch  us-central1   system   internal  0-1      zcd-killswitch-00001-ks  -      -       https://zcd-killswitch-fake.us-central1.run.app
+
+DOMAINS
+PROJECT          SITE                     RELEASE   DOMAINS                                                         ROUTES
+zcd-home-4f2a1c  zcd-home-4f2a1c          disabled  zcd-home-4f2a1c.web.app, example.com                            /blog → blog
+zcd-home-4f2a1c  zcd-home-4f2a1c-preview  live      zcd-home-4f2a1c-preview.web.app, preview.example.com (pending)  /blog → blog-preview
+
+DATABASES
+KIND  PROJECT          NAME      LOCATION       DETAIL
+vm    zcd-shop-7b1d2e  pg-micro  us-central1-a  RUNNING
+
+WARNINGS
+zcd-shop-7b1d2e: Cloud Run services: permission denied: run.services.list on zcd-shop-7b1d2e
+
+Cost: the highest spend the budget reported this billing month, in the billing account's currency; Google's data lags hours behind.
+Firestore databases are not listed by this version of zcd.
+Neon: run `zcd neon login` (or set NEON_API_KEY) to list Neon projects.

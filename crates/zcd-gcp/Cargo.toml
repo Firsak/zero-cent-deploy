@@ -1,0 +1,28 @@
+[package]
+name = "zcd-gcp"
+description = "REST adapters for the zcd-core ports (Cloud Run, Hosting, Billing, Budgets, AR, GCS, ...)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+google-cloud-auth = "1.18"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54", features = ["rt", "time", "process", "sync"] }
+url = "2.5"
+zcd-core = { path = "../zcd-core" }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["macros", "rt", "rt-multi-thread", "time", "process", "sync"] }
+wiremock = "0.6"
+zcd-testkit = { path = "../zcd-testkit" }

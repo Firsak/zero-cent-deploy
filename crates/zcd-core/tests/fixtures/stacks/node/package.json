@@ -1,0 +1,9 @@
+{
+  "name": "zcd-fixture-node",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Smallest node app zcd builds without a Dockerfile.",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

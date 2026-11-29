@@ -1,0 +1,201 @@
+---
+source: crates/zcd-cli/src/commands/ls.rs
+expression: output.text
+---
+{
+  "schema": 1,
+  "billing_month_start": "2026-11-01T07:00:00Z",
+  "projects": [
+    {
+      "project": "zcd-home-4f2a1c",
+      "host": "shared",
+      "app": null,
+      "region": "europe-west1",
+      "kill_switch": "ok",
+      "kill_switch_level": 0,
+      "cost_this_month": "0.05",
+      "cost": "recorded",
+      "complete": true
+    },
+    {
+      "project": "zcd-shop-7b1d2e",
+      "host": "isolated",
+      "app": "shop",
+      "region": "europe-west1",
+      "kill_switch": "ok",
+      "kill_switch_level": 0,
+      "cost_this_month": null,
+      "cost": "no-data",
+      "complete": true
+    }
+  ],
+  "services": [
+    {
+      "project": "zcd-home-4f2a1c",
+      "service": "blog",
+      "region": "europe-west1",
+      "role": "app",
+      "app": "blog",
+      "url": "https://blog-fake.europe-west1.run.app",
+      "ingress": "all",
+      "latest_ready_revision": "blog-00003-xyz",
+      "image_mb": 48,
+      "cold_start_ms": 812,
+      "build_s": 84,
+      "trigger": "push",
+      "commit": "abcdef0123456",
+      "min_instances": 0,
+      "max_instances": 2
+    },
+    {
+      "project": "zcd-home-4f2a1c",
+      "service": "blog-preview",
+      "region": "europe-west1",
+      "role": "preview",
+      "app": "blog",
+      "url": "https://blog-preview-fake.europe-west1.run.app",
+      "ingress": "all",
+      "latest_ready_revision": "blog-preview-00002-abc",
+      "image_mb": 49,
+      "cold_start_ms": 790,
+      "build_s": null,
+      "trigger": "manual",
+      "commit": null,
+      "min_instances": 0,
+      "max_instances": 1
+    },
+    {
+      "project": "zcd-home-4f2a1c",
+      "service": "zcd-dispatch",
+      "region": "us-central1",
+      "role": "system",
+      "app": null,
+      "url": "https://zcd-dispatch-fake.us-central1.run.app",
+      "ingress": "internal",
+      "latest_ready_revision": "zcd-dispatch-00001-dp",
+      "image_mb": null,
+      "cold_start_ms": null,
+      "build_s": null,
+      "trigger": null,
+      "commit": null,
+      "min_instances": 0,
+      "max_instances": 1
+    },
+    {
+      "project": "zcd-home-4f2a1c",
+      "service": "zcd-killswitch",
+      "region": "us-central1",
+      "role": "system",
+      "app": null,
+      "url": "https://zcd-killswitch-fake.us-central1.run.app",
+      "ingress": "internal",
+      "latest_ready_revision": "zcd-killswitch-00001-ks",
+      "image_mb": null,
+      "cold_start_ms": null,
+      "build_s": null,
+      "trigger": null,
+      "commit": null,
+      "min_instances": 0,
+      "max_instances": 1
+    },
+    {
+      "project": "zcd-shop-7b1d2e",
+      "service": "shop",
+      "region": "europe-west1",
+      "role": "app",
+      "app": "shop",
+      "url": "https://shop-fake.europe-west1.run.app",
+      "ingress": "all",
+      "latest_ready_revision": "shop-00001-aaa",
+      "image_mb": null,
+      "cold_start_ms": null,
+      "build_s": null,
+      "trigger": null,
+      "commit": null,
+      "min_instances": 0,
+      "max_instances": 2
+    }
+  ],
+  "domains": [
+    {
+      "project": "zcd-home-4f2a1c",
+      "site": "zcd-home-4f2a1c",
+      "default_domain": "zcd-home-4f2a1c.web.app",
+      "custom_domains": [
+        {
+          "domain": "example.com",
+          "host_state": "HOST_ACTIVE",
+          "cert_state": "CERT_ACTIVE"
+        }
+      ],
+      "release": "live",
+      "routes": [
+        {
+          "path": "/blog",
+          "service": "blog",
+          "region": "europe-west1"
+        }
+      ]
+    },
+    {
+      "project": "zcd-home-4f2a1c",
+      "site": "zcd-home-4f2a1c-preview",
+      "default_domain": "zcd-home-4f2a1c-preview.web.app",
+      "custom_domains": [
+        {
+          "domain": "preview.example.com",
+          "host_state": "HOST_ACTIVE",
+          "cert_state": "CERT_PROPAGATING"
+        }
+      ],
+      "release": "live",
+      "routes": [
+        {
+          "path": "/blog",
+          "service": "blog-preview",
+          "region": "europe-west1"
+        }
+      ]
+    }
+  ],
+  "databases": [
+    {
+      "kind": "firestore",
+      "project": "zcd-home-4f2a1c",
+      "name": "(default)",
+      "id": null,
+      "location": "eur3",
+      "detail": "FIRESTORE_NATIVE",
+      "linked_apps": []
+    },
+    {
+      "kind": "vm",
+      "project": "zcd-shop-7b1d2e",
+      "name": "pg-micro",
+      "id": null,
+      "location": "us-central1-a",
+      "detail": "RUNNING",
+      "linked_apps": []
+    },
+    {
+      "kind": "neon",
+      "project": null,
+      "name": "shop-db",
+      "id": "quiet-river-12345678",
+      "location": "aws-eu-central-1",
+      "detail": "main",
+      "linked_apps": [
+        {
+          "project": "zcd-shop-7b1d2e",
+          "app": "shop",
+          "branch": "br-main-1"
+        }
+      ]
+    }
+  ],
+  "sources": {
+    "firestore": "included",
+    "neon": "included"
+  },
+  "warnings": []
+}

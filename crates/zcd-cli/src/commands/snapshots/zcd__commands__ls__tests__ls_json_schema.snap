@@ -1,0 +1,588 @@
+---
+source: crates/zcd-cli/src/commands/ls.rs
+expression: schema
+---
+{
+  "$defs": {
+    "CostView": {
+      "description": "Where `cost_this_month` comes from.",
+      "oneOf": [
+        {
+          "const": "recorded",
+          "description": "The spend history has a record for this billing month.",
+          "type": "string"
+        },
+        {
+          "const": "no-data",
+          "description": "No record this month yet (no budget message, or no kill switch): no data, not 0.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "The spend history could not be read (see `warnings`).",
+          "type": "string"
+        }
+      ]
+    },
+    "CustomDomainRow": {
+      "description": "A custom domain bound to a site.",
+      "properties": {
+        "cert_state": {
+          "description": "Hosting's certificate state; `CERT_ACTIVE` once TLS works.",
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "host_state": {
+          "description": "Hosting's host state; `HOST_ACTIVE` once it serves the site.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "host_state",
+        "cert_state"
+      ],
+      "type": "object"
+    },
+    "DatabaseKind": {
+      "description": "Kind of a database row.",
+      "oneOf": [
+        {
+          "const": "firestore",
+          "description": "A Firestore database.",
+          "type": "string"
+        },
+        {
+          "const": "vm",
+          "description": "A Compute Engine VM (the e2-micro of a Postgres recipe, or anything else).",
+          "type": "string"
+        },
+        {
+          "const": "neon",
+          "description": "A Neon project (outside the kill switch's reach).",
+          "type": "string"
+        }
+      ]
+    },
+    "DatabaseRow": {
+      "description": "One database or VM.",
+      "properties": {
+        "detail": {
+          "description": "Firestore: database type; VM: status; Neon: default branch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Neon: project ID; `null` otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/DatabaseKind"
+        },
+        "linked_apps": {
+          "description": "Neon: the zcd apps whose database secret (`zcd neon link`) names this project; Firestore\n`(default)`: the apps of its project whose own account holds a Firestore data role\n(`zcd firestore init`), named by their services' `zcd-project` label; VM: the app whose\ndatabase VM it is (`zcd postgres init`, by the VM's own labels). Sorted; empty otherwise.",
+          "items": {
+            "$ref": "#/$defs/LinkedApp"
+          },
+          "type": "array"
+        },
+        "location": {
+          "description": "Firestore: location; VM: zone; Neon: region.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Firestore: database ID (`(default)`); VM: instance name; Neon: project name.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The Google Cloud project; `null` for Neon.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "linked_apps"
+      ],
+      "type": "object"
+    },
+    "IngressView": {
+      "description": "Cloud Run ingress.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Public.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "Closed to the internet (the kill switch sets this at 50 %).",
+          "type": "string"
+        },
+        {
+          "const": "internal-and-cloud-load-balancing",
+          "description": "Internal traffic and Cloud Load Balancing only.",
+          "type": "string"
+        }
+      ]
+    },
+    "KillSwitchView": {
+      "description": "What zcd found of the kill-switch state object.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "The state was read; `kill_switch_level` holds its trip level.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "No state object: `zcd init` has not set up the kill switch here.",
+          "type": "string"
+        },
+        {
+          "const": "corrupt",
+          "description": "The state object does not parse; `zcd killswitch status` says why.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "The state could not be read (see `warnings`).",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkedApp": {
+      "description": "A zcd app that uses a Neon project, a Firestore database or a database VM.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "branch": {
+          "description": "Neon: the branch ID the secret's connection string is for; `null` otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "The Google Cloud project of the app (of its database secret, for Neon).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "app"
+      ],
+      "type": "object"
+    },
+    "ProjectRow": {
+      "description": "One zcd project.",
+      "properties": {
+        "app": {
+          "description": "Label `zcd-app` of an isolated project: the app it was made for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "description": "Every read of this project succeeded (no warning names it).",
+          "type": "boolean"
+        },
+        "cost": {
+          "$ref": "#/$defs/CostView"
+        },
+        "cost_this_month": {
+          "description": "Highest spend the budget reported this billing month, in the billing account's currency,\ne.g. `0.05`. `null` when `cost` is not `recorded`. Google's data lags hours behind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "description": "Label `zcd-host`: `shared` or `isolated`; `null` when the project has none or could not\nbe read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kill_switch": {
+          "$ref": "#/$defs/KillSwitchView"
+        },
+        "kill_switch_level": {
+          "description": "Trip level of the kill-switch state: 0, 50 (services closed) or 100; `null` without a\nreadable state.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "region": {
+          "description": "Label `zcd-region`: the region of the project's app services.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "kill_switch",
+        "cost",
+        "complete"
+      ],
+      "type": "object"
+    },
+    "ReleaseView": {
+      "description": "The site's live release.",
+      "oneOf": [
+        {
+          "const": "live",
+          "description": "A version is released.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "The kill switch disabled the site; `routes` are those it served before.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Never released.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The releases could not be read (see `warnings`).",
+          "type": "string"
+        }
+      ]
+    },
+    "RouteRow": {
+      "description": "A Hosting rewrite to a Cloud Run service.",
+      "properties": {
+        "path": {
+          "description": "The app path (`/blog`, `/` for everything) for a rule in zcd's route shape, else the rule's\npattern as `glob <glob>` or `regex <regex>`.",
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "service",
+        "region"
+      ],
+      "type": "object"
+    },
+    "ServiceRole": {
+      "description": "What a service is for.",
+      "oneOf": [
+        {
+          "const": "app",
+          "description": "An app deployed with `zcd deploy`.",
+          "type": "string"
+        },
+        {
+          "const": "preview",
+          "description": "The password-protected preview `<app>-preview` of an app.",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "zcd itself: the kill switch or the scheduled-rebuild dispatcher.",
+          "type": "string"
+        }
+      ]
+    },
+    "ServiceRow": {
+      "description": "One Cloud Run service.",
+      "properties": {
+        "app": {
+          "description": "Label `zcd-project`: the app the service belongs to (`null` for system services).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "build_s": {
+          "description": "Build and push time, seconds (revision label `zcd-build-s`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cold_start_ms": {
+          "description": "Local start of the container until its first 200 at deploy time, ms (revision label\n`zcd-cold-ms`; a proxy for Cloud Run's cold start).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "commit": {
+          "description": "Commit the image was built from (revision label `zcd-commit`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "image_mb": {
+          "description": "Compressed image size in decimal MB (revision label `zcd-image-mb`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ingress": {
+          "$ref": "#/$defs/IngressView"
+        },
+        "latest_ready_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_instances": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_instances": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/ServiceRole"
+        },
+        "service": {
+          "type": "string"
+        },
+        "trigger": {
+          "description": "What started the deploy: `push`, `schedule` or `manual` (revision label `zcd-trigger`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The service's `run.app` URL, once it is ready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "service",
+        "region",
+        "role",
+        "ingress"
+      ],
+      "type": "object"
+    },
+    "SiteRow": {
+      "description": "One Firebase Hosting site.",
+      "properties": {
+        "custom_domains": {
+          "items": {
+            "$ref": "#/$defs/CustomDomainRow"
+          },
+          "type": "array"
+        },
+        "default_domain": {
+          "description": "`<site>.web.app`.",
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "release": {
+          "$ref": "#/$defs/ReleaseView"
+        },
+        "routes": {
+          "description": "Cloud Run rewrites in first-match order.",
+          "items": {
+            "$ref": "#/$defs/RouteRow"
+          },
+          "type": "array"
+        },
+        "site": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "site",
+        "default_domain",
+        "custom_domains",
+        "release",
+        "routes"
+      ],
+      "type": "object"
+    },
+    "SourceView": {
+      "description": "Whether an optional source was asked.",
+      "oneOf": [
+        {
+          "const": "included",
+          "description": "Asked; a failure shows in `warnings`.",
+          "type": "string"
+        },
+        {
+          "const": "not-configured",
+          "description": "Not asked: no credentials for it (Neon: `NEON_API_KEY` is not set).",
+          "type": "string"
+        },
+        {
+          "const": "not-supported",
+          "description": "Not asked: this version of zcd cannot list it.",
+          "type": "string"
+        }
+      ]
+    },
+    "Sources": {
+      "description": "Which optional sources were asked.",
+      "properties": {
+        "firestore": {
+          "$ref": "#/$defs/SourceView"
+        },
+        "neon": {
+          "$ref": "#/$defs/SourceView"
+        }
+      },
+      "required": [
+        "firestore",
+        "neon"
+      ],
+      "type": "object"
+    },
+    "Warning": {
+      "description": "A read that failed.",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "project": {
+          "description": "The project the read was about; `null` for the project search and Neon.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "What could not be read, e.g. `Cloud Run services`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Inventory of the zcd projects (`zcd ls --json`), schema 1.",
+  "properties": {
+    "billing_month_start": {
+      "description": "Start of the billing month `cost_this_month` covers: midnight Pacific time of its first\nday, in UTC, as Google's budget messages write it.",
+      "type": "string"
+    },
+    "databases": {
+      "items": {
+        "$ref": "#/$defs/DatabaseRow"
+      },
+      "type": "array"
+    },
+    "domains": {
+      "description": "Hosting sites with their domains and routes.",
+      "items": {
+        "$ref": "#/$defs/SiteRow"
+      },
+      "type": "array"
+    },
+    "projects": {
+      "items": {
+        "$ref": "#/$defs/ProjectRow"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "Version of this document. Only `1` exists.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "services": {
+      "items": {
+        "$ref": "#/$defs/ServiceRow"
+      },
+      "type": "array"
+    },
+    "sources": {
+      "$ref": "#/$defs/Sources"
+    },
+    "warnings": {
+      "description": "Reads that failed; the rows they would have filled are missing or incomplete.",
+      "items": {
+        "$ref": "#/$defs/Warning"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "billing_month_start",
+    "projects",
+    "services",
+    "domains",
+    "databases",
+    "sources",
+    "warnings"
+  ],
+  "title": "zcd ls",
+  "type": "object"
+}

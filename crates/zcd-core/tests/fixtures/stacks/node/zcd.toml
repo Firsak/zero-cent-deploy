@@ -1,0 +1,4 @@
+# Test fixture: a node app without a Dockerfile (any api-* recipe; it uses no database).
+schema = 1
+name = "fixture-node"
+recipe = "api-firestore"

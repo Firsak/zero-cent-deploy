@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "storage#bucket",
+    "id": "zcd-state-100000000042",
+    "selfLink": "https://www.googleapis.com/storage/v1/b/zcd-state-100000000042",
+    "projectNumber": "100000000042",
+    "name": "zcd-state-100000000042",
+    "timeCreated": "2026-11-10T09:00:00.000Z",
+    "updated": "2026-11-10T09:00:00.000Z",
+    "metageneration": "1",
+    "iamConfiguration": {
+      "bucketPolicyOnly": {
+        "enabled": true
+      },
+      "uniformBucketLevelAccess": {
+        "enabled": true
+      },
+      "publicAccessPrevention": "enforced"
+    },
+    "location": "US-CENTRAL1",
+    "locationType": "region",
+    "storageClass": "STANDARD",
+    "etag": "CAE=",
+    "labels": {
+      "zcd-purpose": "state"
+    }
+  }
+}

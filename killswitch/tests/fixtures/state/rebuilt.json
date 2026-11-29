@@ -1,0 +1,33 @@
+{
+  "ack": null,
+  "hard_stop": {
+    "consented_at": null,
+    "consented_by": null,
+    "mode": "on",
+    "project_id": "zcd-home-4f2a1c"
+  },
+  "intent": {
+    "billing_account": null,
+    "services": {
+      "projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog": "INGRESS_TRAFFIC_ALL",
+      "projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api": "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+    },
+    "sites": {
+      "zcd-home": {
+        "config_json": null,
+        "prior_version": null
+      }
+    },
+    "status": "acting",
+    "unlink_requested_at": null,
+    "vms": []
+  },
+  "last_interval_seen": null,
+  "rebuilt": true,
+  "restore_pending": null,
+  "schema": 1,
+  "trip_interval": null,
+  "trip_key": null,
+  "trip_level": 50,
+  "tripped_at": null
+}

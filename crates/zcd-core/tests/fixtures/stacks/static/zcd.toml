@@ -1,0 +1,4 @@
+# Test fixture: a static site without a Dockerfile, served at the root (no [route]).
+schema = 1
+name = "fixture-static"
+recipe = "static"

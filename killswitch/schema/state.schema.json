@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Firsak/zero-cent-deploy/killswitch/schema/state.schema.json",
+  "title": "zcd kill switch state, schema 1",
+  "description": "Authoritative object gs://zcd-state-<projnum>/killswitch/state.json. Written only with ifGenerationMatch. Encoding shared by the Python kill switch and the Rust CLI: canonical JSON = sorted keys, 2-space indent, ': ' and ',' separators, UTF-8 without ASCII escaping, trailing newline; every field is always present and absent values are null; money is a decimal string without exponent or trailing zeros ('0.55', '1', '0.02'), Decimal in Python, never a float; interval keys are the raw costIntervalStart strings of budget messages; timestamps written by zcd are UTC 'YYYY-MM-DDTHH:MM:SSZ', readers accept any RFC 3339 timestamp. Service keys are full Cloud Run names projects/<p>/locations/<region>/services/<id>; VM entries are projects/<p>/zones/<zone>/instances/<name>; site keys are Hosting site ids.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "rebuilt",
+    "trip_level",
+    "tripped_at",
+    "trip_key",
+    "trip_interval",
+    "intent",
+    "restore_pending",
+    "ack",
+    "last_interval_seen",
+    "hard_stop"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Format version. A reader that sees another value treats the object as corrupt.",
+      "const": 1
+    },
+    "rebuilt": {
+      "description": "true if the kill switch reconstructed the object from live resources and mirror labels (missing or corrupt object). The CLI refuses deploy/route/domain with exit 21 until `zcd doctor --repair-state`.",
+      "type": "boolean"
+    },
+    "trip_level": {
+      "description": "0, 50 or 100. Never lowered by the kill switch; only `zcd revive` sets 0.",
+      "$ref": "#/$defs/level"
+    },
+    "tripped_at": {
+      "description": "When trip_level was last raised.",
+      "$ref": "#/$defs/nullable_timestamp"
+    },
+    "trip_key": {
+      "description": "'<trip_interval>/<trip_level>', correlation key in the kill switch logs.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "trip_interval": {
+      "description": "costIntervalStart in which the current trip_level was (last) reached. Unlink requires trip_level 100 with trip_interval == the message interval == last_interval_seen.",
+      "$ref": "#/$defs/nullable_timestamp"
+    },
+    "intent": {
+      "description": "What the kill switch closed and how to restore it; written BEFORE any action. Required (non-null) while trip_level >= 50.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/intent" }]
+    },
+    "restore_pending": {
+      "description": "Copy of the intent while `zcd revive` restores, with the items already restored.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/restore_pending" }]
+    },
+    "ack": {
+      "description": "Written by `zcd revive`; changes how message levels are computed.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/ack" }]
+    },
+    "last_interval_seen": {
+      "description": "Newest costIntervalStart seen in a message.",
+      "$ref": "#/$defs/nullable_timestamp"
+    },
+    "hard_stop": { "$ref": "#/$defs/hard_stop" },
+    "tripwire": {
+      "description": "Traffic tripwire settings and its last trip. Not required: written only when set; a missing key (or null) means the defaults (percent 10, no fast alerts, never tripped).",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/tripwire" }]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "trip_level": { "enum": [50, 100] } } },
+      "then": { "properties": { "intent": { "$ref": "#/$defs/intent" } } }
+    }
+  ],
+  "$defs": {
+    "level": { "enum": [0, 50, 100] },
+    "money": {
+      "description": "Decimal string: no exponent, no trailing zeros, no '-0'.",
+      "type": "string",
+      "pattern": "^(0|-?(0\\.[0-9]*[1-9]|[1-9][0-9]*(\\.[0-9]*[1-9])?))$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "nullable_timestamp": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/timestamp" }]
+    },
+    "nonempty_string": { "type": "string", "minLength": 1 },
+    "prior_ingress": {
+      "description": "Cloud Run v2 ingress before the kill switch closed the service. Never INGRESS_TRAFFIC_INTERNAL_ONLY; unknown values are stored as INGRESS_TRAFFIC_ALL (the default).",
+      "enum": ["INGRESS_TRAFFIC_ALL", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"]
+    },
+    "count": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "prior_scaling": {
+      "description": "Service-level scaling (Cloud Run v2 Service.scaling) before the kill switch set it to keep no instance (automatic with minimum 0 and the maximum kept; a manual one manual with 0 instances). Counts the API left out: min_instance_count 0, the other two null (never sent back on restore).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scaling_mode", "min_instance_count", "max_instance_count", "manual_instance_count"],
+      "properties": {
+        "scaling_mode": {
+          "description": "AUTOMATIC (also when the API left the mode out) or MANUAL; a mode the kill switch does not know is stored as MANUAL.",
+          "enum": ["AUTOMATIC", "MANUAL"]
+        },
+        "min_instance_count": { "$ref": "#/$defs/count" },
+        "max_instance_count": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/count" }] },
+        "manual_instance_count": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/count" }] }
+      }
+    },
+    "site_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior_version", "config_json"],
+      "properties": {
+        "prior_version": {
+          "description": "sites/<site>/versions/<id> released before SITE_DISABLE; null when rebuilt from mirrors.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nonempty_string" }]
+        },
+        "config_json": {
+          "description": "Full Hosting config of prior_version (rewrites, headers, ...) for `zcd route --rebuild`; null if unknown.",
+          "type": ["object", "null"]
+        }
+      }
+    },
+    "intent_body": {
+      "type": "object",
+      "required": ["billing_account", "services", "sites", "vms", "status", "unlink_requested_at"],
+      "properties": {
+        "billing_account": {
+          "description": "billingAccounts/<id> from getBillingInfo, recorded before any unlink.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nonempty_string" }]
+        },
+        "services": {
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "$ref": "#/$defs/prior_ingress" }
+        },
+        "sites": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/site_intent" }
+        },
+        "vms": {
+          "description": "Instances that were RUNNING, sorted, unique.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonempty_string" }
+        },
+        "status": {
+          "description": "acting = reversible stops; unlinking = billing unlink started; done = billing unlinked.",
+          "enum": ["acting", "unlinking", "done"]
+        },
+        "scaling": {
+          "description": "Services whose service-level scaling kept instances running, with their prior scaling; zcd revive restores it together with the service's ingress (one entry in restored.services). Written only when it holds an entry; readers take a missing key as {}.",
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "$ref": "#/$defs/prior_scaling" }
+        },
+        "unlink_requested_at": {
+          "description": "When the kill switch last wrote status=unlinking, in the same CAS write and right before the unlink call; null if it never did, or if the call failed and getBillingInfo right after it still showed billing enabled; moved to now by every attempt that cannot read getBillingInfo while status=unlinking. status=unlinking with billing enabled more than 30 min after it: the unlink went through, `done` was lost, a human re-linked billing: no second unlink.",
+          "$ref": "#/$defs/nullable_timestamp"
+        }
+      }
+    },
+    "intent": {
+      "$ref": "#/$defs/intent_body",
+      "properties": {
+        "alerted": {
+          "description": "Services already reported (ALERT) in this trip as left running: a revision template that keeps instances or CPU, or a service the kill switch may not change. Each is reported once per trip. Sorted, unique; written only when it holds an entry; readers take a missing key as []. Never part of restore_pending.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonempty_string" }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "restore_pending": {
+      "$ref": "#/$defs/intent_body",
+      "required": ["restored"],
+      "properties": {
+        "restored": {
+          "description": "Items already restored by `zcd revive` (each marked with a CAS write).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["services", "sites", "vms"],
+          "properties": {
+            "services": { "type": "array", "items": { "$ref": "#/$defs/nonempty_string" } },
+            "sites": { "type": "array", "items": { "$ref": "#/$defs/nonempty_string" } },
+            "vms": { "type": "array", "items": { "$ref": "#/$defs/nonempty_string" } }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "acked_through_interval",
+        "tripped_level",
+        "cost_at_ack",
+        "budget_amount",
+        "raised_at"
+      ],
+      "properties": {
+        "mode": { "enum": ["rearm", "raise_budget"] },
+        "acked_through_interval": {
+          "description": "last_interval_seen at revive time.",
+          "$ref": "#/$defs/nullable_timestamp"
+        },
+        "tripped_level": {
+          "description": "trip_level at revive time: which thresholds become relative in rearm mode. A second revive with the same acked_through_interval keeps the higher of the old and the new value.",
+          "$ref": "#/$defs/level"
+        },
+        "cost_at_ack": {
+          "description": "Highest recorded spend per interval (current and previous) at revive time, from history. A second revive with the same acked_through_interval keeps, per interval, the higher of the old and the new value, and keeps intervals only the old ack had.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/timestamp" },
+          "additionalProperties": { "$ref": "#/$defs/money" }
+        },
+        "budget_amount": {
+          "description": "Raised budget (raise_budget mode only, > 0).",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/money" }]
+        },
+        "raised_at": {
+          "description": "When the budget was raised (raise_budget mode only).",
+          "$ref": "#/$defs/nullable_timestamp"
+        }
+      },
+      "if": { "properties": { "mode": { "const": "raise_budget" } } },
+      "then": {
+        "properties": {
+          "budget_amount": { "$ref": "#/$defs/money" },
+          "raised_at": { "$ref": "#/$defs/timestamp" }
+        }
+      }
+    },
+    "hard_stop": {
+      "description": "Single authority on the hard stop (unlink at 100%); the zcd-hard-stop project label is only a mirror.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "consented_by", "consented_at", "project_id"],
+      "properties": {
+        "mode": { "enum": ["on", "off"] },
+        "consented_by": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/nonempty_string" }] },
+        "consented_at": { "$ref": "#/$defs/nullable_timestamp" },
+        "project_id": { "$ref": "#/$defs/nonempty_string" }
+      }
+    },
+    "tripwire": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["percent_per_hour", "fast_alerts", "acked_at", "tripped"],
+      "properties": {
+        "percent_per_hour": {
+          "description": "Threshold as a percent of the budget per hour; null = the default (10); 0 = off. Written by `zcd init`.",
+          "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0, "maximum": 100 }]
+        },
+        "fast_alerts": {
+          "description": "`zcd init --fast-alerts` created zcd's alert policies.",
+          "type": "boolean"
+        },
+        "acked_at": {
+          "description": "The last `zcd revive`: the tripwire counts only traffic after it.",
+          "$ref": "#/$defs/nullable_timestamp"
+        },
+        "tripped": {
+          "description": "Set when the tripwire raised the current trip, cleared when a budget message raises the level.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/tripwire_trip" }]
+        }
+      }
+    },
+    "tripwire_trip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "at", "rate", "threshold", "detail"],
+      "properties": {
+        "source": {
+          "description": "metrics: the kill switch read Cloud Monitoring on a budget message; alert: an opened incident of zcd's alert policy.",
+          "enum": ["metrics", "alert"]
+        },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "rate": {
+          "description": "Estimated spend per hour in the budget's currency; null for an alert.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/money" }]
+        },
+        "threshold": {
+          "description": "Spend per hour that trips; null for an alert.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/money" }]
+        },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 300 }
+      }
+    }
+  }
+}

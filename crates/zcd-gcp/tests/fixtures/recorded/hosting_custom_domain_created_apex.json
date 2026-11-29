@@ -1,0 +1,66 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/sites/zcd-home-4f2a1c/customDomains/example.com",
+    "createTime": "2026-11-28T19:38:09.715376077Z",
+    "updateTime": "2026-11-28T19:38:09.715376150Z",
+    "etag": "W/\"1795894689\"",
+    "hostState": "HOST_UNHOSTED",
+    "ownershipState": "OWNERSHIP_MISSING",
+    "requiredDnsUpdates": {
+      "desired": [
+        {
+          "domainName": "example.com",
+          "records": [
+            {
+              "domainName": "example.com",
+              "type": "A",
+              "rdata": "199.36.158.100",
+              "requiredAction": "ADD"
+            },
+            {
+              "domainName": "example.com",
+              "type": "TXT",
+              "rdata": "hosting-site=zcd-home-4f2a1c",
+              "requiredAction": "ADD"
+            }
+          ]
+        }
+      ],
+      "checkTime": "2026-11-28T19:38:09.878723597Z"
+    },
+    "certPreference": "PROJECT_GROUPED",
+    "cert": {
+      "type": "TEMPORARY",
+      "state": "CERT_VALIDATING",
+      "verification": {
+        "dns": {
+          "discovered": [
+            {
+              "domainName": "_acme-challenge.example.com"
+            }
+          ],
+          "desired": [
+            {
+              "domainName": "_acme-challenge.example.com",
+              "records": [
+                {
+                  "domainName": "_acme-challenge.example.com",
+                  "type": "TXT",
+                  "rdata": "made-up-acme-challenge-of-example-com",
+                  "requiredAction": "ADD"
+                }
+              ]
+            }
+          ],
+          "checkTime": "2026-11-28T19:38:11.076674229Z"
+        },
+        "http": {
+          "path": "/.well-known/acme-challenge/made-up-http-challenge-of-apex",
+          "desired": "made-up-http-challenge-of-apex.made-up-account-thumbprint",
+          "lastCheckTime": "2026-11-28T19:38:11.076674229Z"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "status": 200,
+  "body": {
+    "jobs": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/us-central1/jobs/zcd-blog-1",
+        "schedule": "17 2 * * 3",
+        "timeZone": "Etc/UTC",
+        "httpTarget": {
+          "uri": "https://zcd-dispatch-100000000042.us-central1.run.app",
+          "httpMethod": "POST",
+          "body": "eyJhcHAiOiJibG9nIn0",
+          "oidcToken": {
+            "serviceAccountEmail": "zcd-scheduler@zcd-home-4f2a1c.iam.gserviceaccount.com"
+          }
+        },
+        "state": "PAUSED",
+        "retryConfig": {
+          "minBackoffDuration": "5s",
+          "maxBackoffDuration": "3600s",
+          "maxDoublings": 5
+        },
+        "attemptDeadline": "180s"
+      }
+    ],
+    "nextPageToken": "jobs-page-2"
+  }
+}

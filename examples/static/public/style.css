@@ -1,0 +1,18 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+main {
+  max-width: 40rem;
+  margin: 3rem auto;
+  padding: 0 1rem;
+  line-height: 1.5;
+}
+
+.marker {
+  color: #6e7781;
+  font-size: 0.8rem;
+}

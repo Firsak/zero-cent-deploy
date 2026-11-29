@@ -1,0 +1,42 @@
+{
+  "status": 200,
+  "body": {
+    "versions": [
+      {
+        "name": "sites/zcd-home-4f2a1c/versions/aaaa000000000001",
+        "status": "FINALIZED",
+        "config": {
+          "rewrites": [
+            {
+              "glob": "/blog/**",
+              "run": {
+                "serviceId": "blog",
+                "region": "europe-west1"
+              }
+            }
+          ]
+        },
+        "createTime": "2026-11-01T08:00:00.000Z",
+        "finalizeTime": "2026-11-01T08:00:03.000Z",
+        "fileCount": "0",
+        "versionBytes": "0"
+      },
+      {
+        "name": "sites/zcd-home-4f2a1c/versions/aaaa000000000003",
+        "status": "FINALIZED",
+        "config": {
+          "i18n": {
+            "root": "/intl"
+          }
+        },
+        "createTime": "2026-11-10T08:00:00.000Z",
+        "fileCount": "12",
+        "versionBytes": "40960",
+        "labels": {
+          "deployment-tool": "cli-firebase"
+        }
+      }
+    ],
+    "nextPageToken": "versions-page-2"
+  }
+}

@@ -1,0 +1,13 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: body
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">Level 50 closes every service of the project, 100 also unlinks billing when the hard stop is on. The heartbeat counts the budget messages the kill switch answered with success in the last 26 h; Google sends one every 20 minutes or so. On each message the traffic tripwire estimates the spend per hour from Cloud Monitoring and closes the project at 50 % when it reaches the threshold, hours before the budget sees it.</p>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th>Level</th><th>Heartbeat</th><th>Hard stop</th><th>Traffic tripwire</th><th>Budget raised</th></tr></thead>
+<tbody>
+<tr><td>zcd-home-4f2a1c</td><td><span class="ok">0 (armed)</span></td><td>72 messages in 26 h</td><td>off</td><td>10 % of the budget per hour</td><td>no</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="ok">0 (armed)</span></td><td><span class="sev-warning">silent: 0 messages in 26 h</span></td><td>off</td><td>10 % of the budget per hour</td><td>no</td></tr>
+</tbody>
+</table></div>

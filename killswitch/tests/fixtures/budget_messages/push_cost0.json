@@ -1,0 +1,15 @@
+{
+  "message": {
+    "attributes": {
+      "billingAccountId": "000000-000000-000000",
+      "budgetId": "00000000-0000-0000-0000-000000000000",
+      "schemaVersion": "1.0"
+    },
+    "data": "eyJidWRnZXREaXNwbGF5TmFtZSI6InpjZC1zOC1raWxsc3dpdGNoLXRlc3QiLCJjb3N0QW1vdW50IjowLCJjb3N0SW50ZXJ2YWxTdGFydCI6IjIwMjYtMTEtMDFUMDc6MDA6MDBaIiwiYnVkZ2V0QW1vdW50IjowLjAxLCJidWRnZXRBbW91bnRUeXBlIjoiU1BFQ0lGSUVEX0FNT1VOVCIsImN1cnJlbmN5Q29kZSI6IkVVUiJ9",
+    "messageId": "22538104063582886",
+    "message_id": "22538104063582886",
+    "publishTime": "2026-11-08T16:40:40.646Z",
+    "publish_time": "2026-11-08T16:40:40.646Z"
+  },
+  "subscription": "projects/zcd-ks-test-000000/subscriptions/zcd-ks-budget-push"
+}

@@ -1,0 +1,16 @@
+# api-neon manifest with the [db] table.
+schema = 1
+name = "todo-api"
+recipe = "api-neon"
+project = "zcd-home-4f2a1c"
+region = "us-east1"
+
+[run]
+port = 8080
+
+[deploy]
+branch = "main"
+
+[db]
+kind = "neon"
+env = "DATABASE_URL"

@@ -1,0 +1,60 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/sites/zcd-home-4f2a1c/customDomains/blog.example.com",
+    "createTime": "2026-11-28T19:26:27.147372302Z",
+    "updateTime": "2026-11-28T19:26:27.147372372Z",
+    "etag": "W/\"1795893987\"",
+    "hostState": "HOST_UNHOSTED",
+    "ownershipState": "OWNERSHIP_MISSING",
+    "requiredDnsUpdates": {
+      "desired": [
+        {
+          "domainName": "blog.example.com",
+          "records": [
+            {
+              "domainName": "blog.example.com",
+              "type": "CNAME",
+              "rdata": "zcd-home-4f2a1c.web.app",
+              "requiredAction": "ADD"
+            }
+          ]
+        }
+      ],
+      "checkTime": "2026-11-28T19:26:27.334939123Z"
+    },
+    "certPreference": "PROJECT_GROUPED",
+    "cert": {
+      "type": "TEMPORARY",
+      "state": "CERT_VALIDATING",
+      "verification": {
+        "dns": {
+          "discovered": [
+            {
+              "domainName": "_acme-challenge.blog.example.com"
+            }
+          ],
+          "desired": [
+            {
+              "domainName": "_acme-challenge.blog.example.com",
+              "records": [
+                {
+                  "domainName": "_acme-challenge.blog.example.com",
+                  "type": "TXT",
+                  "rdata": "made-up-acme-challenge-of-blog-example-com",
+                  "requiredAction": "ADD"
+                }
+              ]
+            }
+          ],
+          "checkTime": "2026-11-28T19:26:28.474400312Z"
+        },
+        "http": {
+          "path": "/.well-known/acme-challenge/made-up-http-challenge-of-blog",
+          "desired": "made-up-http-challenge-of-blog.made-up-account-thumbprint",
+          "lastCheckTime": "2026-11-28T19:26:28.474400312Z"
+        }
+      }
+    }
+  }
+}

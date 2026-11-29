@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "body": {
+    "databases": [
+      {
+        "name": "projects/zcd-home-4f2a1c/databases/(default)",
+        "uid": "9f1c2b3a-0000-4000-8000-000000000001",
+        "locationId": "europe-west1",
+        "type": "FIRESTORE_NATIVE",
+        "concurrencyMode": "PESSIMISTIC",
+        "appEngineIntegrationMode": "DISABLED",
+        "deleteProtectionState": "DELETE_PROTECTION_ENABLED",
+        "etag": "IJ7d3NnTyokDMJ7d3NnTyokD"
+      },
+      {
+        "name": "projects/zcd-home-4f2a1c/databases/analytics",
+        "uid": "9f1c2b3a-0000-4000-8000-000000000002",
+        "locationId": "nam5",
+        "type": "DATASTORE_MODE",
+        "concurrencyMode": "OPTIMISTIC",
+        "deleteProtectionState": "DELETE_PROTECTION_DISABLED",
+        "etag": "IJ7d3NnTyokDMJ7d3NnTyokE"
+      }
+    ]
+  }
+}

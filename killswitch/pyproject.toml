@@ -1,0 +1,23 @@
+[project]
+name = "zcd-killswitch"
+version = "0.0.1"
+description = "Zero Cent Deploy budget kill switch (Cloud Run, Pub/Sub push)."
+requires-python = ">=3.12"
+license = "MIT"
+
+[tool.pytest.ini_options]
+# Tests must never reach the network (and therefore never Google Cloud).
+# Coverage must stay >= 90% (total enforced on every plain run; use `--no-cov` for a quick
+# single test). CI additionally gates reconcile.py and state.py EACH at 90% (ci.yml, `coverage
+# report --include=...`), and dispatch.py too, so a well-covered module cannot hide a poorly
+# covered one.
+addopts = "--disable-socket --cov=zcd_killswitch.reconcile --cov=zcd_killswitch.state --cov=zcd_killswitch.actions --cov=zcd_killswitch.main --cov=zcd_killswitch.dispatch --cov=zcd_killswitch.tripwire --cov-report=term-missing --cov-fail-under=90"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

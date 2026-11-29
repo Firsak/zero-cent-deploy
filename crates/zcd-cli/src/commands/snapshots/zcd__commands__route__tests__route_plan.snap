@@ -1,0 +1,18 @@
+---
+source: crates/zcd-cli/src/commands/route.rs
+expression: out
+---
+zcd route: project zcd-home-4f2a1c, site zcd-home-4f2a1c (https://zcd-home-4f2a1c.web.app; the project's default site; example.com is not bound to any site yet (`zcd domain example.com` binds it))
+
+2 changes:
+   1. route /blog{,/**} to Cloud Run blog (europe-west1): add as rewrite #2
+   2. new config-only version, re-read the site and the kill switch, release, verify
+
+rewrites after the change (first match wins):
+   1. glob /my-blog{,/**} → Cloud Run my-blog (europe-west1)
+   2. glob /blog{,/**} → Cloud Run blog (europe-west1)
+
+once applied, the app answers at https://zcd-home-4f2a1c.web.app/blog/
+
+plan 6a354950a83b5bcf8b5aa9a8012f9e0a01af71fe72f7307228b166b432fe8371 (valid 15 min)
+apply it with: zcd apply 6a354950a83b5bcf8b5aa9a8012f9e0a01af71fe72f7307228b166b432fe8371

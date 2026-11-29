@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "name": "operations/acat.p2-100000000042-3f5c9a1e-0b6d-4c1a-9e2f-7a8b9c0d1e2f",
+    "done": true,
+    "metadata": {
+      "@type": "type.googleapis.com/google.protobuf.Empty"
+    },
+    "response": {
+      "@type": "type.googleapis.com/google.api.serviceusage.v1.BatchEnableServicesResponse",
+      "services": [
+        {
+          "name": "projects/100000000042/services/pubsub.googleapis.com",
+          "config": {
+            "name": "pubsub.googleapis.com"
+          },
+          "state": "ENABLED",
+          "parent": "projects/100000000042"
+        }
+      ]
+    }
+  }
+}

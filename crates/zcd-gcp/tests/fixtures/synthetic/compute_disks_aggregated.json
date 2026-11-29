@@ -1,0 +1,48 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "compute#diskAggregatedList",
+    "items": {
+      "zones/us-central1-a": {
+        "disks": [
+          {
+            "kind": "compute#disk",
+            "name": "pg-micro",
+            "sizeGb": "10",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "status": "READY",
+            "type": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/diskTypes/pd-standard",
+            "users": [
+              "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro"
+            ]
+          },
+          {
+            "kind": "compute#disk",
+            "name": "fast",
+            "sizeGb": "20",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "status": "READY",
+            "type": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/diskTypes/pd-balanced"
+          }
+        ]
+      },
+      "regions/us-central1": {
+        "disks": [
+          {
+            "kind": "compute#disk",
+            "name": "replicated",
+            "sizeGb": "200",
+            "region": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/regions/us-central1",
+            "type": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/regions/us-central1/diskTypes/pd-ssd"
+          }
+        ]
+      },
+      "zones/europe-west1-b": {
+        "warning": {
+          "code": "NO_RESULTS_ON_PAGE",
+          "message": "There are no results for scope 'zones/europe-west1-b' on this page."
+        }
+      }
+    }
+  }
+}

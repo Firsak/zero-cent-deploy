@@ -1,0 +1,82 @@
+{
+  "ack": {
+    "acked_through_interval": "2026-11-01T07:00:00Z",
+    "budget_amount": null,
+    "cost_at_ack": {
+      "2026-10-01T07:00:00Z": "0.12",
+      "2026-11-01T07:00:00Z": "0.55"
+    },
+    "mode": "rearm",
+    "raised_at": null,
+    "tripped_level": 50
+  },
+  "hard_stop": {
+    "consented_at": "2026-11-07T10:00:00Z",
+    "consented_by": "owner@example.com",
+    "mode": "on",
+    "project_id": "zcd-home-4f2a1c"
+  },
+  "intent": null,
+  "last_interval_seen": "2026-11-01T07:00:00Z",
+  "rebuilt": false,
+  "restore_pending": {
+    "billing_account": null,
+    "restored": {
+      "services": [],
+      "sites": [],
+      "vms": []
+    },
+    "services": {
+      "projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog": "INGRESS_TRAFFIC_ALL",
+      "projects/zcd-home-4f2a1c/locations/europe-west1/services/prompt-injection": "INGRESS_TRAFFIC_ALL",
+      "projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api": "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+    },
+    "sites": {
+      "zcd-home": {
+        "config_json": {
+          "headers": [
+            {
+              "glob": "/my-blog/_astro/**",
+              "headers": {
+                "Cache-Control": "public, max-age=31536000, immutable"
+              }
+            }
+          ],
+          "rewrites": [
+            {
+              "glob": "/my-blog/**",
+              "run": {
+                "region": "europe-west1",
+                "serviceId": "my-blog"
+              }
+            },
+            {
+              "glob": "/prompt-injection/**",
+              "run": {
+                "region": "europe-west1",
+                "serviceId": "prompt-injection"
+              }
+            }
+          ]
+        },
+        "prior_version": "sites/zcd-home/versions/v1"
+      }
+    },
+    "status": "acting",
+    "unlink_requested_at": null,
+    "vms": [
+      "projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro"
+    ]
+  },
+  "schema": 1,
+  "trip_interval": "2026-11-01T07:00:00Z",
+  "trip_key": "2026-11-01T07:00:00Z/50",
+  "trip_level": 0,
+  "tripped_at": "2026-11-20T10:02:11Z",
+  "tripwire": {
+    "acked_at": "2026-11-20T18:30:00Z",
+    "fast_alerts": false,
+    "percent_per_hour": null,
+    "tripped": null
+  }
+}

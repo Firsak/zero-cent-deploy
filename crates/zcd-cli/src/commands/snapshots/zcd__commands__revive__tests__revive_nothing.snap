@@ -1,0 +1,5 @@
+---
+source: crates/zcd-cli/src/commands/revive.rs
+expression: out
+---
+zcd revive: nothing to revive: the kill switch of zcd-home-4f2a1c is not tripped and no earlier revive is unfinished.

@@ -1,0 +1,56 @@
+name: pin-shim
+
+# After a release is published (the dist-generated Release workflow, run by a version tag push),
+# pins the plugin shim bin/zcd to it: version and sha256 of each archive, on a branch, with a
+# pull request. Until that is merged, the plugin keeps running the previous pinned release.
+#
+# A workflow_run trigger, because the release itself is created with GITHUB_TOKEN, and events
+# caused by GITHUB_TOKEN (such as `release: published`) start no workflows. release.yml stays
+# exactly as dist generates it.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  pin:
+    # Only a successful tag-push run publishes a release (pull_request runs only plan).
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.event.workflow_run.head_branch }}
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: download sha256.sum of the release
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p sha256.sum -D "$RUNNER_TEMP"
+      - name: pin bin/zcd
+        run: sh .github/scripts/pin-shim.sh "${TAG#v}" "$RUNNER_TEMP/sha256.sum" bin/zcd
+      - name: shell tests against the new pin
+        run: sh tests/plugin/run.sh
+      # A pull request opened with GITHUB_TOKEN starts no CI run, so the checks run here. The
+      # shim must not pin a release newer than Cargo.toml and plugin.json of the default branch.
+      - name: release versions agree
+        run: python3 scripts/check-versions.py
+      - name: push a branch and open a pull request
+        run: |
+          branch="pin-shim/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "chore: pin bin/zcd to $TAG"
+          git push origin "$branch"
+          # Needs "Allow GitHub Actions to create and approve pull requests" in the repository
+          # settings; without it the branch is still there to open the pull request by hand.
+          gh pr create --base "$BASE" --head "$branch" \
+            --title "chore: pin bin/zcd to $TAG" \
+            --body "Pins the plugin shim to $TAG: version and sha256 of each release archive, from sha256.sum of the release." \
+            || echo "::warning::could not open the pull request; open one from branch $branch"

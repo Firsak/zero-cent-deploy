@@ -1,0 +1,31 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/us-central1/jobs/zcd-blog-1",
+    "description": "zcd: scheduled rebuild of blog ([deploy].schedule entry 1)",
+    "schedule": "17 2 * * 3",
+    "timeZone": "Etc/UTC",
+    "httpTarget": {
+      "uri": "https://zcd-dispatch-100000000042.us-central1.run.app",
+      "httpMethod": "POST",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "eyJhcHAiOiJibG9nIn0=",
+      "oidcToken": {
+        "serviceAccountEmail": "zcd-scheduler@zcd-home-4f2a1c.iam.gserviceaccount.com",
+        "audience": "https://zcd-dispatch-100000000042.us-central1.run.app"
+      }
+    },
+    "userUpdateTime": "2026-11-12T09:00:00Z",
+    "state": "ENABLED",
+    "retryConfig": {
+      "retryCount": 3,
+      "maxRetryDuration": "0s",
+      "minBackoffDuration": "60s",
+      "maxBackoffDuration": "600s",
+      "maxDoublings": 2
+    },
+    "attemptDeadline": "60s"
+  }
+}

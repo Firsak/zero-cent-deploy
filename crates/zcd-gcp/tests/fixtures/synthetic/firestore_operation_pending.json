@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)/operations/ASAyNzQ1NjA4NTI3",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.CreateDatabaseMetadata"
+    }
+  }
+}

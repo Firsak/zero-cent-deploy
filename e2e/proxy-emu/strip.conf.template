@@ -1,0 +1,7 @@
+# Emulates Coolify/Traefik: PathPrefix(${PREFIX}) + StripPrefix — the app sees the path without the prefix.
+server {
+    listen 80;
+    location = ${PREFIX} { proxy_pass http://${UPSTREAM}/; }
+    location ${PREFIX}/ { proxy_pass http://${UPSTREAM}/; }
+    location / { return 404; }
+}

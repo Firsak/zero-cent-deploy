@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "keys": [
+      {
+        "name": "projects/zcd-home-4f2a1c/serviceAccounts/100000000042-compute@developer.gserviceaccount.com/keys/0123456789abcdef0123456789abcdef01234567",
+        "validAfterTime": "2026-10-01T00:00:00Z",
+        "validBeforeTime": "9999-12-31T23:59:59Z",
+        "keyAlgorithm": "KEY_ALG_RSA_2048",
+        "keyOrigin": "GOOGLE_PROVIDED",
+        "keyType": "USER_MANAGED"
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+---
+source: crates/zcd-cli/src/commands/doctor.rs
+expression: report.render()
+---
+zcd doctor: project zcd-spike-1a2b3c
+
+OK                gcloud             found at /usr/bin/gcloud
+OK                docker             found at /usr/bin/docker
+OK                docker buildx      github.com/docker/buildx v0.29.1 a32761aeb3debd39be1eca514af3693af0db334b
+OK                docker registry    docker can log in to us-central1-docker.pkg.dev (kill-switch image) and europe-west1-docker.pkg.dev (app images, default region)
+OK                cgroup             v2 (unified hierarchy)
+OK                gcloud account     dev@example.com
+OK                ADC                ADC (authorized_user, gcloud auth application-default login), dev@example.com, ~/.config/gcloud/application_default_credentials.json
+OK                credentials env    GOOGLE_APPLICATION_CREDENTIALS is not set
+OK                ADC quota project  zcd-spike-1a2b3c, the zcd project
+OK                zcd identity       dev@example.com via ADC (authorized_user, gcloud auth application-default login)
+OK                billing accounts   1 open: 000000-000000-000000 "Main" (EUR); 1 closed (ignored)
+OK                billing projects   000000-000000-000000: 2 of 5 projects linked (default quota)
+
+12 OK, 0 WARN, 0 ERROR, 0 SKIPPED

@@ -1,0 +1,12 @@
+---
+source: crates/zcd-cli/src/commands/whoami.rs
+expression: out
+---
+zcd debug whoami: from local files and gcloud config only (no token fetched, no API call)
+
+account            unknown
+token source       gcloud auth print-access-token (if gcloud has an account; not checked offline)
+gcloud account     not checked: ZCD_OFFLINE is set
+credentials env    GOOGLE_APPLICATION_CREDENTIALS is not set
+quota project      none: pass --project <id>; zcd sends its own project as x-goog-user-project
+ADC quota project  n/a (no ADC file)

@@ -1,0 +1,35 @@
+# Static example manifest, one key per line.
+schema = 1
+name = "my-blog"
+recipe = "static"
+project = "zcd-home-4f2a1c"
+region = "us-central1"
+isolated = false
+
+[build]
+dockerfile = "Dockerfile"
+context = "."
+platform = "linux/amd64"
+args = {}
+
+[run]
+port = 80
+memory = "256Mi"
+cpu = 1
+min_instances = 0
+max_instances = 2
+
+[deploy]
+branch = "production"
+schedule = ["17 2 * * 3"]
+scheduler = "cloud"
+
+[route]
+domain = "example.com"
+path = "/my-blog"
+
+[preview]
+branch = "main"
+args = { PREVIEW = "1" }
+domain = "preview.example.com"
+auth = "basic"

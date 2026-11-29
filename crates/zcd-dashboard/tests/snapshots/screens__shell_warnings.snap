@@ -1,0 +1,106 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+assertion_line: 54
+expression: body
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zcd dashboard: Warnings</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface: #fcfcfb; --surface-2: #f3f2ef; --grid: #dddcd7;
+  --text: #0b0b0b; --text-2: #52514e; --muted: #75746f;
+  --series-1: #2a78d6; --link: #1c5fae;
+  --error: #b42318; --warning: #8a5a00; --ok: #11733f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #1a1a19; --surface-2: #252523; --grid: #3a3a37;
+    --text: #f0efec; --text-2: #c3c2b7; --muted: #9b9a92;
+    --series-1: #3987e5; --link: #8ab8f0;
+    --error: #f0857d; --warning: #e7b75c; --ok: #6fcf97;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header, main { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 16px; border-bottom: 1px solid var(--grid); }
+h1 { font-size: 18px; margin: 0 0 8px; }
+h2 { font-size: 16px; margin: 28px 0 8px; }
+h3 { font-size: 14px; margin: 16px 0 6px; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+nav a { padding: 4px 12px; border-radius: 6px; color: var(--text); text-decoration: none; }
+nav a[aria-current="page"] { background: var(--surface-2); font-weight: 600; }
+a { color: var(--link); }
+.meta, .note { color: var(--text-2); margin: 4px 0 12px; }
+.nodata { color: var(--muted); font-style: italic; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; margin: 4px 0 8px; min-width: 50%; }
+th, td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--grid);
+  vertical-align: top; }
+th { color: var(--text-2); font-weight: 600; white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sev-error { color: var(--error); font-weight: 600; }
+.sev-warning { color: var(--warning); font-weight: 600; }
+.ok { color: var(--ok); }
+meter { width: 120px; }
+.chart { width: 100%; max-width: 640px; height: auto; display: block; }
+.chart .grid { stroke: var(--grid); stroke-width: 1; }
+.chart .line { stroke: var(--series-1); stroke-width: 2; fill: none;
+  stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--series-1); stroke: var(--surface); stroke-width: 2; }
+.chart .mark { stroke: var(--error); stroke-width: 2; stroke-dasharray: 4 3; }
+.chart text { fill: var(--text-2); font-size: 11px; }
+.chart .value { fill: var(--text); font-weight: 600; }
+.loading { color: var(--muted); }
+.asof { color: var(--text-2); font-size: 12px; margin: 0 0 6px; }
+.asof.failed { color: var(--warning); }
+</style>
+<noscript><style>.loading { display: none; }</style></noscript>
+</head>
+<body>
+<header>
+<h1>zcd dashboard</h1>
+<nav><a href="/">Overview</a><a href="/services">Services</a><a href="/data">Data</a><a href="/warnings" aria-current="page">Warnings</a></nav>
+<p class="meta">Read-only. Opened at 2026-11-12 12:00:00 UTC (this machine's time). Each panel shows the last data read from Google Cloud and its age; data older than 30 s is read again in the background and shows on the next load. After the reads at start, nothing is read while no page loads.</p>
+</header>
+<main>
+<section>
+<h2>Audit findings</h2>
+<div class="panel" data-panel="/panel/warnings/findings" aria-live="polite" aria-busy="true"><p class="loading">loading…</p><noscript><p><a href="/panel/warnings/findings">Show Audit findings</a> (JavaScript is off: the panel opens as a page of its own).</p></noscript></div>
+</section>
+<section>
+<h2>Rules that did not run</h2>
+<div class="panel" data-panel="/panel/warnings/not-run" aria-live="polite" aria-busy="true"><p class="loading">loading…</p><noscript><p><a href="/panel/warnings/not-run">Show Rules that did not run</a> (JavaScript is off: the panel opens as a page of its own).</p></noscript></div>
+</section>
+</main>
+<script>(function () {
+  var slots = document.querySelectorAll("[data-panel]");
+  Array.prototype.forEach.call(slots, function (slot) {
+    fetch(slot.getAttribute("data-panel"), { cache: "no-store", credentials: "same-origin" })
+      .then(function (response) {
+        if (!response.ok) { throw new Error("the dashboard answered " + response.status); }
+        return response.text();
+      })
+      .then(function (html) { slot.innerHTML = html; })
+      .catch(function (error) {
+        var line = document.createElement("p");
+        line.className = "nodata";
+        line.textContent = error instanceof TypeError
+          ? "no data: the dashboard did not answer (is zcd dashboard still running?)"
+          : "no data: " + error.message;
+        slot.replaceChildren(line);
+      })
+      .finally(function () { slot.setAttribute("aria-busy", "false"); });
+  });
+})();
+</script>
+</body>
+</html>

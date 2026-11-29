@@ -1,0 +1,69 @@
+{
+  "status": 200,
+  "body": {
+    "entries": [
+      {
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "resource": {
+          "type": "cloud_run_revision",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "service_name": "zcd-dispatch",
+            "revision_name": "zcd-dispatch-00003-abc",
+            "location": "us-central1",
+            "configuration_name": "zcd-dispatch"
+          }
+        },
+        "timestamp": "2026-11-10T08:00:00.123456789Z",
+        "receiveTimestamp": "2026-11-10T08:00:00.301234567Z",
+        "severity": "ERROR",
+        "insertId": "6740a1b2000c3d4e5f6a7b8c",
+        "labels": {
+          "instanceId": "00f46b9285aa1c2b3d4e5f"
+        },
+        "jsonPayload": {
+          "action": "dispatch",
+          "result": "refused",
+          "app": "notes",
+          "reason": "github-refused",
+          "hint": "the token is wrong, expired or revoked: create a new one and run `zcd ci --set-github-token`",
+          "http_status": 401,
+          "github_message": "Bad credentials",
+          "repo": "Firsak/notes",
+          "workflow": "zcd-deploy.yml",
+          "ref": "main",
+          "http_status_out": 200,
+          "latency_ms": 412,
+          "message": "dispatch: refused"
+        }
+      },
+      {
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "resource": {
+          "type": "cloud_run_revision",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "service_name": "zcd-dispatch",
+            "revision_name": "zcd-dispatch-00003-abc",
+            "location": "us-central1",
+            "configuration_name": "zcd-dispatch"
+          }
+        },
+        "timestamp": "2026-11-09T08:00:01.5Z",
+        "receiveTimestamp": "2026-11-09T08:00:01.702Z",
+        "severity": "ERROR",
+        "insertId": "6740a1b2000c3d4e5f6a7b8d",
+        "jsonPayload": {
+          "action": "dispatch",
+          "result": "refused",
+          "reason": "malformed-request",
+          "hint": "the Cloud Scheduler job body must be {\"app\": \"<zcd app name>\"}; run `zcd ci` in the app's repository to rewrite the job",
+          "http_status_out": 200,
+          "latency_ms": 3,
+          "message": "dispatch: refused"
+        }
+      }
+    ],
+    "nextPageToken": "entries-page-2"
+  }
+}

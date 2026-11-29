@@ -1,0 +1,339 @@
+---
+source: crates/zcd-cli/tests/cli.rs
+expression: stdout
+---
+{
+  "$defs": {
+    "Build": {
+      "additionalProperties": false,
+      "description": "`[build]`: how the container image is built (docker buildx).",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Build arguments (`--build-arg NAME=value`).",
+          "type": "object"
+        },
+        "context": {
+          "default": ".",
+          "description": "Build context relative to the repository root.",
+          "type": "string"
+        },
+        "dockerfile": {
+          "default": "Dockerfile",
+          "description": "Dockerfile path relative to the repository root. zcd never rewrites an existing Dockerfile.",
+          "type": "string"
+        },
+        "main_package": {
+          "description": "Go only: the main package the generated Dockerfile builds, relative to the build context,\nfor example `./cmd/server`. Without it zcd builds the module root, which must have a\n`main.go` with `package main`. Not used with an existing Dockerfile.",
+          "type": "string"
+        },
+        "platform": {
+          "const": "linux/amd64",
+          "default": "linux/amd64",
+          "description": "Target platform. Cloud Run runs only `linux/amd64`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Db": {
+      "additionalProperties": false,
+      "description": "`[db]`: database binding of an `api-*` recipe.",
+      "properties": {
+        "env": {
+          "default": "DATABASE_URL",
+          "description": "Environment variable that carries the connection string.",
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DbKind",
+          "description": "Database kind; must match the recipe."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DbKind": {
+      "description": "Database kind.",
+      "oneOf": [
+        {
+          "const": "firestore",
+          "description": "Firestore `(default)` database.",
+          "type": "string"
+        },
+        {
+          "const": "neon",
+          "description": "Neon serverless Postgres.",
+          "type": "string"
+        },
+        {
+          "const": "postgres-micro",
+          "description": "Postgres on an e2-micro VM.",
+          "type": "string"
+        }
+      ]
+    },
+    "Deploy": {
+      "additionalProperties": false,
+      "description": "`[deploy]`: when production is (re)deployed.",
+      "properties": {
+        "branch": {
+          "description": "Branch whose pushes deploy production. Defaults to the repository default branch.",
+          "type": "string"
+        },
+        "schedule": {
+          "description": "Cron entries (five fields, UTC) for scheduled rebuilds of production.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scheduler": {
+          "$ref": "#/$defs/Scheduler",
+          "default": "cloud",
+          "description": "What runs `schedule`: `cloud` (default) or `github`."
+        }
+      },
+      "type": "object"
+    },
+    "Preview": {
+      "additionalProperties": false,
+      "description": "`[preview]`: preview service built from another branch, behind basic auth.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Extra build arguments for the preview image.",
+          "type": "object"
+        },
+        "auth": {
+          "$ref": "#/$defs/PreviewAuth",
+          "default": "basic",
+          "description": "Authentication in front of the preview."
+        },
+        "branch": {
+          "description": "Branch whose pushes deploy the preview. Must differ from `deploy.branch`.",
+          "type": "string"
+        },
+        "domain": {
+          "description": "Domain of the preview Hosting site: `zcd route --preview` uses it to find the site\n(`<site>.web.app` or a custom domain; without it the site `<project>-preview`), and\n`zcd domain --preview` binds a custom domain to that site. Must differ from\n`route.domain`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "branch"
+      ],
+      "type": "object"
+    },
+    "PreviewAuth": {
+      "description": "Preview authentication mode.",
+      "oneOf": [
+        {
+          "const": "basic",
+          "description": "nginx basic auth with the password from Secret Manager (preview overlay).",
+          "type": "string"
+        }
+      ]
+    },
+    "Recipe": {
+      "description": "Deployment recipe (`recipes/*.md`).",
+      "oneOf": [
+        {
+          "const": "static",
+          "description": "Static site served by nginx in Cloud Run behind Firebase Hosting.",
+          "type": "string"
+        },
+        {
+          "const": "api-firestore",
+          "description": "API in Cloud Run with Firestore.",
+          "type": "string"
+        },
+        {
+          "const": "api-neon",
+          "description": "API in Cloud Run with a Neon Postgres database.",
+          "type": "string"
+        },
+        {
+          "const": "api-postgres-micro",
+          "description": "API in Cloud Run with Postgres on a free e2-micro VM in `us-central1`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Route": {
+      "additionalProperties": false,
+      "description": "`[route]`: where Firebase Hosting routes to the service.",
+      "properties": {
+        "domain": {
+          "description": "Domain whose Hosting site carries the route. `zcd route` uses it to find the site;\nonly `zcd domain` binds the domain itself.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path prefix, for example `/my-blog`. Must equal the nginx rewrite and the Astro\nbase (checked by `zcd audit`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Run": {
+      "additionalProperties": false,
+      "description": "`[run]`: Cloud Run service settings. Defaults are the cheapest settings: scale to zero, at\nmost 2 instances, 1 vCPU, 256Mi.",
+      "properties": {
+        "command": {
+          "description": "Start command of a node, python or go app, one line run by the image's shell, for example\n`gunicorn --bind :$PORT app:app`; it must listen on `$PORT`. zcd writes it into the\nDockerfile it generates (required for python without a Procfile `web:` line; replaces\n`npm start` or the built Go binary). Not used with an existing Dockerfile.",
+          "type": "string"
+        },
+        "cpu": {
+          "default": 1,
+          "description": "vCPU count.",
+          "enum": [
+            1,
+            2,
+            4,
+            6,
+            8
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_instances": {
+          "default": 2,
+          "description": "Maximum instances; must be at least 1 and not below `min_instances`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "memory": {
+          "default": "256Mi",
+          "description": "Memory limit, for example `256Mi` or `1Gi`.",
+          "pattern": "^[1-9][0-9]*(Mi|Gi)$",
+          "type": "string"
+        },
+        "min_instances": {
+          "default": 0,
+          "description": "Minimum instances. 0 keeps the service scaled to zero (free tier).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "Container port. Defaults to 80 for `static` (the nginx image zcd generates listens\nthere) and to 8080, the Cloud Run default, for the other recipes.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Scheduler": {
+      "description": "What starts the scheduled rebuilds of `[deploy].schedule`.",
+      "oneOf": [
+        {
+          "const": "cloud",
+          "description": "Cloud Scheduler calls a small internal Cloud Run service that starts the workflow through\nGitHub's `workflow_dispatch` API, with a fine-grained GitHub token stored in Secret\nManager (`zcd ci --set-github-token`). 3 jobs per billing account are free.",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "GitHub Actions' own `schedule` trigger, with a fallback slot two hours after each entry.\nNeeds no token, but GitHub delays or drops scheduled runs at busy times, and some\naccounts never get them.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Zero Cent Deploy application manifest, schema v1.",
+  "properties": {
+    "build": {
+      "$ref": "#/$defs/Build",
+      "default": {
+        "args": {},
+        "context": ".",
+        "dockerfile": "Dockerfile",
+        "platform": "linux/amd64"
+      },
+      "description": "Container build settings."
+    },
+    "db": {
+      "$ref": "#/$defs/Db",
+      "description": "Database binding. Only allowed with `api-*` recipes."
+    },
+    "deploy": {
+      "$ref": "#/$defs/Deploy",
+      "default": {},
+      "description": "Production deploy triggers."
+    },
+    "isolated": {
+      "default": false,
+      "description": "Deploy into an own GCP project with its own budget and kill switch. An isolated\napp is not routed under the shared domain.",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "Application name. Becomes the `zcd-project` label and the Cloud Run service name.",
+      "pattern": "^[a-z][a-z0-9-]{0,38}$",
+      "type": "string"
+    },
+    "preview": {
+      "$ref": "#/$defs/Preview",
+      "description": "Password-protected preview service."
+    },
+    "project": {
+      "description": "Host GCP project ID: the project that `zcd init` created or adopted (printed in its plan).",
+      "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$",
+      "type": "string"
+    },
+    "recipe": {
+      "$ref": "#/$defs/Recipe",
+      "description": "Deployment recipe."
+    },
+    "region": {
+      "description": "GCP region of the Cloud Run service. Chosen per recipe when absent; `api-postgres-micro`\nrequires `us-central1`.",
+      "pattern": "^[a-z]+-[a-z]+[0-9]+$",
+      "type": "string"
+    },
+    "route": {
+      "$ref": "#/$defs/Route",
+      "description": "Path-based route under a Firebase Hosting site."
+    },
+    "run": {
+      "$ref": "#/$defs/Run",
+      "default": {
+        "cpu": 1,
+        "max_instances": 2,
+        "memory": "256Mi",
+        "min_instances": 0
+      },
+      "description": "Cloud Run service settings."
+    },
+    "schema": {
+      "const": 1,
+      "description": "Schema version of this file. Only `1` exists.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "recipe"
+  ],
+  "title": "zcd.toml",
+  "type": "object"
+}

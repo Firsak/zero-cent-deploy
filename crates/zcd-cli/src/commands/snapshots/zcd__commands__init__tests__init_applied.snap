@@ -1,0 +1,41 @@
+---
+source: crates/zcd-cli/src/commands/init.rs
+expression: applied
+---
+   1. done: create project zcd-home-4f2a1c (labels zcd-host=shared, zcd-region=europe-west1)
+   2. done: enable 3 API(s): cloudbilling.googleapis.com, cloudresourcemanager.googleapis.com, serviceusage.googleapis.com
+   3. done: link billing account 000000-000000-000000 (EUR)
+   4. done: enable 12 API(s): artifactregistry.googleapis.com, billingbudgets.googleapis.com, cloudasset.googleapis.com, firebase.googleapis.com, firebasehosting.googleapis.com, iam.googleapis.com, logging.googleapis.com, monitoring.googleapis.com, pubsub.googleapis.com, run.googleapis.com, secretmanager.googleapis.com, storage.googleapis.com
+   5. done: add Firebase to the project
+   6. done: create service account zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+   7. done: create service account zcd-ks-push@zcd-home-4f2a1c.iam.gserviceaccount.com
+   8. done: create service account zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com
+   9. done: create service account zcd-run-preview@zcd-home-4f2a1c.iam.gserviceaccount.com
+  10. done: create custom role zcdKillswitch (13 permissions)
+  11. done: create custom role zcdCiDeploy (resourcemanager.projects.get) for the CI of zcd apps
+  12. done: grant projects/zcd-home-4f2a1c/roles/zcdKillswitch on project zcd-home-4f2a1c to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  13. done: grant roles/billing.projectManager on project zcd-home-4f2a1c to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  14. done: grant roles/iam.serviceAccountUser on service account zcd-run to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  15. done: grant roles/iam.serviceAccountUser on service account zcd-run-preview to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  16. done: grant roles/iam.serviceAccountUser on service account zcd-killswitch to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  17. done: create bucket zcd-state-100000000001 (Standard, us-central1)
+  18. done: create bucket zcd-dist-100000000001 (Standard, us-central1)
+  19. done: grant roles/storage.objectAdmin on bucket zcd-state-100000000001 to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  20. done: upload zcd 0.0.1-alpha.1 (x86_64-unknown-linux-musl, sha256 929b649480e9) to gs://zcd-dist-100000000001/zcd/0.0.1-alpha.1/zcd-x86_64-unknown-linux-musl and its .sha256
+  21. done: create gs://zcd-state-100000000001/killswitch/state.json (trip level 0, hard stop on; create-only)
+  22. done: create Artifact Registry repository zcd-system in us-central1 (cleanup keep 2, dry-run)
+  23. done: enforce cleanup keep 2 on zcd-system in us-central1 (older versions are deleted)
+  24. done: create Artifact Registry repository zcd-apps in europe-west1 (cleanup keep 2, dry-run)
+  25. done: enforce cleanup keep 2 on zcd-apps in europe-west1 (older versions are deleted)
+  26. done: create Artifact Registry repository zcd-apps-preview in europe-west1 (cleanup keep 2, dry-run)
+  27. done: enforce cleanup keep 2 on zcd-apps-preview in europe-west1 (older versions are deleted)
+  28. done: build and push the kill-switch image us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739 (docker buildx, linux/amd64)
+  29. done: create Cloud Run service zcd-killswitch in us-central1 (internal, min 0 / max 1 instance, concurrency 1, timeout 600 s, label zcd-ks-level=0) from us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739
+  30. done: grant roles/run.invoker on the kill-switch service to serviceAccount:zcd-ks-push@zcd-home-4f2a1c.iam.gserviceaccount.com
+  31. done: create Pub/Sub topic zcd-ks-budget
+  32. done: create push subscription zcd-ks-budget-push → kill switch (OIDC zcd-ks-push, ack deadline 600 s, retry backoff 10–600 s, never expires)
+  33. done: create budget zcd budget zcd-home-4f2a1c: 1 EUR for project zcd-home-4f2a1c, thresholds 50 % / 100 %, free tier and discounts counted, promotions not, notifications to zcd-ks-budget
+  34. done: set project labels zcd-fast-alerts=off, zcd-hard-stop=on, zcd-tripwire=10
+kill-switch image: us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739 (sha256:b9aa2882efe658695348a30ea473f7cfacccfd29540040bd5e8ac36020973dcf)
+
+zcd init applied to zcd-home-4f2a1c: 34 change(s). Run `zcd init` again: it should report 0 changes.

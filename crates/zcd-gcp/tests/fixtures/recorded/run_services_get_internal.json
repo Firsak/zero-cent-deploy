@@ -1,0 +1,102 @@
+{
+  "status": 200,
+  "body": {
+    "client": "gcloud",
+    "clientVersion": "568.0.0",
+    "conditions": [
+      {
+        "lastTransitionTime": "2026-11-08T12:34:32.068106Z",
+        "state": "CONDITION_SUCCEEDED",
+        "type": "RoutesReady"
+      },
+      {
+        "lastTransitionTime": "2026-11-08T12:28:55.296260Z",
+        "state": "CONDITION_SUCCEEDED",
+        "type": "ConfigurationsReady"
+      }
+    ],
+    "createTime": "2026-11-08T12:28:50.753423Z",
+    "creator": "user@example.com",
+    "etag": "\"CNbYwdcGEMj_jdQC/cHJvamVjdHMvemNkLWtzLXRlc3QtYzYzN2NlL2xvY2F0aW9ucy91cy1jZW50cmFsMS9zZXJ2aWNlcy96Y2QtczgtcmVjdg\"",
+    "generation": "3",
+    "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
+    "labels": {
+      "zcd-purpose": "test"
+    },
+    "lastModifier": "zcd-killswitch@zcd-ks-test-5e6f70.iam.gserviceaccount.com",
+    "latestCreatedRevision": "projects/zcd-ks-test-5e6f70/locations/us-central1/services/zcd-s8-recv/revisions/zcd-s8-recv-00001-qfq",
+    "latestReadyRevision": "projects/zcd-ks-test-5e6f70/locations/us-central1/services/zcd-s8-recv/revisions/zcd-s8-recv-00001-qfq",
+    "launchStage": "GA",
+    "name": "projects/zcd-ks-test-5e6f70/locations/us-central1/services/zcd-s8-recv",
+    "observedGeneration": "3",
+    "scaling": {
+      "maxInstanceCount": 20
+    },
+    "sshEnabled": false,
+    "template": {
+      "client": "gcloud",
+      "clientVersion": "568.0.0",
+      "containers": [
+        {
+          "image": "us-central1-docker.pkg.dev/zcd-ks-test-5e6f70/zcd/s8-recv:v1",
+          "ports": [
+            {
+              "containerPort": 8080,
+              "name": "http1"
+            }
+          ],
+          "resources": {
+            "cpuIdle": true,
+            "limits": {
+              "cpu": "1000m",
+              "memory": "256Mi"
+            },
+            "startupCpuBoost": true
+          },
+          "startupProbe": {
+            "failureThreshold": 1,
+            "periodSeconds": 240,
+            "tcpSocket": {
+              "port": 8080
+            },
+            "timeoutSeconds": 240
+          }
+        }
+      ],
+      "labels": {
+        "zcd-purpose": "test"
+      },
+      "maxInstanceRequestConcurrency": 80,
+      "scaling": {
+        "maxInstanceCount": 1
+      },
+      "serviceAccount": "100000000879-compute@developer.gserviceaccount.com",
+      "timeout": "300s"
+    },
+    "terminalCondition": {
+      "lastTransitionTime": "2026-11-08T12:34:32.110952Z",
+      "state": "CONDITION_SUCCEEDED",
+      "type": "Ready"
+    },
+    "traffic": [
+      {
+        "percent": 100,
+        "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+      }
+    ],
+    "trafficStatuses": [
+      {
+        "percent": 100,
+        "revision": "zcd-s8-recv-00001-qfq",
+        "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+      }
+    ],
+    "uid": "b7bf54bf-8662-4c4f-9709-1c4e52e78af6",
+    "updateTime": "2026-11-08T12:34:30.713261Z",
+    "uri": "https://zcd-s8-recv-f6g7h8i9j0-uc.a.run.app",
+    "urls": [
+      "https://zcd-s8-recv-100000000879.us-central1.run.app",
+      "https://zcd-s8-recv-f6g7h8i9j0-uc.a.run.app"
+    ]
+  }
+}

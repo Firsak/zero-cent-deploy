@@ -1,0 +1,18 @@
+{
+  "ack": null,
+  "hard_stop": {
+    "consented_at": "2026-11-07T10:00:00Z",
+    "consented_by": "owner@example.com",
+    "mode": "on",
+    "project_id": "zcd-home-4f2a1c"
+  },
+  "intent": null,
+  "last_interval_seen": null,
+  "rebuilt": false,
+  "restore_pending": null,
+  "schema": 1,
+  "trip_interval": null,
+  "trip_key": null,
+  "trip_level": 0,
+  "tripped_at": null
+}

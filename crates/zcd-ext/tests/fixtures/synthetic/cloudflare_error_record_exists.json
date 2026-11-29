@@ -1,0 +1,14 @@
+{
+  "status": 400,
+  "body": {
+    "success": false,
+    "errors": [
+      {
+        "code": 81057,
+        "message": "Record already exists."
+      }
+    ],
+    "messages": [],
+    "result": null
+  }
+}

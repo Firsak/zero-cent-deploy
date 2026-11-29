@@ -1,0 +1,4 @@
+# Coverage data (pytest-cov)
+.coverage
+.coverage.*
+htmlcov/

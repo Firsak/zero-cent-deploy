@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/zcd-core",
+    "crates/zcd-gcp",
+    "crates/zcd-ext",
+    "crates/zcd-testkit",
+    "crates/zcd-dashboard",
+    "crates/zcd-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT"
+repository = "https://github.com/Firsak/zero-cent-deploy"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

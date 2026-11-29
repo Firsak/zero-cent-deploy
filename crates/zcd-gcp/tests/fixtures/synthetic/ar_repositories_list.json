@@ -1,0 +1,49 @@
+{
+  "status": 200,
+  "body": {
+    "repositories": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/europe-west1/repositories/zcd-apps",
+        "format": "DOCKER",
+        "mode": "STANDARD_REPOSITORY",
+        "sizeBytes": "123456789",
+        "createTime": "2026-11-10T21:00:00Z",
+        "updateTime": "2026-11-11T09:00:00Z",
+        "cleanupPolicies": {
+          "zcd-keep-recent": {
+            "id": "zcd-keep-recent",
+            "action": "KEEP",
+            "mostRecentVersions": {
+              "keepCount": 2
+            }
+          },
+          "zcd-delete-older": {
+            "id": "zcd-delete-older",
+            "action": "DELETE",
+            "condition": {
+              "tagState": "ANY"
+            }
+          }
+        },
+        "cleanupPolicyDryRun": false
+      },
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/europe-west1/repositories/someone-npm",
+        "format": "NPM",
+        "mode": "STANDARD_REPOSITORY",
+        "sizeBytes": "2048",
+        "cleanupPolicies": {
+          "mine": {
+            "id": "mine",
+            "action": "DELETE",
+            "condition": {
+              "tagState": "UNTAGGED",
+              "olderThan": "86400s"
+            }
+          }
+        }
+      }
+    ],
+    "nextPageToken": "repos-page-2"
+  }
+}

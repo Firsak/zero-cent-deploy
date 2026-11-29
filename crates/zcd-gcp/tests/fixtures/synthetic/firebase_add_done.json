@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "name": "operations/workflows/ZmFrZS1vcGVyYXRpb24taWQ",
+    "done": true,
+    "response": {
+      "@type": "type.googleapis.com/google.firebase.service.v1beta1.FirebaseProject",
+      "projectId": "zcd-home-4f2a1c",
+      "projectNumber": "100000000042",
+      "displayName": "zcd home",
+      "name": "projects/zcd-home-4f2a1c",
+      "resources": {
+        "hostingSite": "zcd-home-4f2a1c"
+      },
+      "state": "ACTIVE",
+      "etag": "1_0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
+    }
+  }
+}

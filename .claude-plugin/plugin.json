@@ -1,0 +1,8 @@
+{
+  "name": "zero-cent-deploy",
+  "description": "Deploy pet projects to Google Cloud for ~0 EUR: cheap defaults, budget kill switch, audit.",
+  "version": "0.1.0",
+  "author": { "name": "Firsak" },
+  "repository": "https://github.com/Firsak/zero-cent-deploy",
+  "license": "MIT"
+}

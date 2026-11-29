@@ -1,0 +1,18 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: body
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">Target: 0. The month started 2026-11-01T07:00:00Z (midnight Pacific time). The highest spend the budget reported, in the billing account's currency; Google's data lags hours behind.</p>
+<h3>zcd-home-4f2a1c</h3>
+<p>Spend: <strong>0.05 EUR</strong> (target 0)</p>
+<svg class="chart" viewBox="0 0 640 180" role="img" aria-label="Spend of zcd-home-4f2a1c from 2026-11-01 to 2026-11-12: 2 record(s), now 0.05 EUR" xmlns="http://www.w3.org/2000/svg"><title>Spend of zcd-home-4f2a1c from 2026-11-01 to 2026-11-12: 2 record(s), now 0.05 EUR</title><line class="grid" x1="56" y1="14.0" x2="552.0" y2="14.0"/><text x="50.0" y="18.0" text-anchor="end">0.05 EUR</text><line class="grid" x1="56" y1="152.0" x2="552.0" y2="152.0"/><text x="50.0" y="156.0" text-anchor="end">0 EUR</text><text x="56" y="172.0">2026-11-01</text><text x="552.0" y="172.0" text-anchor="end">now (2026-11-12)</text><path class="line" d="M 56.0,152.0 H 58.2 V 152.0 H 437.1 V 14.0 H 552.0"/><circle class="dot" cx="58.2" cy="152.0" r="4"><title>2026-11-01T08:10:00Z: 0 EUR</title></circle><circle class="dot" cx="437.1" cy="14.0" r="4"><title>2026-11-09T21:40:00Z: 0.05 EUR</title></circle><text class="value" x="558.0" y="18.0">0.05 EUR</text></svg>
+<div class="scroll"><table>
+<thead><tr><th>Budget message (UTC)</th><th class="num">Spend</th></tr></thead>
+<tbody>
+<tr><td>2026-11-01T08:10:00Z</td><td class="num">0 EUR</td></tr>
+<tr><td>2026-11-09T21:40:00Z</td><td class="num">0.05 EUR</td></tr>
+</tbody>
+</table></div>
+<h3>zcd-shop-7b1d2e</h3>
+<p>Spend: <span class="nodata">no data: no budget message this month yet</span> (target 0)</p>

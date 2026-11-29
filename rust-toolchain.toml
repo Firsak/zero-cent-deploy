@@ -1,0 +1,5 @@
+# Development toolchain. MSRV is declared separately in Cargo.toml (rust-version = 1.91).
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,167 @@
+{
+  "status": 200,
+  "body": {
+    "budgets": [
+      {
+        "amount": {
+          "specifiedAmount": {
+            "currencyCode": "EUR",
+            "nanos": 1
+          }
+        },
+        "budgetFilter": {
+          "calendarPeriod": "MONTH",
+          "creditTypes": [
+            "FREE_TIER",
+            "SUSTAINED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE",
+            "DISCOUNT",
+            "SUBSCRIPTION_BENEFIT"
+          ],
+          "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS",
+          "projects": [
+            "projects/100000000879"
+          ]
+        },
+        "displayName": "zcd-s8-killswitch-test",
+        "etag": "1794139428545447",
+        "name": "billingAccounts/000000-000000-000000/budgets/11111111-1111-4111-8111-111111111111",
+        "notificationsRule": {
+          "pubsubTopic": "projects/zcd-ks-test-5e6f70/topics/zcd-ks-budget",
+          "schemaVersion": "1.0"
+        },
+        "thresholdRules": [
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.5
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 1
+          }
+        ]
+      },
+      {
+        "amount": {
+          "specifiedAmount": {
+            "currencyCode": "EUR",
+            "units": "1"
+          }
+        },
+        "budgetFilter": {
+          "calendarPeriod": "MONTH",
+          "creditTypes": [
+            "FREE_TIER",
+            "SUSTAINED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE",
+            "DISCOUNT",
+            "SUBSCRIPTION_BENEFIT"
+          ],
+          "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS",
+          "projects": [
+            "projects/100000000876"
+          ]
+        },
+        "displayName": "zcd-g0-spike",
+        "etag": "1794139108929867",
+        "name": "billingAccounts/000000-000000-000000/budgets/22222222-2222-4222-8222-222222222222",
+        "notificationsRule": {},
+        "thresholdRules": [
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.01
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.5
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 1
+          }
+        ]
+      },
+      {
+        "amount": {
+          "specifiedAmount": {
+            "currencyCode": "EUR",
+            "units": "1"
+          }
+        },
+        "budgetFilter": {
+          "calendarPeriod": "MONTH",
+          "creditTypes": [
+            "FREE_TIER",
+            "SUSTAINED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE",
+            "DISCOUNT",
+            "SUBSCRIPTION_BENEFIT"
+          ],
+          "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS",
+          "projects": [
+            "projects/100000000879"
+          ]
+        },
+        "displayName": "zcd-g0-ks-test",
+        "etag": "1794139221261020",
+        "name": "billingAccounts/000000-000000-000000/budgets/33333333-3333-4333-8333-333333333333",
+        "notificationsRule": {},
+        "thresholdRules": [
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.01
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.5
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 1
+          }
+        ]
+      },
+      {
+        "amount": {
+          "specifiedAmount": {
+            "currencyCode": "EUR",
+            "units": "1"
+          }
+        },
+        "budgetFilter": {
+          "calendarPeriod": "MONTH",
+          "creditTypes": [
+            "FREE_TIER",
+            "SUSTAINED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT",
+            "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE",
+            "DISCOUNT",
+            "SUBSCRIPTION_BENEFIT"
+          ],
+          "creditTypesTreatment": "INCLUDE_SPECIFIED_CREDITS"
+        },
+        "displayName": "zcd-g0-account",
+        "etag": "1794139107400303",
+        "name": "billingAccounts/000000-000000-000000/budgets/44444444-4444-4444-8444-444444444444",
+        "notificationsRule": {},
+        "thresholdRules": [
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.01
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 0.5
+          },
+          {
+            "spendBasis": "CURRENT_SPEND",
+            "thresholdPercent": 1
+          }
+        ]
+      }
+    ]
+  }
+}

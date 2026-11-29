@@ -1,0 +1,23 @@
+{
+  "status": 403,
+  "body": {
+    "error": {
+      "code": 403,
+      "message": "Cloud Firestore API has not been used in project zcd-home-4f2a1c before or it is disabled. Enable it by visiting the console, then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+      "status": "PERMISSION_DENIED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "SERVICE_DISABLED",
+          "domain": "googleapis.com",
+          "metadata": {
+            "service": "firestore.googleapis.com",
+            "consumer": "projects/zcd-home-4f2a1c",
+            "containerInfo": "zcd-home-4f2a1c",
+            "serviceTitle": "Cloud Firestore API"
+          }
+        }
+      ]
+    }
+  }
+}

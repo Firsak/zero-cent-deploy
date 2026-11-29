@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "name": "sites/zcd-spike-1a2b3c/versions/bbbb000000000007",
+    "status": "FINALIZED",
+    "config": {
+      "rewrites": [
+        {
+          "glob": "/api/**",
+          "run": {
+            "serviceId": "api",
+            "region": "europe-west1"
+          }
+        }
+      ]
+    },
+    "createTime": "2026-11-09T08:00:00.000Z",
+    "finalizeTime": "2026-11-09T08:00:04.000Z",
+    "fileCount": "5",
+    "versionBytes": "1048576",
+    "labels": {
+      "deployment-tool": "cli-firebase"
+    }
+  }
+}

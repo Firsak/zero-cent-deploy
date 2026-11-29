@@ -1,0 +1,13 @@
+{
+  "message": {
+    "attributes": {
+      "zcd_test": "1"
+    },
+    "data": "eyJ6Y2Rfc3Bpa2UiOiJtYW51YWwtdGVzdCIsImNvc3RBbW91bnQiOjAuMCwiYnVkZ2V0QW1vdW50IjowLjAxLCJjdXJyZW5jeUNvZGUiOiJFVVIiLCJjb3N0SW50ZXJ2YWxTdGFydCI6IjIwMjYtMTEtMDFUMDc6MDA6MDBaIn0=",
+    "messageId": "23174924309346285",
+    "message_id": "23174924309346285",
+    "publishTime": "2026-11-08T12:29:12.330Z",
+    "publish_time": "2026-11-08T12:29:12.330Z"
+  },
+  "subscription": "projects/zcd-ks-test-000000/subscriptions/zcd-ks-budget-push"
+}

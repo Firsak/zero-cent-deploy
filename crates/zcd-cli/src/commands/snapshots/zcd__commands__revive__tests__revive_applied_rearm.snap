@@ -1,0 +1,18 @@
+---
+source: crates/zcd-cli/src/commands/revive.rs
+expression: applied
+---
+   1. done: wrote the ack (rearm) and trip_level 0 (was 50 %) to killswitch/state.json
+   2. done: set zcd-ks-level=0 on zcd-killswitch
+   3. done: opened service projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog (ingress INGRESS_TRAFFIC_ALL)
+   4. done: opened service projects/zcd-home-4f2a1c/locations/europe-west1/services/prompt-injection (ingress INGRESS_TRAFFIC_ALL)
+   5. done: opened service projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api (ingress INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER)
+   6. done: released site zcd-home version sites/zcd-home/versions/v1
+   7. done: started VM projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro
+   8. done: archived the trip to gs://zcd-state-123456789012/killswitch/trips/20261120T183030Z.json and cleared restore_pending
+   9. done: removed the restore mirrors from projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog
+  10. done: removed the restore mirrors from projects/zcd-home-4f2a1c/locations/europe-west1/services/prompt-injection
+  11. done: removed the restore mirrors from projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api
+  12. done: published sites/zcd-home/versions/0000000000000003 on site zcd-home with the same config (CDN purge)
+
+zcd revive applied to zcd-home-4f2a1c: 12 step(s). The kill switch is re-armed; deploys no longer exit 20.

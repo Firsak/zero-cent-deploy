@@ -1,0 +1,8 @@
+---
+source: crates/zcd-cli/src/commands/killswitch.rs
+expression: out
+---
+published fake budget alert 1000 to projects/zcd-ks-test-5e6f70/topics/zcd-ks-budget:
+  level 50 %: costAmount 0.5 of budgetAmount 1 EUR (alertThresholdExceeded 0.5), interval 2026-11-01T07:00:00Z, attribute zcd_test=1
+watch it: zcd killswitch status --project zcd-ks-test-5e6f70
+open everything again: zcd revive --project zcd-ks-test-5e6f70

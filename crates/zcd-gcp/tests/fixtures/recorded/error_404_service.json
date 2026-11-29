@@ -1,0 +1,10 @@
+{
+  "status": 404,
+  "body": {
+    "error": {
+      "code": 404,
+      "message": "Resource 'does-not-exist' of kind 'SERVICE' in region 'us-central1' in project 'zcd-spike-1a2b3c' does not exist.",
+      "status": "NOT_FOUND"
+    }
+  }
+}

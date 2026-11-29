@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "files": [
+      {
+        "path": "/__/firebase/init.js",
+        "hash": "f2065079d89774d4190eb703c4ab41aa68ffd719388e96e5ba56579348ab49a6",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/__/firebase/init.json",
+        "hash": "aa0428f8d297613d4ada6ee38ad4c079030272b06303b354c1cbafe19ff5457b",
+        "status": "ACTIVE"
+      }
+    ]
+  }
+}

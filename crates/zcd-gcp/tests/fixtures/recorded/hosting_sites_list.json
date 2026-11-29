@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "sites": [
+      {
+        "defaultUrl": "https://zcd-spike-1a2b3c.web.app",
+        "name": "projects/zcd-spike-1a2b3c/sites/zcd-spike-1a2b3c",
+        "type": "DEFAULT_SITE"
+      }
+    ]
+  }
+}

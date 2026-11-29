@@ -1,0 +1,12 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: body
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">Outside the kill switch's reach: its own free plan and limits apply.</p>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th>ID</th><th>Region</th><th>Default branch</th><th>Used by</th></tr></thead>
+<tbody>
+<tr><td>shop-db</td><td>quiet-river-12345678</td><td>aws-eu-central-1</td><td>main</td><td>shop (zcd-shop-7b1d2e, branch br-main-1)</td></tr>
+</tbody>
+</table></div>

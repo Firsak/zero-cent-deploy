@@ -1,0 +1,11 @@
+---
+source: crates/zcd-cli/src/commands/repair_state.rs
+expression: out
+---
+zcd doctor --repair-state: the kill switch had rebuilt the state of zcd-home-4f2a1c from mirror labels:
+
+trip level: 0
+intent: none (nothing was closed)
+hard stop: off (consent unknown: rebuilt from the zcd-hard-stop label)
+
+rebuilt=false written (CAS). This state is now authoritative; if it is tripped, `zcd revive` restores from it.

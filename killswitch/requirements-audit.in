@@ -1,0 +1,5 @@
+# pip-audit, for the CI job that audits the kill switch locks against known vulnerabilities.
+# Not part of the kill switch image. Compile the pinned, hashed lock with:
+#   uv pip compile requirements-audit.in --generate-hashes --python-version 3.12 \
+#     --python-platform linux -o requirements-audit.txt
+pip-audit==2.10.1

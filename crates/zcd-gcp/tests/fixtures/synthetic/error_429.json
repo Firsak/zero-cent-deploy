@@ -1,0 +1,10 @@
+{
+  "status": 429,
+  "body": {
+    "error": {
+      "code": 429,
+      "message": "Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute'.",
+      "status": "RESOURCE_EXHAUSTED"
+    }
+  }
+}

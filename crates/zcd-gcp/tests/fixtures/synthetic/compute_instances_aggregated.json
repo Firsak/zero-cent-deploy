@@ -1,0 +1,51 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "compute#instanceAggregatedList",
+    "id": "projects/zcd-home-4f2a1c/aggregated/instances",
+    "items": {
+      "zones/us-central1-a": {
+        "instances": [
+          {
+            "kind": "compute#instance",
+            "id": "4567890123456789012",
+            "creationTimestamp": "2026-11-02T09:15:00.000-08:00",
+            "name": "pg-micro",
+            "machineType": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/machineTypes/e2-micro",
+            "status": "TERMINATED",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "selfLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro",
+            "labels": {
+              "zcd-app": "notes-api"
+            }
+          },
+          {
+            "kind": "compute#instance",
+            "id": "5678901234567890123",
+            "creationTimestamp": "2026-11-03T10:00:00.000-08:00",
+            "name": "web-1",
+            "machineType": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/machineTypes/e2-micro",
+            "status": "RUNNING",
+            "lastStartTimestamp": "2026-11-14T01:00:00.123-08:00",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "selfLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/instances/web-1"
+          }
+        ]
+      },
+      "zones/europe-west1-b": {
+        "warning": {
+          "code": "NO_RESULTS_ON_PAGE",
+          "message": "There are no results for scope 'zones/europe-west1-b' on this page.",
+          "data": [
+            {
+              "key": "scope",
+              "value": "zones/europe-west1-b"
+            }
+          ]
+        }
+      }
+    },
+    "nextPageToken": "page-2",
+    "selfLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/aggregated/instances"
+  }
+}

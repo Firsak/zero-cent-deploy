@@ -1,0 +1,16 @@
+---
+source: crates/zcd-cli/src/commands/whoami.rs
+expression: out
+---
+zcd debug whoami: from local files and gcloud config only (no token fetched, no API call)
+
+account            dev@example.com
+token source       ADC (authorized_user, gcloud auth application-default login) at ~/.config/gcloud/application_default_credentials.json
+                   if ADC fails: gcloud auth print-access-token
+gcloud account     dev@example.com
+credentials env    GOOGLE_APPLICATION_CREDENTIALS is not set
+quota project      zcd-spike-1a2b3c (sent as x-goog-user-project on every request)
+ADC quota project  authors-other-project (in ~/.config/gcloud/application_default_credentials.json; zcd does not send it)
+
+WARN  your ADC file names quota project authors-other-project, not the zcd project zcd-spike-1a2b3c. zcd ignores it and sends x-goog-user-project: zcd-spike-1a2b3c; other tools that use ADC keep billing quota to authors-other-project. Nothing to do for zcd; optional, to align those tools:
+      fix: gcloud auth application-default set-quota-project zcd-spike-1a2b3c

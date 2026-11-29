@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "jobs": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/us-central1/jobs/nightly-export",
+        "schedule": "0 3 * * *",
+        "timeZone": "Europe/Berlin",
+        "pubsubTarget": {
+          "topicName": "projects/zcd-home-4f2a1c/topics/export",
+          "data": "c3RhcnQ="
+        },
+        "state": "UPDATE_FAILED"
+      }
+    ]
+  }
+}

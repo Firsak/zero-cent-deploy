@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "body": {
+    "createTime": "2026-11-08T11:59:32.051Z",
+    "displayName": "zcd-ks-test",
+    "etag": "W/\"948a17d0afa554c3\"",
+    "labels": {
+      "zcd-purpose": "test",
+      "zcd-version": "0-0-1"
+    },
+    "name": "projects/100000000879",
+    "projectId": "zcd-ks-test-5e6f70",
+    "state": "ACTIVE",
+    "updateTime": "2026-11-08T11:59:32.051Z"
+  }
+}

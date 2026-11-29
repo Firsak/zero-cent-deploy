@@ -1,0 +1,9 @@
+---
+source: crates/zcd-cli/src/commands/route.rs
+expression: applied
+---
+   1. done: created version sites/zcd-home-4f2a1c/versions/0000000000000003 (config only, 2 rewrites)
+   2. done: released sites/zcd-home-4f2a1c/versions/0000000000000003 on site zcd-home-4f2a1c (sites/zcd-home-4f2a1c/releases/4)
+   3. done: verified: sites/zcd-home-4f2a1c/versions/0000000000000003 is live and serves the planned config
+
+zcd route applied to site zcd-home-4f2a1c of zcd-home-4f2a1c: https://zcd-home-4f2a1c.web.app/blog/

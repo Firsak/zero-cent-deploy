@@ -1,0 +1,8 @@
+---
+source: crates/zcd-cli/src/commands/revive.rs
+expression: out
+---
+zcd revive: nothing to revive: the kill switch of zcd-home-4f2a1c is not tripped and no earlier revive is unfinished.
+
+closed by an earlier degraded episode, left closed (they keep their labels; `zcd revive --project zcd-home-4f2a1c --restore-earlier-episodes` restores them):
+  - left closed: service projects/zcd-home-4f2a1c/locations/europe-west1/services/old-api (prior ingress INGRESS_TRAFFIC_ALL): closed by an earlier degraded episode, zcd-ks-degraded=20261001t000000z

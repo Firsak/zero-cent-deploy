@@ -1,0 +1,1 @@
+Synthetic responses hand-built from the official REST references (cloud.google.com/*/docs/reference/rest), not recorded from a real account; they will be replaced by scrubbed recorded ones from a live project.

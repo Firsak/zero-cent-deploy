@@ -1,0 +1,8 @@
+---
+source: crates/zcd-cli/src/commands/ci.rs
+expression: text
+---
+stored: the GitHub token for Firsak/blog is version 1 of the secret zcd-blog-github-dispatch in zcd-home-4f2a1c.
+The token expires on 2026-11-20, in 8 day(s): scheduled rebuilds stop then. Create one with a later expiry soon.
+GitHub does not see .github/workflows/zcd-deploy.yml in Firsak/blog yet: scheduled rebuilds start once it is committed on the default branch and on production.
+Next: `zcd ci` plans the Cloud Scheduler jobs that use it.

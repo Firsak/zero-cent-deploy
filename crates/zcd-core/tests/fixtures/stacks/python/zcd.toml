@@ -1,0 +1,8 @@
+# Test fixture: a python app without a Dockerfile (any api-* recipe; it uses no database).
+schema = 1
+name = "fixture-python"
+recipe = "api-firestore"
+
+[run]
+# zcd does not guess how a Python app starts: the command comes from here or a Procfile.
+command = "python app.py"

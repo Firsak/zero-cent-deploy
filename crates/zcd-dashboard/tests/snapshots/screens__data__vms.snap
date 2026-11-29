@@ -1,0 +1,12 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: body
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">Compute Engine instances; the free e2-micro runs only in us-west1, us-central1 and us-east1.</p>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th>Instance</th><th>Zone</th><th>Status</th><th>Services in the project</th></tr></thead>
+<tbody>
+<tr><td>zcd-shop-7b1d2e</td><td>pg-micro</td><td>us-central1-a</td><td>RUNNING</td><td>shop</td></tr>
+</tbody>
+</table></div>

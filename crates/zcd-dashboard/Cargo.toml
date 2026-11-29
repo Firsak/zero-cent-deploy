@@ -1,0 +1,32 @@
+[package]
+name = "zcd-dashboard"
+description = "Local read-only dashboard (`zcd dashboard`), bound to 127.0.0.1."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+# HTTP/1 only, no JSON, forms or query extractors: the dashboard serves GET pages and panels.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The CSP hash of the inline script.
+base64 = "0.23.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await-macro"] }
+# The machine's time zone for "as of 14:02:31" (already in the build through google-cloud-auth).
+jiff = "0.2.42"
+sha2 = "0.11.1"
+tokio = { version = "1.54", features = ["net", "rt", "sync", "time"] }
+zcd-core = { path = "../zcd-core" }
+
+[dev-dependencies]
+insta = "1.49.0"
+tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
+# `ServiceExt::oneshot`: requests to the router without a socket.
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+zcd-testkit = { path = "../zcd-testkit" }

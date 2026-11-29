@@ -1,0 +1,9 @@
+# Runtime dependencies of the kill switch image (Dockerfile). Compile the pinned, hashed lock with:
+#   uv pip compile requirements.in -c requirements-dev.txt --generate-hashes \
+#     --python-version 3.12 --python-platform linux -o requirements.txt
+# requirements-dev.txt is compiled first (it includes this file), so both locks agree on versions.
+functions-framework>=3.8
+google-auth>=2.30
+requests>=2.32
+# python:3.12-slim has no IANA tz database; state.py needs America/Los_Angeles (billing month).
+tzdata

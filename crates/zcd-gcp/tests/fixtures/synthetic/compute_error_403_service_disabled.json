@@ -1,0 +1,30 @@
+{
+  "status": 403,
+  "body": {
+    "error": {
+      "code": 403,
+      "message": "Compute Engine API has not been used in project zcd-home-4f2a1c before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/compute.googleapis.com/overview?project=zcd-home-4f2a1c then retry.",
+      "errors": [
+        {
+          "message": "Compute Engine API has not been used in project zcd-home-4f2a1c before or it is disabled.",
+          "domain": "usageLimits",
+          "reason": "accessNotConfigured"
+        }
+      ],
+      "status": "PERMISSION_DENIED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "SERVICE_DISABLED",
+          "domain": "googleapis.com",
+          "metadata": {
+            "service": "compute.googleapis.com",
+            "consumer": "projects/zcd-home-4f2a1c",
+            "containerInfo": "zcd-home-4f2a1c",
+            "serviceTitle": "Compute Engine API"
+          }
+        }
+      ]
+    }
+  }
+}

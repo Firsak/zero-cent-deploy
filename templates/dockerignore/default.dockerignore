@@ -1,0 +1,57 @@
+# zcd wrote this file once, together with the Dockerfile; it never overwrites it.
+# Keeps secrets and repository metadata out of the image. Everything in the image of a static
+# site is public, and any image can leak, so the list errs on the side of excluding.
+
+# Repository metadata and build files
+.git
+.github
+.gitignore
+.dockerignore
+**/Dockerfile*
+**/*.Dockerfile
+**/Containerfile*
+zcd.toml
+
+# Secrets: environment files, private keys, credentials
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/.envrc
+**/.ssh
+**/.aws
+**/.gnupg
+**/.docker
+**/.kube
+**/.config
+**/.netrc
+**/.npmrc
+**/.pypirc
+**/.git-credentials
+**/.htpasswd
+**/*credentials*.json
+**/*service-account*.json
+**/*serviceaccount*.json
+# The keyless credentials file google-github-actions/auth writes into the workspace in CI.
+**/gha-creds-*.json
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+**/*.tfvars.json
+**/.terraform
+
+# Local tooling and caches
+**/node_modules
+**/__pycache__
+**/.venv
+**/.DS_Store
+**/.idea
+**/.vscode
+**/*.log

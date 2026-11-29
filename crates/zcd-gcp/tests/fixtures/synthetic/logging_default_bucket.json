@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/global/buckets/_Default",
+    "description": "Default bucket",
+    "createTime": "2026-11-10T09:00:00.000000Z",
+    "updateTime": "2026-11-10T09:00:00.000000Z",
+    "retentionDays": 30,
+    "lifecycleState": "ACTIVE"
+  }
+}

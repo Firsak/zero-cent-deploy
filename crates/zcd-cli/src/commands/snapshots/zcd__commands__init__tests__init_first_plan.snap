@@ -1,0 +1,50 @@
+---
+source: crates/zcd-cli/src/commands/init.rs
+expression: out
+---
+zcd init: project zcd-home-4f2a1c (new), services region europe-west1, billing account 000000-000000-000000 (EUR)
+kill-switch image: us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739
+zcd binary for CI: zcd 0.0.1-alpha.1 x86_64-unknown-linux-musl (sha256 929b649480e9)
+
+hard stop: OFF. At 50 % and 100 % of the budget the kill switch only closes services (ingress internal), disables zcd sites and stops VMs; it never unlinks billing, so spend outside zcd keeps running until you act on the budget e-mail. To let it unlink billing at 100 % (all services of zcd-home-4f2a1c stop, data may be lost), run `zcd init --accept-hard-stop=zcd-home-4f2a1c`.
+
+traffic tripwire: on at 10 % of the budget per hour (a spend rate of 0.1 or more per hour; never below 0.05). On every budget message (about every 20 minutes) the kill switch reads the last hour of Cloud Monitoring metrics (Hosting and Cloud Run egress, instance time, requests; free within the 1 million series a billing account may read each month) and closes the project at 50 % when the estimate reaches it. `--tripwire <1-100|off>` changes it.
+
+34 changes:
+   1. create project zcd-home-4f2a1c (labels zcd-host=shared, zcd-region=europe-west1)
+   2. enable 3 API(s): cloudbilling.googleapis.com, cloudresourcemanager.googleapis.com, serviceusage.googleapis.com
+   3. link billing account 000000-000000-000000 (EUR)
+   4. enable 12 API(s): artifactregistry.googleapis.com, billingbudgets.googleapis.com, cloudasset.googleapis.com, firebase.googleapis.com, firebasehosting.googleapis.com, iam.googleapis.com, logging.googleapis.com, monitoring.googleapis.com, pubsub.googleapis.com, run.googleapis.com, secretmanager.googleapis.com, storage.googleapis.com
+   5. add Firebase to the project
+   6. create service account zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+   7. create service account zcd-ks-push@zcd-home-4f2a1c.iam.gserviceaccount.com
+   8. create service account zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com
+   9. create service account zcd-run-preview@zcd-home-4f2a1c.iam.gserviceaccount.com
+  10. create custom role zcdKillswitch (13 permissions)
+  11. create custom role zcdCiDeploy (resourcemanager.projects.get) for the CI of zcd apps
+  12. grant projects/zcd-home-4f2a1c/roles/zcdKillswitch on project zcd-home-4f2a1c to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  13. grant roles/billing.projectManager on project zcd-home-4f2a1c to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  14. grant roles/iam.serviceAccountUser on service account zcd-run to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  15. grant roles/iam.serviceAccountUser on service account zcd-run-preview to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  16. grant roles/iam.serviceAccountUser on service account zcd-killswitch to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  17. create bucket zcd-state-<projnum> (Standard, us-central1)
+  18. create bucket zcd-dist-<projnum> (Standard, us-central1)
+  19. grant roles/storage.objectAdmin on bucket zcd-state-<projnum> to serviceAccount:zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com
+  20. upload zcd 0.0.1-alpha.1 (x86_64-unknown-linux-musl, sha256 929b649480e9) to gs://zcd-dist-<projnum>/zcd/0.0.1-alpha.1/zcd-x86_64-unknown-linux-musl and its .sha256
+  21. create gs://zcd-state-<projnum>/killswitch/state.json (trip level 0, hard stop off; create-only)
+  22. create Artifact Registry repository zcd-system in us-central1 (cleanup keep 2, dry-run)
+  23. enforce cleanup keep 2 on zcd-system in us-central1 (older versions are deleted)
+  24. create Artifact Registry repository zcd-apps in europe-west1 (cleanup keep 2, dry-run)
+  25. enforce cleanup keep 2 on zcd-apps in europe-west1 (older versions are deleted)
+  26. create Artifact Registry repository zcd-apps-preview in europe-west1 (cleanup keep 2, dry-run)
+  27. enforce cleanup keep 2 on zcd-apps-preview in europe-west1 (older versions are deleted)
+  28. build and push the kill-switch image us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739 (docker buildx, linux/amd64)
+  29. create Cloud Run service zcd-killswitch in us-central1 (internal, min 0 / max 1 instance, concurrency 1, timeout 600 s, label zcd-ks-level=0) from us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739
+  30. grant roles/run.invoker on the kill-switch service to serviceAccount:zcd-ks-push@zcd-home-4f2a1c.iam.gserviceaccount.com
+  31. create Pub/Sub topic zcd-ks-budget
+  32. create push subscription zcd-ks-budget-push → kill switch (OIDC zcd-ks-push, ack deadline 600 s, retry backoff 10–600 s, never expires)
+  33. create budget zcd budget zcd-home-4f2a1c: 1 EUR for project zcd-home-4f2a1c, thresholds 50 % / 100 %, free tier and discounts counted, promotions not, notifications to zcd-ks-budget
+  34. set project labels zcd-fast-alerts=off, zcd-hard-stop=off, zcd-tripwire=10
+
+plan f265045b3831e0f04031c151e06fc71e46360580855c28a63cf90e458e69725b (valid 15 min)
+apply it with: zcd apply f265045b3831e0f04031c151e06fc71e46360580855c28a63cf90e458e69725b

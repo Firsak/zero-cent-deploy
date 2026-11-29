@@ -1,0 +1,29 @@
+{
+  "description": "Own runtime account IDs of api-neon apps: zcd-run- and the first 22 hex characters of the SHA-256 of the app name. The Rust CLI creates them and the kill switch recognises them; both test against this file.",
+  "vectors": [
+    {
+      "app": "todo",
+      "account_id": "zcd-run-602fae580f5863abfb31bf"
+    },
+    {
+      "app": "blog",
+      "account_id": "zcd-run-def53e95f1fc7a2aa7dbc4"
+    },
+    {
+      "app": "shop",
+      "account_id": "zcd-run-8d9001d32c6a703d95921a"
+    },
+    {
+      "app": "example-api-neon",
+      "account_id": "zcd-run-fdcc1585a0e3041cde0d85"
+    },
+    {
+      "app": "a",
+      "account_id": "zcd-run-ca978112ca1bbdcafac231"
+    },
+    {
+      "app": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "account_id": "zcd-run-75220b47218278e656f201"
+    }
+  ]
+}

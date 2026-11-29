@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/us-central1/operations/9a8b7c6d-5e4f-3a2b-1c0d-ef0123456789",
+    "done": true,
+    "metadata": {
+      "@type": "type.googleapis.com/google.devtools.artifactregistry.v1.OperationMetadata"
+    },
+    "response": {
+      "@type": "type.googleapis.com/google.protobuf.Empty"
+    }
+  }
+}

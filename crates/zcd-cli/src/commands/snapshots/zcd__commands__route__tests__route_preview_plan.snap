@@ -1,0 +1,18 @@
+---
+source: crates/zcd-cli/src/commands/route.rs
+expression: out
+---
+zcd route: project zcd-home-4f2a1c, site zcd-home-4f2a1c-preview (https://zcd-home-4f2a1c-preview.web.app; the project's preview site)
+
+3 changes:
+   1. create preview Hosting site zcd-home-4f2a1c-preview
+   2. route /blog{,/**} to Cloud Run blog-preview (europe-west1): add as rewrite #1
+   3. new config-only version, re-read the site and the kill switch, release, verify
+
+rewrites after the change (first match wins):
+   1. glob /blog{,/**} → Cloud Run blog-preview (europe-west1)
+
+once applied, the preview answers at https://zcd-home-4f2a1c-preview.web.app/blog/ (basic auth, user preview)
+
+plan e174a21f741f75a674f11b59a838fc82aa67f395e838df5f49497a0982a06076 (valid 15 min)
+apply it with: zcd apply e174a21f741f75a674f11b59a838fc82aa67f395e838df5f49497a0982a06076

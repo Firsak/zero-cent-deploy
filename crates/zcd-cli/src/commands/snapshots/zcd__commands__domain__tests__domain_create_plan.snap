@@ -1,0 +1,15 @@
+---
+source: crates/zcd-cli/src/commands/domain.rs
+expression: out
+---
+zcd domain blog.example.com: Hosting site zcd-home-4f2a1c (https://zcd-home-4f2a1c.web.app), project zcd-home-4f2a1c
+site: the project's default site; blog.example.com is not bound to any site yet (`zcd domain blog.example.com` binds it)
+Firebase custom domain: not created yet.
+
+1 step:
+   1. create the custom domain blog.example.com on Hosting site zcd-home-4f2a1c (customDomains.create; no DNS record is written)
+
+note: Firebase lists the DNS records of blog.example.com only once the custom domain exists, so this plan creates it; it writes no DNS record. The apply prints the records to add at your registrar or DNS provider
+
+plan ed403a706acf3994784ad6b349cc739a51faf67ceef0af5e02a46f4411df04ce (valid 15 min)
+apply it with: zcd apply ed403a706acf3994784ad6b349cc739a51faf67ceef0af5e02a46f4411df04ce

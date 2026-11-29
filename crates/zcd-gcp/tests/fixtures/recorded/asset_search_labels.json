@@ -1,0 +1,115 @@
+{
+  "status": 200,
+  "body": {
+    "nextPageToken": "Ch4wLDg0NzQ1NDg1OCwxNDIyNDM3Mzc1MDkwMzYwMzI=",
+    "results": [
+      {
+        "additionalAttributes": {
+          "statusImageDigest": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/preview@sha256:cf1f59ad11340b46eb49b2abb2d53865dbc2a83efd6218a55a85d5664a8af39c"
+        },
+        "assetType": "run.googleapis.com/Revision",
+        "createTime": "2026-11-08T12:41:00Z",
+        "displayName": "zcd-s4-eu-00002-dc7",
+        "labels": {
+          "client.knative.dev/nonce": "uszbsanhuq",
+          "cloud.googleapis.com/location": "europe-west1",
+          "run.googleapis.com/startupProbeType": "Default",
+          "serving.knative.dev/configuration": "zcd-s4-eu",
+          "serving.knative.dev/configurationGeneration": "2",
+          "serving.knative.dev/route": "zcd-s4-eu",
+          "serving.knative.dev/service": "zcd-s4-eu",
+          "serving.knative.dev/serviceUid": "2b97ed67-68f4-46d8-98dc-fa6b3c5a2f8e",
+          "zcd-purpose": "spike"
+        },
+        "location": "europe-west1",
+        "name": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/europe-west1/revisions/zcd-s4-eu-00002-dc7",
+        "parentAssetType": "run.googleapis.com/Service",
+        "parentFullResourceName": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/europe-west1/services/zcd-s4-eu",
+        "project": "projects/100000000876"
+      },
+      {
+        "additionalAttributes": {
+          "statusImageDigest": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe@sha256:bbbdc6313a8c73bef9b9a0b383d0572063c584789e27f647ae2688278ef659f5"
+        },
+        "assetType": "run.googleapis.com/Revision",
+        "createTime": "2026-11-08T12:40:20Z",
+        "displayName": "zcd-s4-us-00003-4ps",
+        "labels": {
+          "client.knative.dev/nonce": "tnpfjmeqvi",
+          "cloud.googleapis.com/location": "us-central1",
+          "run.googleapis.com/startupProbeType": "Default",
+          "serving.knative.dev/configuration": "zcd-s4-us",
+          "serving.knative.dev/configurationGeneration": "3",
+          "serving.knative.dev/route": "zcd-s4-us",
+          "serving.knative.dev/service": "zcd-s4-us",
+          "serving.knative.dev/serviceUid": "8e584c72-32fc-49bc-8e21-5bc05d708e35",
+          "zcd-purpose": "spike"
+        },
+        "location": "us-central1",
+        "name": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/revisions/zcd-s4-us-00003-4ps",
+        "parentAssetType": "run.googleapis.com/Service",
+        "parentFullResourceName": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us",
+        "project": "projects/100000000876"
+      },
+      {
+        "assetType": "secretmanager.googleapis.com/Secret",
+        "createTime": "2026-11-08T12:22:21Z",
+        "displayName": "projects/100000000876/secrets/zcd-s1-preview-htpasswd",
+        "labels": {
+          "zcd-purpose": "spike"
+        },
+        "location": "global",
+        "name": "//secretmanager.googleapis.com/projects/100000000876/secrets/zcd-s1-preview-htpasswd",
+        "parentAssetType": "cloudresourcemanager.googleapis.com/Project",
+        "parentFullResourceName": "//cloudresourcemanager.googleapis.com/projects/zcd-spike-1a2b3c",
+        "project": "projects/100000000876"
+      },
+      {
+        "additionalAttributes": {
+          "statusImageDigest": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe@sha256:bbbdc6313a8c73bef9b9a0b383d0572063c584789e27f647ae2688278ef659f5"
+        },
+        "assetType": "run.googleapis.com/Revision",
+        "createTime": "2026-11-08T12:17:30Z",
+        "displayName": "zcd-s4-us-00002-bmd",
+        "labels": {
+          "client.knative.dev/nonce": "uacawrcvbf",
+          "cloud.googleapis.com/location": "us-central1",
+          "run.googleapis.com/startupProbeType": "Default",
+          "serving.knative.dev/configuration": "zcd-s4-us",
+          "serving.knative.dev/configurationGeneration": "2",
+          "serving.knative.dev/service": "zcd-s4-us",
+          "serving.knative.dev/serviceUid": "8e584c72-32fc-49bc-8e21-5bc05d708e35",
+          "zcd-purpose": "spike"
+        },
+        "location": "us-central1",
+        "name": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/revisions/zcd-s4-us-00002-bmd",
+        "parentAssetType": "run.googleapis.com/Service",
+        "parentFullResourceName": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us",
+        "project": "projects/100000000876"
+      },
+      {
+        "additionalAttributes": {
+          "statusImageDigest": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe@sha256:bbbdc6313a8c73bef9b9a0b383d0572063c584789e27f647ae2688278ef659f5"
+        },
+        "assetType": "run.googleapis.com/Revision",
+        "createTime": "2026-11-08T12:07:36Z",
+        "displayName": "zcd-s4-us-00001-vjn",
+        "labels": {
+          "client.knative.dev/nonce": "uacawrcvbf",
+          "cloud.googleapis.com/location": "us-central1",
+          "run.googleapis.com/startupProbeType": "Default",
+          "serving.knative.dev/configuration": "zcd-s4-us",
+          "serving.knative.dev/configurationGeneration": "1",
+          "serving.knative.dev/service": "zcd-s4-us",
+          "serving.knative.dev/serviceUid": "8e584c72-32fc-49bc-8e21-5bc05d708e35",
+          "zcd-purpose": "spike"
+        },
+        "location": "us-central1",
+        "name": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/revisions/zcd-s4-us-00001-vjn",
+        "parentAssetType": "run.googleapis.com/Service",
+        "parentFullResourceName": "//run.googleapis.com/projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us",
+        "project": "projects/100000000876"
+      }
+    ]
+  }
+}

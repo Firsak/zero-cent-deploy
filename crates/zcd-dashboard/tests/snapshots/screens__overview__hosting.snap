@@ -1,0 +1,13 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: body
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">Free: 360.0 MiB per project and day; responses Hosting proxies from Cloud Run count too.</p>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th class="num">Sent</th><th>Share of the free day</th></tr></thead>
+<tbody>
+<tr><td>zcd-home-4f2a1c</td><td class="num">10.0 MiB</td><td><meter min="0" max="100" low="50" high="80" optimum="0" value="2.8"></meter> 2.8 %</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td class="num">0.0 MiB</td><td><meter min="0" max="100" low="50" high="80" optimum="0" value="0.0"></meter> 0.0 %</td></tr>
+</tbody>
+</table></div>

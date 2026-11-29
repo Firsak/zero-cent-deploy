@@ -1,0 +1,17 @@
+---
+source: crates/zcd-cli/src/commands/plan.rs
+expression: out
+---
+REPOSITORY CHANGES in zcd-e2e-0a1b2c: writes files in /work/blog, 13 changes
+plan afadeafd…b092, made 2027-01-15T08:00:00Z, valid until 2027-01-15T08:15:00Z (15 min left)
+   1. create file-01.txt
+   2. change file-02.txt
+   3. create file-03.txt
+   4. delete file-04.txt
+   5. create file-05.txt
+   6. change file-06.txt
+   7. create file-07.txt
+   8. change file-08.txt
+   9. create file-09.txt
+  10. change file-10.txt
+      … and 3 more

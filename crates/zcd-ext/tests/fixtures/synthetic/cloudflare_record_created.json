@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": {
+      "id": "9a7806061c88ada191ed06f989cc3dac",
+      "zone_id": "023e105f4ecef8ad9ca31a8372d0c353",
+      "zone_name": "example.com",
+      "name": "_acme-challenge.blog.example.com",
+      "type": "TXT",
+      "content": "acme-token-1",
+      "proxiable": false,
+      "proxied": false,
+      "ttl": 300,
+      "locked": false,
+      "created_on": "2026-11-01T08:00:00.000000Z",
+      "modified_on": "2026-11-01T08:00:00.000000Z",
+      "meta": {}
+    }
+  }
+}

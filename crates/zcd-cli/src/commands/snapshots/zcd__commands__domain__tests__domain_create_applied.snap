@@ -1,0 +1,16 @@
+---
+source: crates/zcd-cli/src/commands/domain.rs
+expression: applied
+---
+   1. done: created the custom domain blog.example.com on site zcd-home-4f2a1c (host HOST_UNHOSTED, ownership OWNERSHIP_MISSING, certificate CERT_VALIDATING)
+      warning: Firebase looked up the certificate's _acme-challenge TXT record as soon as the custom domain was created, before that record existed. DNS resolvers may remember that the name did not exist: for a zone on Cloudflare for 1800 s, at other DNS providers possibly longer. The certificate can take that much longer than usual once the record is added
+      pending: add the records below at your registrar or DNS provider, DNS only (no proxy): the TXT records first, then the address record. If blog.example.com serves another host today, switch it only at the planned cutover. Then run `zcd domain blog.example.com` to see the state. Do not open https://blog.example.com/ until `zcd domain blog.example.com` shows HOST_ACTIVE: a page requested earlier can stay cached as "Site Not Found" for over an hour, and without Cloudflare zcd does not publish the new Hosting version that clears it. With the records added right away, HOST_ACTIVE came about 7 minutes after the create (seen live); the certificate stays CERT_VALIDATING for a while after that
+
+DNS records for any registrar or DNS provider (DNS only, no proxy):
+  TXT    _acme-challenge.blog.example.com  fake-acme-challenge      certificate (ACME challenge); keep it for renewals
+  CNAME  blog.example.com                  zcd-home-4f2a1c.web.app  sends visitors to Firebase Hosting
+  AAAA   blog.example.com: remove every AAAA record of this name
+  CAA    only if blog.example.com or a parent already has CAA records: they must allow both letsencrypt.org and pki.goog, e.g. 0 issue "pki.goog"
+  Leave every other record of the zone (MX and the like) as it is: Firebase's TXT records go next to them.
+
+zcd domain applied to blog.example.com.

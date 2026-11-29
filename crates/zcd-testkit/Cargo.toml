@@ -1,0 +1,19 @@
+[package]
+name = "zcd-testkit"
+description = "In-memory fakes of every zcd-core port plus fixture loading for tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+zcd-core = { path = "../zcd-core" }

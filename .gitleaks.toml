@@ -1,0 +1,49 @@
+# gitleaks: the default rules, plus allowlists for reviewed false positives only. Each entry
+# names the file, the line it matches and why that line holds no secret. CI scans the whole git
+# history on every push (.github/workflows/ci.yml, job `secrets`), so an entry also covers older
+# commits of the same line. Never allowlist a real credential: rotate it, then remove it from the
+# history.
+
+title = "zcd"
+
+[extend]
+useDefault = true
+
+# A comment in the htpasswd code: "htpasswd: SHA-256-crypt (`$5$`) ..." names a hash scheme.
+[[allowlists]]
+description = "htpasswd comment naming the SHA-256-crypt scheme"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/zcd-core/src/preview\.rs$''']
+regexTarget = "line"
+regexes = ['''// htpasswd: SHA-256-crypt ''']
+
+# A made-up IAM response: `keyAlgorithm` is an enum value (KEY_ALG_RSA_2048), not a key.
+[[allowlists]]
+description = "key algorithm enum in a synthetic IAM fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/zcd-gcp/tests/fixtures/synthetic/[^/]+\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"keyAlgorithm": "KEY_ALG_RSA_[0-9]+",?$''']
+
+# A kill switch test: `accessNotConfigured` is the legacy reason code of a Google API error.
+[[allowlists]]
+description = "legacy Google API error reason in a kill switch test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^killswitch/tests/test_actions\.py$''']
+regexTarget = "line"
+regexes = ['''legacy_reason="accessNotConfigured"''']
+
+# Recorded API answers: `nextPageToken` is an opaque pagination cursor of a list call (it only
+# selects the next page of the same list, for the same caller), not a credential.
+[[allowlists]]
+description = "pagination cursors in recorded API answers and their tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+    '''^crates/zcd-gcp/tests/fixtures/recorded/[^/]+\.json$''',
+]
+regexTarget = "line"
+regexes = ['''^\s*"nextPageToken": "[A-Za-z0-9_=-]+",?$''']

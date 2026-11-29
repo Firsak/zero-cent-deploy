@@ -1,0 +1,37 @@
+# zcd-core is the pure domain layer: no file system, network or process I/O.
+# The single exception is src/store.rs (plan files and user-repo files behind the PlanStore and
+# RepoFiles traits), which opts out with #![allow(clippy::disallowed_methods, clippy::disallowed_types)].
+disallowed-methods = [
+    { path = "std::fs::canonicalize", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::copy", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::create_dir", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::create_dir_all", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::metadata", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::read", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::read_dir", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::read_to_string", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::remove_dir", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::remove_dir_all", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::remove_file", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::rename", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::set_permissions", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::symlink_metadata", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::write", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::canonicalize", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::exists", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::is_dir", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::is_file", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::metadata", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::read_dir", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::symlink_metadata", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::path::Path::try_exists", reason = "zcd-core does no I/O outside src/store.rs" },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::OpenOptions", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::fs::DirBuilder", reason = "zcd-core does no I/O outside src/store.rs" },
+    { path = "std::net::TcpListener", reason = "zcd-core does no network I/O; use the ports" },
+    { path = "std::net::TcpStream", reason = "zcd-core does no network I/O; use the ports" },
+    { path = "std::net::UdpSocket", reason = "zcd-core does no network I/O; use the ports" },
+    { path = "std::process::Command", reason = "zcd-core runs no processes" },
+]

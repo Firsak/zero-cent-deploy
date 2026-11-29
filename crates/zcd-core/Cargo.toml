@@ -1,0 +1,32 @@
+[package]
+name = "zcd-core"
+description = "Domain layer: manifest, plan/apply, reconcilers, audit rules and port traits. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+# Joins the independent reads of the inventory and the audit (no runtime, no I/O).
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await-macro"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+similar = "3.2.1"
+thiserror = "2.0.21"
+toml = "1.2.1"
+
+[dev-dependencies]
+# Snapshots of the generated Dockerfiles (tests/snapshots).
+insta = "1.49.0"
+tempfile = "3.27.0"
+# Integration tests (tests/*.rs) drive the reconcilers with the in-memory fakes; zcd-testkit
+# depends on zcd-core, which Cargo allows for dev-dependencies.
+zcd-testkit = { path = "../zcd-testkit" }

@@ -1,0 +1,16 @@
+{
+  "status": 404,
+  "body": {
+    "error": {
+      "code": 404,
+      "message": "No such object: zcd-state-100000000042/killswitch/state.json",
+      "errors": [
+        {
+          "message": "No such object: zcd-state-100000000042/killswitch/state.json",
+          "domain": "global",
+          "reason": "notFound"
+        }
+      ]
+    }
+  }
+}

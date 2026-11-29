@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "body": {
+    "entries": [
+      {
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "resource": {
+          "type": "cloud_run_revision",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "service_name": "zcd-dispatch",
+            "revision_name": "zcd-dispatch-00003-abc",
+            "location": "us-central1",
+            "configuration_name": "zcd-dispatch"
+          }
+        },
+        "timestamp": "2026-11-10T08:20:00.5Z",
+        "receiveTimestamp": "2026-11-10T08:20:00.702Z",
+        "severity": "INFO",
+        "insertId": "6740a1b2000c3d4e5f6a7b8f",
+        "jsonPayload": {
+          "action": "dispatch",
+          "result": "dispatched",
+          "app": "notes",
+          "github_status": 204,
+          "repo": "Firsak/notes",
+          "workflow": "zcd-deploy.yml",
+          "ref": "main",
+          "http_status_out": 200,
+          "latency_ms": 655,
+          "message": "dispatch: dispatched"
+        }
+      }
+    ],
+    "nextPageToken": "entries-dispatched-2"
+  }
+}

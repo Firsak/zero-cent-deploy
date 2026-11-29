@@ -1,0 +1,53 @@
+{
+  "status": 200,
+  "body": {
+    "cert": {
+      "createTime": "2026-11-08T12:28:40Z",
+      "expireTime": "2027-02-06T12:47:53Z",
+      "state": "CERT_ACTIVE",
+      "type": "TEMPORARY",
+      "verification": {
+        "dns": {
+          "checkTime": "2026-11-08T13:28:33.657661074Z",
+          "desired": [
+            {
+              "domainName": "_acme-challenge.zcd-spike.example.com",
+              "records": [
+                {
+                  "domainName": "_acme-challenge.zcd-spike.example.com",
+                  "rdata": "veGvrIC6uMmx45QQIca0OjNOnjNMQwLQ-zg8DZEBp9s",
+                  "requiredAction": "ADD",
+                  "type": "TXT"
+                }
+              ]
+            }
+          ],
+          "discovered": [
+            {
+              "domainName": "_acme-challenge.zcd-spike.example.com",
+              "records": [
+                {
+                  "domainName": "_acme-challenge.zcd-spike.example.com",
+                  "rdata": "veGvrIC6uMmx45QQIca0OjNOnjNMQwLQ-zg8DZEBp9s",
+                  "type": "TXT"
+                }
+              ]
+            }
+          ]
+        },
+        "http": {
+          "desired": "BrJxPJswnGTmylopghLyOQUdKjaACZviNblpkvyu765tTpSAo-aH3bEZy5AeAyE8.M0-GObbb5ePi63ASQsPKBrDqfgayGnOWpyrEF0nHqug",
+          "lastCheckTime": "2026-11-08T13:28:33.657661074Z",
+          "path": "/.well-known/acme-challenge/BrJxPJswnGTmylopghLyOQUdKjaACZviNblpkvyu765tTpSAo-aH3bEZy5AeAyE8"
+        }
+      }
+    },
+    "certPreference": "PROJECT_GROUPED",
+    "createTime": "2026-11-08T12:47:54.206636057Z",
+    "etag": "W/\"1794142074\"",
+    "hostState": "HOST_ACTIVE",
+    "name": "projects/zcd-spike-1a2b3c/sites/zcd-spike-1a2b3c/customDomains/zcd-spike.example.com",
+    "ownershipState": "OWNERSHIP_ACTIVE",
+    "updateTime": "2026-11-08T12:47:54.206636127Z"
+  }
+}

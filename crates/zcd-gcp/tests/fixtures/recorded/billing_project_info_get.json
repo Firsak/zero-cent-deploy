@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "billingAccountName": "billingAccounts/000000-000000-000000",
+    "billingEnabled": true,
+    "name": "projects/zcd-ks-test-5e6f70/billingInfo",
+    "projectId": "zcd-ks-test-5e6f70"
+  }
+}

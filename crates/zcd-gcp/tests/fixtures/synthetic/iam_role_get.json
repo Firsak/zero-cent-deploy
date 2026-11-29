@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/roles/zcdKillswitch",
+    "title": "zcd kill switch",
+    "description": "Closes services when the budget is exceeded",
+    "includedPermissions": [
+      "resourcemanager.projects.get",
+      "run.operations.get",
+      "run.services.get",
+      "run.services.list",
+      "run.services.update"
+    ],
+    "stage": "GA",
+    "etag": "BwYb3pKqfXB="
+  }
+}

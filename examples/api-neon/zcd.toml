@@ -1,0 +1,22 @@
+# Example of the api-neon recipe (recipes/api-neon.md): a JSON API whose data lives in Neon.
+# There is no Dockerfile on purpose: the first `zcd deploy` plans one from the python template.
+schema = 1
+name = "example-api-neon"
+recipe = "api-neon"
+
+[run]
+# The generated python image sets PORT=8080; Cloud Run sets it as well.
+port = 8080
+command = "python app.py"
+
+[route]
+# Hosting site that carries the route: its <site>.web.app name or your own domain.
+# e2e/run.sh replaces it with <project>.web.app of the test project.
+domain = "example-api-neon.web.app"
+# Firebase Hosting forwards the prefix as it is; app.py accepts paths with and without it.
+path = "/example-api-neon"
+
+[db]
+kind = "neon"
+# `zcd neon link` stores the connection string; `zcd deploy` passes it in this variable.
+env = "DATABASE_URL"

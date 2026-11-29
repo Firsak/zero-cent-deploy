@@ -1,0 +1,2 @@
+# Binary wheels: the generated python image has no C compiler or libpq.
+psycopg[binary]==3.2.9

@@ -1,0 +1,24 @@
+---
+source: crates/zcd-cli/src/commands/domain.rs
+expression: out
+---
+zcd domain example.com: Hosting site zcd-home-4f2a1c (https://zcd-home-4f2a1c.web.app), project zcd-home-4f2a1c
+site: custom domain example.com is bound to it
+Firebase custom domain: bound, host HOST_UNHOSTED, ownership OWNERSHIP_MISSING, certificate CERT_VALIDATING; records still missing below.
+
+DNS records for any registrar or DNS provider (DNS only, no proxy):
+  TXT    example.com                  hosting-site=zcd-home-4f2a1c  domain ownership; keep it
+  TXT    _acme-challenge.example.com  acme-token-1234               certificate (ACME challenge); keep it for renewals
+  A      example.com                  199.36.158.100                sends visitors to Firebase Hosting
+  AAAA   example.com: remove every AAAA record of this name
+  CAA    only if example.com or a parent already has CAA records: they must allow both letsencrypt.org and pki.goog, e.g. 0 issue "pki.goog"
+  Leave every other record of the zone (MX and the like) as it is: Firebase's TXT records go next to them.
+
+Order:
+  1. the TXT records; wait until public resolvers return them;
+  2. the A or CNAME record and the AAAA removal. If example.com serves another host today, switch it only at the planned cutover (`--cutover`);
+  3. do not open https://example.com/ until `zcd domain example.com` shows HOST_ACTIVE: a page requested earlier can stay cached as "Site Not Found" for over an hour. `--apply-dns` waits for HOST_ACTIVE and then publishes a new Hosting version, which clears such pages; with records added by hand, zcd does not publish it.
+
+Cloudflare: keep these records DNS only (grey cloud) for good, not only while the certificate is issued: Firebase renews it through them, and a proxied record breaks issuance and renewal.
+
+Nothing was written. `zcd domain example.com --apply-dns` writes these records through Cloudflare after a backup (CLOUDFLARE_API_TOKEN in this terminal, never in CI); it never overwrites an A, AAAA or CNAME that is not Firebase's without `--cutover`.

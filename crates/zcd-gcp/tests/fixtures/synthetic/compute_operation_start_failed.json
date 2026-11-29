@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "compute#operation",
+    "id": "7890123456789012346",
+    "name": "operation-1794830460000-5f1a2b3c4d5e7-7f8a9b0c-1d2e3f4b",
+    "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+    "operationType": "start",
+    "targetLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro",
+    "status": "DONE",
+    "progress": 100,
+    "httpErrorStatusCode": 503,
+    "httpErrorMessage": "SERVICE UNAVAILABLE",
+    "error": {
+      "errors": [
+        {
+          "code": "ZONE_RESOURCE_POOL_EXHAUSTED",
+          "message": "The zone 'projects/zcd-home-4f2a1c/zones/us-central1-a' does not have enough resources available to fulfill the request."
+        }
+      ]
+    },
+    "selfLink": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a/operations/operation-1794830460000-5f1a2b3c4d5e7-7f8a9b0c-1d2e3f4b"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "version": 1,
+    "etag": "BwYQ1A2B3C4=",
+    "bindings": [
+      {
+        "role": "roles/artifactregistry.reader",
+        "members": [
+          "serviceAccount:zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com"
+        ]
+      }
+    ]
+  }
+}

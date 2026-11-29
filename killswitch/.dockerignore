@@ -1,0 +1,5 @@
+# Local `docker build killswitch/` only: the same files `zcd init` embeds (crates/zcd-core/build.rs).
+*
+!Dockerfile
+!requirements.txt
+!zcd_killswitch/*.py

@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "name": "operations/cp.1234567890123456789",
+    "metadata": {
+      "@type": "type.googleapis.com/google.cloud.resourcemanager.v3.CreateProjectMetadata",
+      "createTime": "2026-11-10T09:00:00Z"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "body": {
+    "dockerImages": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/us-central1/repositories/zcd-system/dockerImages/killswitch@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "uri": "us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tags": [
+          "src-0123456789ab"
+        ],
+        "imageSizeBytes": "50659328",
+        "uploadTime": "2026-11-10T09:04:59.123456Z",
+        "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+        "buildTime": "2026-11-10T09:03:00Z",
+        "updateTime": "2026-11-10T09:05:00.000000Z"
+      },
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/us-central1/repositories/zcd-system/dockerImages/tools%2Fprobe@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "uri": "us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/tools/probe@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "imageSizeBytes": "1024",
+        "uploadTime": "2026-11-09T08:00:00Z",
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "updateTime": "2026-11-09T08:00:00Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "body": {
+    "entries": [
+      {
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "resource": {
+          "type": "cloud_run_revision",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "service_name": "zcd-dispatch",
+            "revision_name": "zcd-dispatch-00002-xyz",
+            "location": "us-central1",
+            "configuration_name": "zcd-dispatch"
+          }
+        },
+        "timestamp": "2026-11-05T02:17:03Z",
+        "receiveTimestamp": "2026-11-05T02:17:03.250Z",
+        "severity": "ERROR",
+        "insertId": "6740a1b2000c3d4e5f6a7b8e",
+        "jsonPayload": {
+          "action": "dispatch",
+          "result": "refused",
+          "app": "blog",
+          "reason": "secret-access-denied",
+          "hint": "zcd-dispatch may not read the token secret: run `zcd ci` in the repository of blog (it grants that access)",
+          "secret": "zcd-blog-github-dispatch",
+          "http_status": 403.0,
+          "google_reason": "IAM_PERMISSION_DENIED",
+          "http_status_out": 200,
+          "latency_ms": 120,
+          "message": "dispatch: refused"
+        }
+      }
+    ]
+  }
+}

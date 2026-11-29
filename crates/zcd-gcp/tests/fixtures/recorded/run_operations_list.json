@@ -1,0 +1,648 @@
+{
+  "status": 200,
+  "body": {
+    "nextPageToken": "AAZfwtoNZr0",
+    "operations": [
+      {
+        "done": true,
+        "metadata": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "591.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:40:25.800680Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:40:21.622389Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:07:36.001321Z",
+          "creator": "user@example.com",
+          "etag": "\"CLTbwdcGEJjEndoB/cHJvamVjdHMvemNkLXNwaWtlLWNmMDJmZS9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXM0LXVz\"",
+          "generation": "9",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-purpose": "spike"
+          },
+          "lastModifier": "repo:Firsak@10000001/zero-cent-deploy@1000000002:ref:refs/heads/main (projects/100000000876/locations/global/workloadIdentityPools/zcd-gh)",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us/revisions/zcd-s4-us-00003-4ps",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us/revisions/zcd-s4-us-00003-4ps",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us",
+          "observedGeneration": "9",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "591.0.0",
+            "containers": [
+              {
+                "env": [
+                  {
+                    "name": "ZCD_SPIKE",
+                    "value": "1"
+                  },
+                  {
+                    "name": "ZCD_CI_RUN",
+                    "value": "42481316088"
+                  }
+                ],
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 2
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:40:25.836564Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s4-us-00003-4ps",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "8e584c72-32fc-49bc-8e21-5bc05d708e35",
+          "updateTime": "2026-11-08T12:40:20.457663Z",
+          "uri": "https://zcd-s4-us-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s4-us-100000000876.us-central1.run.app",
+            "https://zcd-s4-us-a1b2c3d4e5-uc.a.run.app"
+          ]
+        },
+        "name": "projects/zcd-spike-1a2b3c/locations/us-central1/operations/1d6f549a-aa22-4f40-a551-45fcbb15e7cd",
+        "response": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "591.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:40:25.800680Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:40:21.622389Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:07:36.001321Z",
+          "creator": "user@example.com",
+          "etag": "\"CLTbwdcGEJjEndoB/cHJvamVjdHMvemNkLXNwaWtlLWNmMDJmZS9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXM0LXVz\"",
+          "generation": "9",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-purpose": "spike"
+          },
+          "lastModifier": "repo:Firsak@10000001/zero-cent-deploy@1000000002:ref:refs/heads/main (projects/100000000876/locations/global/workloadIdentityPools/zcd-gh)",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us/revisions/zcd-s4-us-00003-4ps",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us/revisions/zcd-s4-us-00003-4ps",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s4-us",
+          "observedGeneration": "9",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "591.0.0",
+            "containers": [
+              {
+                "env": [
+                  {
+                    "name": "ZCD_SPIKE",
+                    "value": "1"
+                  },
+                  {
+                    "name": "ZCD_CI_RUN",
+                    "value": "42481316088"
+                  }
+                ],
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 2
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:40:25.836564Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s4-us-00003-4ps",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "8e584c72-32fc-49bc-8e21-5bc05d708e35",
+          "updateTime": "2026-11-08T12:40:20.457663Z",
+          "uri": "https://zcd-s4-us-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s4-us-100000000876.us-central1.run.app",
+            "https://zcd-s4-us-a1b2c3d4e5-uc.a.run.app"
+          ]
+        }
+      },
+      {
+        "done": true,
+        "metadata": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "568.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:18:39.453817Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:18:07.952969Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:18:06.969060Z",
+          "creator": "user@example.com",
+          "deleteTime": "2026-11-08T12:19:06.912024Z",
+          "etag": "\"CLvRwdcGEJinuPAB/cHJvamVjdHMvemNkLXNwaWtlLWNmMDJmZS9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXMzLXAx\"",
+          "expireTime": "2026-12-08T12:19:06.912024Z",
+          "generation": "4",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-prev-ingress": "all"
+          },
+          "lastModifier": "user@example.com",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1/revisions/zcd-s3-p1-00001-62z",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1/revisions/zcd-s3-p1-00001-62z",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1",
+          "observedGeneration": "4",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "568.0.0",
+            "containers": [
+              {
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 1
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:19:07.504239Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s3-p1-00001-62z",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "3bd66882-f187-4896-b2dd-061a2c32d684",
+          "updateTime": "2026-11-08T12:19:07.504239Z",
+          "uri": "https://zcd-s3-p1-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s3-p1-100000000876.us-central1.run.app",
+            "https://zcd-s3-p1-a1b2c3d4e5-uc.a.run.app"
+          ]
+        },
+        "name": "projects/zcd-spike-1a2b3c/locations/us-central1/operations/ed824a69-df50-4220-a2da-1d6e832cf91e",
+        "response": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "568.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:18:39.453817Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:18:07.952969Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:18:06.969060Z",
+          "creator": "user@example.com",
+          "deleteTime": "2026-11-08T12:19:06.912024Z",
+          "etag": "\"CLvRwdcGEJinuPAB/cHJvamVjdHMvemNkLXNwaWtlLWNmMDJmZS9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXMzLXAx\"",
+          "expireTime": "2026-12-08T12:19:06.912024Z",
+          "generation": "4",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-prev-ingress": "all"
+          },
+          "lastModifier": "user@example.com",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1/revisions/zcd-s3-p1-00001-62z",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1/revisions/zcd-s3-p1-00001-62z",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p1",
+          "observedGeneration": "4",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "568.0.0",
+            "containers": [
+              {
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 1
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:19:07.504239Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s3-p1-00001-62z",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "3bd66882-f187-4896-b2dd-061a2c32d684",
+          "updateTime": "2026-11-08T12:19:07.504239Z",
+          "uri": "https://zcd-s3-p1-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s3-p1-100000000876.us-central1.run.app",
+            "https://zcd-s3-p1-a1b2c3d4e5-uc.a.run.app"
+          ]
+        }
+      },
+      {
+        "done": true,
+        "metadata": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "568.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:18:40.719930Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:18:07.733966Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:18:06.664641Z",
+          "creator": "user@example.com",
+          "deleteTime": "2026-11-08T12:19:06.878396Z",
+          "etag": "\"CLzRwdcGEJDR5jE/cHJvamVjdHMvemNkLXNwaWtlLTFhMmIzYy9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXMzLXA0\"",
+          "expireTime": "2026-12-08T12:19:06.878396Z",
+          "generation": "4",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-purpose": "spike"
+          },
+          "lastModifier": "user@example.com",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4/revisions/zcd-s3-p4-00001-zkw",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4/revisions/zcd-s3-p4-00001-zkw",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4",
+          "observedGeneration": "4",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "568.0.0",
+            "containers": [
+              {
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 1
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:19:08.104442Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s3-p4-00001-zkw",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "996bc0fb-8185-40d3-9b96-3e3138623862",
+          "updateTime": "2026-11-08T12:19:08.104442Z",
+          "uri": "https://zcd-s3-p4-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s3-p4-100000000876.us-central1.run.app",
+            "https://zcd-s3-p4-a1b2c3d4e5-uc.a.run.app"
+          ]
+        },
+        "name": "projects/zcd-spike-1a2b3c/locations/us-central1/operations/3ea40f98-46ba-4eaf-90c0-9084c8f2298d",
+        "response": {
+          "@type": "type.googleapis.com/google.cloud.run.v2.Service",
+          "client": "gcloud",
+          "clientVersion": "568.0.0",
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-08T12:18:40.719930Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "RoutesReady"
+            },
+            {
+              "lastTransitionTime": "2026-11-08T12:18:07.733966Z",
+              "state": "CONDITION_SUCCEEDED",
+              "type": "ConfigurationsReady"
+            }
+          ],
+          "createTime": "2026-11-08T12:18:06.664641Z",
+          "creator": "user@example.com",
+          "deleteTime": "2026-11-08T12:19:06.878396Z",
+          "etag": "\"CLzRwdcGEJDR5jE/cHJvamVjdHMvemNkLXNwaWtlLTFhMmIzYy9sb2NhdGlvbnMvdXMtY2VudHJhbDEvc2VydmljZXMvemNkLXMzLXA0\"",
+          "expireTime": "2026-12-08T12:19:06.878396Z",
+          "generation": "4",
+          "ingress": "INGRESS_TRAFFIC_ALL",
+          "labels": {
+            "zcd-purpose": "spike"
+          },
+          "lastModifier": "user@example.com",
+          "latestCreatedRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4/revisions/zcd-s3-p4-00001-zkw",
+          "latestReadyRevision": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4/revisions/zcd-s3-p4-00001-zkw",
+          "launchStage": "GA",
+          "name": "projects/zcd-spike-1a2b3c/locations/us-central1/services/zcd-s3-p4",
+          "observedGeneration": "4",
+          "scaling": {
+            "maxInstanceCount": 20
+          },
+          "sshEnabled": false,
+          "template": {
+            "client": "gcloud",
+            "clientVersion": "568.0.0",
+            "containers": [
+              {
+                "image": "us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v1",
+                "ports": [
+                  {
+                    "containerPort": 8080,
+                    "name": "http1"
+                  }
+                ],
+                "resources": {
+                  "cpuIdle": true,
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "startupCpuBoost": true
+                },
+                "startupProbe": {
+                  "failureThreshold": 1,
+                  "periodSeconds": 240,
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "timeoutSeconds": 240
+                }
+              }
+            ],
+            "labels": {
+              "zcd-purpose": "spike"
+            },
+            "maxInstanceRequestConcurrency": 80,
+            "scaling": {
+              "maxInstanceCount": 1
+            },
+            "serviceAccount": "100000000876-compute@developer.gserviceaccount.com",
+            "timeout": "300s"
+          },
+          "terminalCondition": {
+            "lastTransitionTime": "2026-11-08T12:19:08.104442Z",
+            "state": "CONDITION_SUCCEEDED",
+            "type": "Ready"
+          },
+          "traffic": [
+            {
+              "percent": 100,
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "trafficStatuses": [
+            {
+              "percent": 100,
+              "revision": "zcd-s3-p4-00001-zkw",
+              "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+            }
+          ],
+          "uid": "996bc0fb-8185-40d3-9b96-3e3138623862",
+          "updateTime": "2026-11-08T12:19:08.104442Z",
+          "uri": "https://zcd-s3-p4-a1b2c3d4e5-uc.a.run.app",
+          "urls": [
+            "https://zcd-s3-p4-100000000876.us-central1.run.app",
+            "https://zcd-s3-p4-a1b2c3d4e5-uc.a.run.app"
+          ]
+        }
+      }
+    ]
+  }
+}

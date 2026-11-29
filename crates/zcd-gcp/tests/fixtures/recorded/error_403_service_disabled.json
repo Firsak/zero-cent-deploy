@@ -1,0 +1,38 @@
+{
+  "status": 403,
+  "body": {
+    "error": {
+      "code": 403,
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "domain": "googleapis.com",
+          "metadata": {
+            "activationUrl": "https://console.developers.google.com/apis/api/cloudbilling.googleapis.com/overview?project=zcd-ks-test-5e6f70",
+            "consumer": "projects/zcd-ks-test-5e6f70",
+            "containerInfo": "zcd-ks-test-5e6f70",
+            "service": "cloudbilling.googleapis.com",
+            "serviceTitle": "Cloud Billing API"
+          },
+          "reason": "SERVICE_DISABLED"
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.LocalizedMessage",
+          "locale": "en-US",
+          "message": "Cloud Billing API has not been used in project zcd-ks-test-5e6f70 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/cloudbilling.googleapis.com/overview?project=zcd-ks-test-5e6f70 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry."
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.Help",
+          "links": [
+            {
+              "description": "Google developers console API activation",
+              "url": "https://console.developers.google.com/apis/api/cloudbilling.googleapis.com/overview?project=zcd-ks-test-5e6f70"
+            }
+          ]
+        }
+      ],
+      "message": "Cloud Billing API has not been used in project zcd-ks-test-5e6f70 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/cloudbilling.googleapis.com/overview?project=zcd-ks-test-5e6f70 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+      "status": "PERMISSION_DENIED"
+    }
+  }
+}

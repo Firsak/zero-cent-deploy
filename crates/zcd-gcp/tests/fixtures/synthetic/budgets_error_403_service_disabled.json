@@ -1,0 +1,23 @@
+{
+  "status": 403,
+  "body": {
+    "error": {
+      "code": 403,
+      "message": "Cloud Billing Budget API has not been used in project zcd-spike-1a2b3c before or it is disabled. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+      "status": "PERMISSION_DENIED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "SERVICE_DISABLED",
+          "domain": "googleapis.com",
+          "metadata": {
+            "service": "billingbudgets.googleapis.com",
+            "consumer": "projects/zcd-spike-1a2b3c",
+            "containerInfo": "zcd-spike-1a2b3c",
+            "serviceTitle": "Cloud Billing Budget API"
+          }
+        }
+      ]
+    }
+  }
+}

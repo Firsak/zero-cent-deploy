@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/sites/zcd-home-4f2a1c/customDomains/blog.example.com/operations/0d7c3b9e-5f41-4a2b-9c6e-1f2a3b4c5d6e",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firebase.hosting.v1beta1.CustomDomainMetadata",
+      "liveMigrationSteps": [
+        {
+          "state": "PREPARING"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/us-central1/repositories/zcd-system/packages/killswitch/tags/src-0123456789ab",
+    "version": "projects/zcd-home-4f2a1c/locations/us-central1/repositories/zcd-system/packages/killswitch/versions/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

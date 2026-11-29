@@ -1,0 +1,3 @@
+# Google's Firestore client; its dependencies (grpcio among them) come as binary wheels, so the
+# generated python image needs no C compiler.
+google-cloud-firestore==2.34.1

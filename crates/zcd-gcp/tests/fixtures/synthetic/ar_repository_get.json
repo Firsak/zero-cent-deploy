@@ -1,0 +1,33 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/us-central1/repositories/zcd-system",
+    "format": "DOCKER",
+    "description": "",
+    "labels": {
+      "zcd-purpose": "system"
+    },
+    "createTime": "2026-11-10T09:00:00.000000Z",
+    "updateTime": "2026-11-10T09:05:00.000000Z",
+    "mode": "STANDARD_REPOSITORY",
+    "sizeBytes": "50659328",
+    "cleanupPolicies": {
+      "zcd-keep-recent": {
+        "id": "zcd-keep-recent",
+        "action": "KEEP",
+        "mostRecentVersions": {
+          "keepCount": 2
+        }
+      },
+      "zcd-delete-older": {
+        "id": "zcd-delete-older",
+        "action": "DELETE",
+        "condition": {
+          "tagState": "ANY"
+        }
+      }
+    },
+    "cleanupPolicyDryRun": true,
+    "satisfiesPzi": true
+  }
+}

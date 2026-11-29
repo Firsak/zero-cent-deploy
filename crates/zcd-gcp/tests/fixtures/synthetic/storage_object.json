@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "storage#object",
+    "id": "zcd-state-100000000042/killswitch/state.json/1731229200000001",
+    "name": "killswitch/state.json",
+    "bucket": "zcd-state-100000000042",
+    "generation": "1731229200000001",
+    "metageneration": "1",
+    "contentType": "application/json",
+    "storageClass": "STANDARD",
+    "size": "17",
+    "md5Hash": "AAAAAAAAAAAAAAAAAAAAAA==",
+    "crc32c": "AAAAAA==",
+    "etag": "CIHo0aSr8YkDEAE=",
+    "timeCreated": "2026-11-10T09:00:00.000Z",
+    "updated": "2026-11-10T09:00:00.000Z"
+  }
+}

@@ -1,0 +1,151 @@
+#cloud-config
+# Database VM of the zcd app {{APP}} (api-postgres-micro), on Container-Optimized OS.
+# zcd renders this file into the VM's user-data. It holds no secret: at every start the VM reads
+# the app's Postgres password from Secret Manager with its own service account (metadata server
+# token, Private Google Access: the VM has no external address and no other way out).
+write_files:
+  - path: /etc/zcd-postgres/prepare.sh
+    permissions: "0644"
+    owner: root
+    content: |
+      #!/bin/bash
+      # Mounts the data disk, drops Postgres traffic that does not come from the zcd subnet, lets
+      # docker pull from Artifact Registry and fetches the password into a root-only tmpfs
+      # directory. The disk is formatted only once, and only when it holds no data: zcd created it
+      # together with this VM, or it was never attached before (metadata {{FORMAT_FLAG}}). A disk
+      # that was attached before and has no file system is an error, never formatted.
+      set -euo pipefail
+      device=/dev/disk/by-id/google-{{DATA_DEVICE}}
+      mount_point={{DATA_MOUNT}}
+      state=/var/lib/zcd-postgres
+      marker="$state/data-disk-formatted"
+      mkdir -p "$state"
+      for _ in $(seq 1 60); do
+        if [ -e "$device" ]; then break; fi
+        sleep 2
+      done
+      if ! blkid "$device" >/dev/null 2>&1; then
+        flag="$(curl -sf -H 'Metadata-Flavor: Google' \
+          http://metadata.google.internal/computeMetadata/v1/instance/attributes/{{FORMAT_FLAG}})" || flag=""
+        if [ "$flag" != "true" ] || [ -e "$marker" ]; then
+          echo "zcd-postgres: the data disk has no file system but may hold data; it is not formatted, Postgres does not start" >&2
+          exit 1
+        fi
+        mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$device"
+        touch "$marker"
+      fi
+      mkdir -p "$mount_point"
+      if ! mountpoint -q "$mount_point"; then
+        mount -o discard,defaults,nosuid,nodev "$device" "$mount_point"
+      fi
+      # Published container ports bypass the INPUT chain: docker's own DOCKER-USER chain is where
+      # traffic to the published port is filtered. The VPC firewall rule is the boundary (only
+      # the app's Cloud Run service); this keeps anything outside the zcd subnet out as well.
+      # The rule matches the connection's original source, not the packet's: DOCKER-USER also
+      # sees Postgres' replies, which leave the container with its bridge address as source, and
+      # a packet source match dropped them (verified live: every connection timed out).
+      iptables -w -N DOCKER-USER 2>/dev/null || true
+      if ! iptables -w -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{PORT}} ! --ctorigsrc {{SUBNET_RANGE}} -j DROP 2>/dev/null; then
+        iptables -w -I DOCKER-USER -p tcp -m conntrack --ctorigdstport {{PORT}} ! --ctorigsrc {{SUBNET_RANGE}} -j DROP
+      fi
+      docker-credential-gcr configure-docker --registries {{REGISTRY}}
+      install -d -m 0700 /run/zcd-postgres
+      # The superuser's password only lets the image set up a new data directory; it is random,
+      # never stored, and set-password.sh removes it right after Postgres starts.
+      (umask 077; head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' >/run/zcd-postgres/superuser-password)
+      chown 70:70 /run/zcd-postgres/superuser-password
+      chmod 0400 /run/zcd-postgres/superuser-password
+      header=/run/zcd-postgres/auth-header
+      for attempt in $(seq 1 30); do
+        token="$(curl -sf -H 'Metadata-Flavor: Google' \
+          http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token \
+          | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')" || token=""
+        if [ -n "$token" ]; then
+          (umask 077; printf 'Authorization: Bearer %s\n' "$token" >"$header")
+          token=""
+          if answer="$(curl -sf -H @"$header" \
+              https://secretmanager.googleapis.com/v1/projects/{{PROJECT}}/secrets/{{PASSWORD_SECRET}}/versions/latest:access)"; then
+            rm -f "$header"
+            (umask 077; printf '%s' "$answer" \
+              | sed -n 's/.*"data" *: *"\([^"]*\)".*/\1/p' | base64 -d >/run/zcd-postgres/app-password)
+            answer=""
+            if [ -s /run/zcd-postgres/app-password ]; then
+              chown 70:70 /run/zcd-postgres/app-password
+              chmod 0400 /run/zcd-postgres/app-password
+              exit 0
+            fi
+          fi
+          rm -f "$header"
+        fi
+        echo "zcd-postgres: the password secret is not readable yet ($attempt/30)" >&2
+        sleep 10
+      done
+      exit 1
+  - path: /etc/zcd-postgres/set-password.sh
+    permissions: "0644"
+    owner: root
+    content: |
+      #!/bin/bash
+      # Makes the role {{DB_USER}} (no superuser) own the database {{DB_NAME}} with the password of
+      # the secret, and removes the superuser's password: the superuser is reachable only inside
+      # the VM. psql reads the password from the mounted file inside the container, with
+      # statement logging off, so it never appears on a command line or in a log.
+      set -uo pipefail
+      for _ in $(seq 1 60); do
+        if docker exec zcd-postgres pg_isready -q -h 127.0.0.1 -U {{SUPERUSER}} -d {{DB_NAME}}; then
+          if docker exec -i zcd-postgres psql -v ON_ERROR_STOP=1 -q -U {{SUPERUSER}} -d {{DB_NAME}} <<'SQL'
+      SET log_min_error_statement = panic;
+      SET log_statement = none;
+      \set pw `cat /run/secrets/app-password`
+      SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{DB_USER}}') AS missing \gset
+      \if :missing
+      CREATE ROLE {{DB_USER}} LOGIN;
+      \endif
+      ALTER ROLE {{DB_USER}} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'pw';
+      ALTER DATABASE {{DB_NAME}} OWNER TO {{DB_USER}};
+      ALTER ROLE {{SUPERUSER}} WITH PASSWORD NULL;
+      SQL
+          then
+            exit 0
+          fi
+        fi
+        sleep 5
+      done
+      echo "zcd-postgres: could not set up the role {{DB_USER}}" >&2
+      exit 1
+  - path: /etc/systemd/system/zcd-postgres.service
+    permissions: "0644"
+    owner: root
+    content: |
+      [Unit]
+      Description=Postgres of the zcd app {{APP}}
+      Wants=gcr-online.target network-online.target
+      After=gcr-online.target network-online.target docker.service
+
+      [Service]
+      Environment="HOME=/var/lib/zcd-postgres"
+      ExecStartPre=/bin/bash /etc/zcd-postgres/prepare.sh
+      ExecStartPre=-/usr/bin/docker rm -f zcd-postgres
+      ExecStart=/usr/bin/docker run --rm --name zcd-postgres \
+        --publish {{ADDRESS}}:{{PORT}}:5432 \
+        --volume {{DATA_MOUNT}}:/var/lib/postgresql/data \
+        --volume /run/zcd-postgres/superuser-password:/run/secrets/superuser-password:ro \
+        --volume /run/zcd-postgres/app-password:/run/secrets/app-password:ro \
+        --env POSTGRES_USER={{SUPERUSER}} \
+        --env POSTGRES_DB={{DB_NAME}} \
+        --env POSTGRES_PASSWORD_FILE=/run/secrets/superuser-password \
+        --env PGDATA=/var/lib/postgresql/data/pgdata \
+        --shm-size=128m \
+        {{IMAGE}}
+      ExecStartPost=/bin/bash /etc/zcd-postgres/set-password.sh
+      ExecStop=/usr/bin/docker stop --time 60 zcd-postgres
+      Restart=always
+      RestartSec=10
+      TimeoutStartSec=900
+      TimeoutStopSec=90
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - systemctl daemon-reload
+  - systemctl start zcd-postgres.service

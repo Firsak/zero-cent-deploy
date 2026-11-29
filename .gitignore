@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+
+# Secrets — never commit credentials or env files
+.env
+.env.*
+*credentials*.json
+*.pem
+*.key
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

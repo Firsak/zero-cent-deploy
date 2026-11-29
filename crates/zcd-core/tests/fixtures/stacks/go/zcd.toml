@@ -1,0 +1,4 @@
+# Test fixture: a go app without a Dockerfile (any api-* recipe; it uses no database).
+schema = 1
+name = "fixture-go"
+recipe = "api-firestore"

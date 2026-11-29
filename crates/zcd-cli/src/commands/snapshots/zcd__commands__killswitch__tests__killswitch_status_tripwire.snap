@@ -1,0 +1,15 @@
+---
+source: crates/zcd-cli/src/commands/killswitch.rs
+expression: out
+---
+zcd killswitch status: project zcd-ks-test-5e6f70 (test project)
+level: 50 (tripped 2026-11-10T08:40:00Z, interval 2026-11-01T07:00:00Z)  [gs://zcd-state-123456789012/killswitch/state.json]
+tripped by: traffic tripwire (Cloud Monitoring metrics) at 2026-11-10T08:40:00Z: hosting 3.1 GiB, run egress 0.0 GiB, 412 vCPU-s over 60 min (estimate 0.4127 per hour, threshold 0.1)
+mirror zcd-ks-level: 50
+heartbeat: 7 request(s) answered 2xx in the last 26 h
+billing: linked to 000000-000000-000000 (enabled)
+hard stop: off
+budget: 1 EUR (zcd budget zcd-ks-test-5e6f70)
+traffic tripwire: 10 % of the budget per hour (trips at 0.1 or more per hour); fast alerts off
+
+no warnings

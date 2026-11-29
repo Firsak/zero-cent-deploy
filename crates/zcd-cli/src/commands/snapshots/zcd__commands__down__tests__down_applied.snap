@@ -1,0 +1,19 @@
+---
+source: crates/zcd-cli/src/commands/down.rs
+expression: applied
+---
+   1. done: remove roles/run.developer of CI identity principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/zcd-github/attribute.repo_target/Firsak/blog:prod on Cloud Run service blog (europe-west1)
+   2. done: delete the Workload Identity provider gh-blog of pool zcd-github: the app's GitHub runs can no longer sign in (Google keeps it restorable for 30 days)
+   3. done: Hosting site zcd-home: release a config-only version without glob /blog{,/**} → Cloud Run blog (europe-west1) (live version sites/zcd-home/versions/0000000000000001; every other rule stays)
+   4. done: delete secret blog-preview-htpasswd with all 1 version(s)
+   5. done: delete Artifact Registry package blog in europe-west1/zcd-apps (1 version(s))
+   6. done: delete Cloud Run service blog (europe-west1) (its revisions and service-level IAM go with it)
+   7. done: remove the zcd schedule block from .github/workflows/zcd-deploy.yml in /work/blog
+      checked: Workload Identity provider gh-blog: deleted
+      checked: Hosting site zcd-home: no route to the app
+      checked: secret blog-preview-htpasswd: gone
+      checked: package blog in europe-west1/zcd-apps: gone
+      checked: service blog (europe-west1): gone
+      checked: .github/workflows/zcd-deploy.yml: no zcd schedule
+
+zcd down blog applied to zcd-home-4f2a1c: 7 step(s). Asset Search finds nothing labelled zcd-project=blog (1 search(es)).

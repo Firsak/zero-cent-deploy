@@ -1,0 +1,128 @@
+{
+  "status": 200,
+  "body": {
+    "revisions": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/europe-west1/services/blog/revisions/blog-00001-old",
+        "uid": "0c7d9f0e-1111-4c2b-9d7e-5a1b2c3d4e5f",
+        "generation": "1",
+        "labels": {
+          "zcd-commit": "0001111"
+        },
+        "createTime": "2026-11-01T08:00:00Z",
+        "updateTime": "2026-11-01T08:00:00Z",
+        "launchStage": "GA",
+        "service": "blog",
+        "scaling": {
+          "maxInstanceCount": 2
+        },
+        "maxInstanceRequestConcurrency": 80,
+        "timeout": "300s",
+        "serviceAccount": "zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com",
+        "containers": [
+          {
+            "image": "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-apps/blog@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "ports": [
+              {
+                "name": "http1",
+                "containerPort": 80
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "1",
+                "memory": "256Mi"
+              },
+              "cpuIdle": true
+            }
+          }
+        ],
+        "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN1",
+        "conditions": [
+          {
+            "type": "Ready",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-01T08:00:00Z"
+          },
+          {
+            "type": "ContainerHealthy",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-01T08:00:00Z"
+          },
+          {
+            "type": "ResourcesAvailable",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-01T08:00:00Z"
+          }
+        ],
+        "observedGeneration": "1",
+        "logUri": "https://console.cloud.google.com/logs/viewer?project=zcd-home-4f2a1c",
+        "etag": "\"CKqVz7kGEJjEndoB\""
+      },
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/europe-west1/services/blog/revisions/blog-00002-cand",
+        "uid": "0c7d9f0e-1111-4c2b-9d7e-5a1b2c3d4e5f",
+        "generation": "1",
+        "labels": {
+          "zcd-image-mb": "48",
+          "zcd-build-s": "95",
+          "zcd-cold-ms": "812",
+          "zcd-peak-mib": "37",
+          "zcd-commit": "abc1234",
+          "zcd-trigger": "push",
+          "client.knative.dev/nonce": "xyz"
+        },
+        "createTime": "2026-11-11T09:00:05.123456Z",
+        "updateTime": "2026-11-11T09:00:05.123456Z",
+        "launchStage": "GA",
+        "service": "blog",
+        "scaling": {
+          "maxInstanceCount": 2
+        },
+        "maxInstanceRequestConcurrency": 80,
+        "timeout": "300s",
+        "serviceAccount": "zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com",
+        "containers": [
+          {
+            "image": "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-apps/blog@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "ports": [
+              {
+                "name": "http1",
+                "containerPort": 80
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "1",
+                "memory": "256Mi"
+              },
+              "cpuIdle": true
+            }
+          }
+        ],
+        "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN1",
+        "conditions": [
+          {
+            "type": "Ready",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+          },
+          {
+            "type": "ContainerHealthy",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+          },
+          {
+            "type": "ResourcesAvailable",
+            "state": "CONDITION_SUCCEEDED",
+            "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+          }
+        ],
+        "observedGeneration": "1",
+        "logUri": "https://console.cloud.google.com/logs/viewer?project=zcd-home-4f2a1c",
+        "etag": "\"CKqVz7kGEJjEndoB\""
+      }
+    ],
+    "nextPageToken": "rev-page-2"
+  }
+}

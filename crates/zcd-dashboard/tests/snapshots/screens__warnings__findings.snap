@@ -1,0 +1,32 @@
+---
+source: crates/zcd-dashboard/tests/screens.rs
+expression: findings
+---
+<p class="asof">as of 12:00:00, 0 s ago</p>
+<p class="note">`zcd audit` of every zcd project, without a repository: the checks of a repository's files (route prefix, pinned workflow) run only in `zcd audit` inside it.</p>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>zcd-home-4f2a1c</td><td>50 rules: 0 error, 8 warning, 0 unknown, 5 skipped</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td>50 rules: 1 error, 5 warning, 0 unknown, 6 skipped</td></tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<thead><tr><th>Project</th><th>Severity</th><th>Rule</th><th>Resource</th><th>Message</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>cost</code></td><td>billing month from 2026-11-01T07:00:00Z</td><td>the budget reports a spend of 0.05 this month (costAmount &gt; 0); Google&#39;s data lags hours behind</td><td>find the SKU in the billing report of the console (Billing &gt; Reports, grouped by SKU) and remove what causes it</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>dist-mismatch</code></td><td>gs://zcd-dist-123456789012/zcd/0.1.0-alpha.1/zcd-x86_64-unknown-linux-musl.sha256</td><td>this zcd is 0.1.0-alpha.1, but the dist bucket has no such binary for CI</td><td>run `zcd init --project zcd-home-4f2a1c` with the release build of zcd (it uploads that build to the dist bucket), then `zcd ci` to update the pin in the workflow</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>ks-level-mirror</code></td><td>label zcd-ks-level of zcd-killswitch</td><td>the mirror says nothing but the state says 0; CI reads the mirror</td><td>the kill switch rewrites it with its next message; `zcd init --project zcd-home-4f2a1c` restores a missing one</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>hard-stop-mirror</code></td><td>label zcd-hard-stop of project zcd-home-4f2a1c</td><td>the mirror says nothing but the state says off; the state is the authority</td><td>run `zcd init --project zcd-home-4f2a1c`</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>tripwire</code></td><td>label zcd-tripwire of project zcd-home-4f2a1c</td><td>the mirror says nothing but the state says 10; the state is the authority</td><td>run `zcd init --project zcd-home-4f2a1c`</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>tripwire</code></td><td>label zcd-fast-alerts of project zcd-home-4f2a1c</td><td>the mirror says nothing but the state says off; the state is the authority</td><td>run `zcd init --project zcd-home-4f2a1c`</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>firestore-database</code></td><td>Firestore database (default)</td><td>it is in eur3, the project&#39;s services run in europe-west1: every request crosses regions (slower; what Google bills for that traffic is not verified), and the location can never change</td><td>keep it if the latency is fine; otherwise move the data to a project of the app&#39;s own (`zcd init --isolated &lt;app&gt;`), where `zcd firestore init` creates the database in europe-west1</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><span class="sev-warning">warning</span></td><td><code>firestore-rules</code></td><td>Firestore database (default) (cloud.firestore)</td><td>no security rules are released for it: zcd cannot tell what Firestore enforces for clients; if it lets them in, anyone with the project&#39;s public Firebase web config may read and write the data and use up the free quota</td><td>run `zcd firestore init` in the repository of the api-firestore app: it releases deny-all rules</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-error">error</span></td><td><code>kill-switch</code></td><td>service zcd-killswitch (us-central1)</td><td>the project has no kill switch: nothing stops spending when the budget is reached</td><td>run `zcd init --project zcd-shop-7b1d2e`</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-warning">warning</span></td><td><code>egress-billed-region</code></td><td>service shop (europe-west1)</td><td>public, but no Firebase Hosting rewrite on any site of the project targets it: visitors reach run.app directly, and that egress is billed in every region. Behind Hosting the Cloud Run to Hosting transfer is free in europe-west1</td><td>add `[route]` to zcd.toml and run `zcd route` so traffic goes through Hosting</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-warning">warning</span></td><td><code>dist-mismatch</code></td><td>gs://zcd-dist-222333444555/zcd/0.1.0-alpha.1/zcd-x86_64-unknown-linux-musl.sha256</td><td>this zcd is 0.1.0-alpha.1, but the dist bucket has no such binary for CI</td><td>run `zcd init --project zcd-shop-7b1d2e` with the release build of zcd (it uploads that build to the dist bucket), then `zcd ci` to update the pin in the workflow</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-warning">warning</span></td><td><code>hard-stop-mirror</code></td><td>label zcd-hard-stop of project zcd-shop-7b1d2e</td><td>the mirror says nothing but the state says off; the state is the authority</td><td>run `zcd init --project zcd-shop-7b1d2e`</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-warning">warning</span></td><td><code>tripwire</code></td><td>label zcd-tripwire of project zcd-shop-7b1d2e</td><td>the mirror says nothing but the state says 10; the state is the authority</td><td>run `zcd init --project zcd-shop-7b1d2e`</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><span class="sev-warning">warning</span></td><td><code>tripwire</code></td><td>label zcd-fast-alerts of project zcd-shop-7b1d2e</td><td>the mirror says nothing but the state says off; the state is the authority</td><td>run `zcd init --project zcd-shop-7b1d2e`</td></tr>
+</tbody>
+</table></div>

@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)",
+    "uid": "9f1c2b3a-0000-4000-8000-000000000001",
+    "createTime": "2026-11-13T10:00:00.123456Z",
+    "updateTime": "2026-11-13T10:00:00.123456Z",
+    "locationId": "europe-west1",
+    "type": "FIRESTORE_NATIVE",
+    "concurrencyMode": "PESSIMISTIC",
+    "versionRetentionPeriod": "3600s",
+    "earliestVersionTime": "2026-11-13T10:00:00.123456Z",
+    "appEngineIntegrationMode": "DISABLED",
+    "keyPrefix": "zcd-test-prefix",
+    "pointInTimeRecoveryEnablement": "POINT_IN_TIME_RECOVERY_DISABLED",
+    "deleteProtectionState": "DELETE_PROTECTION_ENABLED",
+    "databaseEdition": "STANDARD",
+    "etag": "IJ7d3NnTyokDMJ7d3NnTyokD"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/topics/zcd-ks-budget",
+    "labels": {
+      "zcd-purpose": "killswitch"
+    }
+  }
+}

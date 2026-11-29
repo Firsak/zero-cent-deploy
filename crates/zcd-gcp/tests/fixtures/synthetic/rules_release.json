@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/releases/cloud.firestore",
+    "rulesetName": "projects/zcd-home-4f2a1c/rulesets/1f6c4b2e-8a6d-4c1b-9e2f-3a5b7c9d0e1f",
+    "createTime": "2026-11-13T10:05:01.000000Z",
+    "updateTime": "2026-11-13T10:05:01.000000Z"
+  }
+}

@@ -1,0 +1,5 @@
+---
+source: crates/zcd-cli/src/commands/down.rs
+expression: again
+---
+zcd down blog: nothing to delete in zcd-home-4f2a1c: nothing labelled zcd-project=blog is left.

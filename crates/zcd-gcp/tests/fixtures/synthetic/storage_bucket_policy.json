@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "storage#policy",
+    "resourceId": "projects/_/buckets/zcd-dist-100000000042",
+    "version": 1,
+    "etag": "CAE=",
+    "bindings": [
+      {
+        "role": "roles/storage.legacyBucketOwner",
+        "members": [
+          "projectEditor:zcd-home-4f2a1c",
+          "projectOwner:zcd-home-4f2a1c"
+        ]
+      }
+    ]
+  }
+}

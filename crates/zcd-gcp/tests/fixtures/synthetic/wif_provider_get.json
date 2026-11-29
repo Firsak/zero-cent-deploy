@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/100000000042/locations/global/workloadIdentityPools/zcd-github/providers/github",
+    "displayName": "GitHub",
+    "description": "token.actions.githubusercontent.com",
+    "state": "ACTIVE",
+    "disabled": false,
+    "attributeMapping": {
+      "google.subject": "assertion.sub",
+      "attribute.repository": "assertion.repository",
+      "attribute.repository_owner": "assertion.repository_owner",
+      "attribute.repo_target": "assertion.repository + ':' + (assertion.ref == 'refs/heads/main' ? 'prod' : 'other')"
+    },
+    "attributeCondition": "assertion.repository_owner == 'Firsak' && assertion.repository == 'Firsak/blog'",
+    "oidc": {
+      "issuerUri": "https://token.actions.githubusercontent.com"
+    }
+  }
+}

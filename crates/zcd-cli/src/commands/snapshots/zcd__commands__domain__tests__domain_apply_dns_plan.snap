@@ -1,0 +1,18 @@
+---
+source: crates/zcd-cli/src/commands/domain.rs
+expression: out
+---
+zcd domain example.com --apply-dns: project zcd-home-4f2a1c, site zcd-home-4f2a1c, Cloudflare zone z1
+
+3 steps:
+   1. back up every DNS record of example.com, _acme-challenge.example.com (local file, before any write)
+   2. create TXT example.com hosting-site=zcd-home-4f2a1c
+   3. create TXT _acme-challenge.example.com fake-acme-challenge
+
+held back:
+  - example.com: A example.com 72.62.181.90 (proxied) is not Firebase's; zcd does not overwrite or delete it without `--cutover`, which would put A example.com 199.36.158.100 (DNS only) in its place
+
+note: Cloudflare: keep every record zcd writes for Firebase DNS only (grey cloud) for good, not only while the certificate is issued: Firebase renews it through these records, and a proxied record breaks issuance and renewal
+
+plan 9ff288cbe662f90f7a5339c2156161442d0309cc654921f8f1ff977a99975f91 (valid 15 min)
+apply it with: zcd apply 9ff288cbe662f90f7a5339c2156161442d0309cc654921f8f1ff977a99975f91

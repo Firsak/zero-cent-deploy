@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "success": true,
+    "errors": [],
+    "messages": [],
+    "result": {
+      "id": "372e67954025e0ba6aaa6d586b9e0b59",
+      "zone_id": "023e105f4ecef8ad9ca31a8372d0c353",
+      "zone_name": "example.com",
+      "name": "blog.example.com",
+      "type": "A",
+      "content": "199.36.158.100",
+      "proxiable": true,
+      "proxied": false,
+      "ttl": 300,
+      "locked": false,
+      "created_on": "2026-11-01T08:00:00.000000Z",
+      "modified_on": "2026-11-01T08:00:00.000000Z",
+      "meta": {}
+    }
+  }
+}

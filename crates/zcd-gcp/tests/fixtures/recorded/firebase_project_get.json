@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "body": {
+    "displayName": "zcd-spike",
+    "etag": "1_e700ce60-644c-4597-a566-b52b3883f73c",
+    "name": "projects/zcd-spike-1a2b3c",
+    "projectId": "zcd-spike-1a2b3c",
+    "projectNumber": "100000000876",
+    "resources": {
+      "hostingSite": "zcd-spike-1a2b3c"
+    },
+    "state": "ACTIVE"
+  }
+}

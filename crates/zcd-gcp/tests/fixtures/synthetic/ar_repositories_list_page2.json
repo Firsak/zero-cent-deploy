@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "body": {
+    "repositories": [
+      {
+        "name": "projects/zcd-home-4f2a1c/locations/europe-west1/repositories/empty",
+        "format": "DOCKER"
+      }
+    ]
+  }
+}

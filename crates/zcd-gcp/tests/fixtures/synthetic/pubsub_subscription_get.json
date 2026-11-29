@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/subscriptions/zcd-ks-budget-push",
+    "topic": "projects/zcd-home-4f2a1c/topics/zcd-ks-budget",
+    "pushConfig": {
+      "pushEndpoint": "https://zcd-killswitch-abcdefghij-uc.a.run.app/",
+      "oidcToken": {
+        "serviceAccountEmail": "zcd-ks-push@zcd-home-4f2a1c.iam.gserviceaccount.com",
+        "audience": "https://zcd-killswitch-abcdefghij-uc.a.run.app/"
+      }
+    },
+    "ackDeadlineSeconds": 600,
+    "messageRetentionDuration": "604800s",
+    "expirationPolicy": {},
+    "retryPolicy": {
+      "minimumBackoff": "10s",
+      "maximumBackoff": "600s"
+    },
+    "labels": {
+      "zcd-purpose": "killswitch"
+    },
+    "state": "ACTIVE"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "version": 1,
+    "etag": "BwYb3pKqfXA=",
+    "bindings": [
+      {
+        "role": "roles/owner",
+        "members": [
+          "user:owner@example.com"
+        ]
+      },
+      {
+        "role": "roles/run.invoker",
+        "members": [
+          "group:readers@example.com"
+        ],
+        "condition": {
+          "title": "until-2030",
+          "expression": "request.time < timestamp('2030-01-01T00:00:00Z')"
+        }
+      }
+    ]
+  }
+}

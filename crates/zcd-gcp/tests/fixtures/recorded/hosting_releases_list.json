@@ -1,0 +1,217 @@
+{
+  "status": 200,
+  "body": {
+    "nextPageToken": "ChB6Y2Qtc3Bpa2UtMWEyYjNjEODZl4ut-JcD",
+    "releases": [
+      {
+        "name": "sites/zcd-spike-1a2b3c/releases/1794151207730000",
+        "releaseTime": "2026-11-08T15:20:07.730Z",
+        "releaseUser": {
+          "email": "user@example.com",
+          "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+        },
+        "type": "DEPLOY",
+        "version": {
+          "config": {
+            "rewrites": [
+              {
+                "glob": "/my-blog/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/my-blog",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/eu/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/us/**",
+                "run": {
+                  "region": "us-central1",
+                  "serviceId": "zcd-s4-us"
+                }
+              }
+            ]
+          },
+          "createTime": "2026-11-08T15:20:01.910083Z",
+          "createUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "fileCount": "2",
+          "finalizeTime": "2026-11-08T15:20:05.552999Z",
+          "finalizeUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "name": "sites/zcd-spike-1a2b3c/versions/52596026148ec3e4",
+          "status": "FINALIZED",
+          "versionBytes": "514"
+        }
+      },
+      {
+        "name": "sites/zcd-spike-1a2b3c/releases/1794141697884000",
+        "releaseTime": "2026-11-08T12:41:37.884Z",
+        "releaseUser": {
+          "email": "user@example.com",
+          "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+        },
+        "type": "DEPLOY",
+        "version": {
+          "config": {
+            "rewrites": [
+              {
+                "glob": "/my-blog/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/my-blog",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/eu/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/us/**",
+                "run": {
+                  "region": "us-central1",
+                  "serviceId": "zcd-s4-us"
+                }
+              }
+            ]
+          },
+          "createTime": "2026-11-08T12:41:27.374997Z",
+          "createUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "fileCount": "2",
+          "finalizeTime": "2026-11-08T12:41:33.529049Z",
+          "finalizeUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "name": "sites/zcd-spike-1a2b3c/versions/4cccad0de6893708",
+          "status": "FINALIZED",
+          "versionBytes": "514"
+        }
+      },
+      {
+        "name": "sites/zcd-spike-1a2b3c/releases/1794140220181000",
+        "releaseTime": "2026-11-08T12:17:00.181Z",
+        "releaseUser": {
+          "email": "user@example.com",
+          "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+        },
+        "type": "ROLLBACK",
+        "version": {
+          "config": {
+            "rewrites": [
+              {
+                "glob": "/eu/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/us/**",
+                "run": {
+                  "region": "us-central1",
+                  "serviceId": "zcd-s4-us"
+                }
+              }
+            ]
+          },
+          "createTime": "2026-11-08T12:16:35.998121Z",
+          "createUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "fileCount": "2",
+          "finalizeTime": "2026-11-08T12:16:39.702954Z",
+          "finalizeUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "name": "sites/zcd-spike-1a2b3c/versions/e5501946db0ccca3",
+          "status": "FINALIZED",
+          "versionBytes": "514"
+        }
+      },
+      {
+        "name": "sites/zcd-spike-1a2b3c/releases/1794140217148000",
+        "releaseTime": "2026-11-08T12:16:57.148Z",
+        "releaseUser": {
+          "email": "user@example.com",
+          "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+        },
+        "type": "SITE_DISABLE"
+      },
+      {
+        "name": "sites/zcd-spike-1a2b3c/releases/1794140201676000",
+        "releaseTime": "2026-11-08T12:16:41.676Z",
+        "releaseUser": {
+          "email": "user@example.com",
+          "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+        },
+        "type": "DEPLOY",
+        "version": {
+          "config": {
+            "rewrites": [
+              {
+                "glob": "/eu/**",
+                "run": {
+                  "region": "europe-west1",
+                  "serviceId": "zcd-s4-eu"
+                }
+              },
+              {
+                "glob": "/us/**",
+                "run": {
+                  "region": "us-central1",
+                  "serviceId": "zcd-s4-us"
+                }
+              }
+            ]
+          },
+          "createTime": "2026-11-08T12:16:35.998121Z",
+          "createUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "fileCount": "2",
+          "finalizeTime": "2026-11-08T12:16:39.702954Z",
+          "finalizeUser": {
+            "email": "user@example.com",
+            "imageUrl": "https://lh3.googleusercontent.com/a/ACg8ocLv2tsHhdWBK-mgRJ8xxY_w9tCHJKIU-waYZvRRD340CixH-HE"
+          },
+          "name": "sites/zcd-spike-1a2b3c/versions/e5501946db0ccca3",
+          "status": "FINALIZED",
+          "versionBytes": "514"
+        }
+      }
+    ]
+  }
+}

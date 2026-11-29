@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)/operations/ASAyNzQ1NjA4NTI3",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.CreateDatabaseMetadata"
+    },
+    "done": true,
+    "response": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.Database",
+      "name": "projects/zcd-home-4f2a1c/databases/(default)",
+      "uid": "9f1c2b3a-0000-4000-8000-000000000001",
+      "locationId": "europe-west1",
+      "type": "FIRESTORE_NATIVE",
+      "concurrencyMode": "PESSIMISTIC",
+      "appEngineIntegrationMode": "DISABLED",
+      "deleteProtectionState": "DELETE_PROTECTION_ENABLED",
+      "etag": "IJ7d3NnTyokDMJ7d3NnTyokD"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# Emulates a Firebase Hosting rewrite to Cloud Run: the full path is forwarded unchanged.
+server {
+    listen 80;
+    location / {
+        proxy_pass http://${UPSTREAM};
+        proxy_set_header X-Forwarded-Host $host;
+    }
+}

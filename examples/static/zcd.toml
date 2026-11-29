@@ -1,0 +1,30 @@
+# Example of the static recipe (recipes/static.md): a small site served under a path prefix.
+# There is no Dockerfile on purpose: the first `zcd deploy` plans one from the static templates.
+schema = 1
+name = "example-static"
+recipe = "static"
+# The shared project that `zcd init` printed (zcd-home-<6 hex digits>); `zcd init` does not write
+# it here. Without it, `zcd deploy` and `zcd route` stop with a "no ... project" error unless you
+# pass --project <id> every time (`zcd down` then looks for the one shared zcd project). Uncomment
+# and set it:
+# project = "zcd-home-4f2a1c"
+
+[run]
+# nginx in the generated image listens on 80 (the preview overlay proxies to it).
+port = 80
+
+[route]
+# Hosting site that carries the route: its <site>.web.app name or your own domain. The project's
+# default site is <project>.web.app, so set it to that (replace the placeholder below).
+# e2e/run.sh replaces it with <project>.web.app of the test project.
+domain = "example-static.web.app"
+# Prefix of every page; the generated nginx config strips it (one rewrite line).
+path = "/example-static"
+
+# Scheduled rebuilds of production, for sites that publish date-gated pages (cron, UTC). With
+# the default scheduler = "cloud", Cloud Scheduler starts the workflow through GitHub's
+# workflow_dispatch API; run `zcd ci --set-github-token` once in your own terminal to store the
+# GitHub token it needs. scheduler = "github" uses GitHub's own schedule trigger instead.
+# [deploy]
+# schedule = ["17 2 * * 3"]
+# scheduler = "cloud"

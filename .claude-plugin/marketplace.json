@@ -1,0 +1,14 @@
+{
+  "name": "zero-cent-deploy",
+  "owner": { "name": "Firsak" },
+  "metadata": {
+    "description": "Zero Cent Deploy: a Claude Code plugin and the zcd CLI that deploy pet projects to Google Cloud for ~0 EUR."
+  },
+  "plugins": [
+    {
+      "name": "zero-cent-deploy",
+      "source": "./",
+      "description": "Deploy pet projects to Google Cloud for ~0 EUR."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+---
+source: crates/zcd-cli/src/commands/plan.rs
+expression: out
+---
+DOWN (irreversible) in zcd-e2e-0a1b2c: removes app example-static, 4 changes
+deletes: Cloud Run service example-static; 1 image package. removes: CI access, Hosting routes
+warning: Deleted services, images and secrets (every version) cannot be restored.
+plan 31f25233…1fe1, made 2027-01-15T08:00:00Z, valid until 2027-01-15T08:15:00Z (13 min left)
+   1. remove CI identity principalSet://example/attribute.repo_target/Firsak/example:prod from roles/run.viewer on project zcd-e2e-0a1b2c
+   2. Hosting site zcd-e2e-0a1b2c: release a config-only version without glob /example-static{,/**} → Cloud Run example-static (live version sites/zcd-e2e-0a1b2c/versions/7; every other rule stays)
+   3. delete Artifact Registry package example-static in europe-west1/zcd-apps (2 version(s))
+   4. delete Cloud Run service example-static (europe-west1) (its revisions and service-level IAM go with it)

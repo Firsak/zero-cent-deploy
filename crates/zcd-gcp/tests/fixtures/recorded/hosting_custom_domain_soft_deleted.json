@@ -1,0 +1,62 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/sites/zcd-home-4f2a1c/customDomains/shop.example.com",
+    "createTime": "2026-11-28T20:11:05.468409721Z",
+    "updateTime": "2026-11-28T20:15:18.877738403Z",
+    "deleteTime": "2026-11-28T20:15:18.877738403Z",
+    "expireTime": "2026-12-28T20:15:18.877738403Z",
+    "etag": "W/\"1795896918\"",
+    "hostState": "HOST_UNHOSTED",
+    "ownershipState": "OWNERSHIP_MISSING",
+    "requiredDnsUpdates": {
+      "desired": [
+        {
+          "domainName": "shop.example.com",
+          "records": [
+            {
+              "domainName": "shop.example.com",
+              "type": "CNAME",
+              "rdata": "zcd-home-4f2a1c.web.app",
+              "requiredAction": "ADD"
+            }
+          ]
+        }
+      ],
+      "checkTime": "2026-11-28T23:26:28.703920757Z"
+    },
+    "certPreference": "PROJECT_GROUPED",
+    "cert": {
+      "type": "TEMPORARY",
+      "state": "CERT_VALIDATING",
+      "verification": {
+        "dns": {
+          "discovered": [
+            {
+              "domainName": "_acme-challenge.shop.example.com"
+            }
+          ],
+          "desired": [
+            {
+              "domainName": "_acme-challenge.shop.example.com",
+              "records": [
+                {
+                  "domainName": "_acme-challenge.shop.example.com",
+                  "type": "TXT",
+                  "rdata": "made-up-acme-challenge-of-shop-example-com",
+                  "requiredAction": "ADD"
+                }
+              ]
+            }
+          ],
+          "checkTime": "2026-11-28T20:14:07.153065861Z"
+        },
+        "http": {
+          "path": "/.well-known/acme-challenge/made-up-http-challenge-of-shop",
+          "desired": "made-up-http-challenge-of-shop.made-up-account-thumbprint",
+          "lastCheckTime": "2026-11-28T20:14:07.153065861Z"
+        }
+      }
+    }
+  }
+}

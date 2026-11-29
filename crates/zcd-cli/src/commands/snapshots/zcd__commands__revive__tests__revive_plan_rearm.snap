@@ -1,0 +1,24 @@
+---
+source: crates/zcd-cli/src/commands/revive.rs
+expression: out
+---
+zcd revive: project zcd-home-4f2a1c, kill switch tripped at 50 %, mode rearm (default)
+
+rearm: in interval 2026-11-01T07:00:00Z the kill switch closes again at 0.55 + 0.5 × budget (relative to the spend now); the hard 100 % threshold stays absolute (1.0 × budget). Later intervals use the plain thresholds.
+
+warning: site zcd-home is disabled (SITE_DISABLE) and gets its prior version back. zcd cannot tell whether the kill switch or a person disabled it (the intent records no release name); if you disabled it on purpose after the trip, disable it again after the revive
+
+10 changes:
+   1. write killswitch/state.json first (CAS): ack rearm through 2026-11-01T07:00:00Z, tripped level 50, cost at ack 2026-10-01T07:00:00Z = 0.12 (history), 2026-11-01T07:00:00Z = 0.55 (history); trip_level → 0, restore_pending ← intent, intent → null
+   2. set label zcd-ks-level=0 on zcd-killswitch (now 50): CI reads it
+   3. open service projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog: ingress INGRESS_TRAFFIC_INTERNAL_ONLY → INGRESS_TRAFFIC_ALL
+   4. open service projects/zcd-home-4f2a1c/locations/europe-west1/services/prompt-injection: ingress INGRESS_TRAFFIC_INTERNAL_ONLY → INGRESS_TRAFFIC_ALL
+   5. open service projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api: ingress INGRESS_TRAFFIC_INTERNAL_ONLY → INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER
+   6. release site zcd-home: SITE_DISABLE → sites/zcd-home/versions/v1
+   7. start VM projects/zcd-home-4f2a1c/zones/us-central1-a/instances/pg-micro
+   8. archive the state to gs://zcd-state-123456789012/killswitch/trips/<timestamp>.json (create-only), then clear restore_pending (CAS)
+   9. remove the zcd-prev-ingress and zcd-prev-scaling mirrors from 3 service(s): projects/zcd-home-4f2a1c/locations/europe-west1/services/my-blog, projects/zcd-home-4f2a1c/locations/europe-west1/services/prompt-injection, projects/zcd-home-4f2a1c/locations/us-central1/services/notes-api
+  10. publish a new Hosting version with the same config on zcd-home and release it (purges 404s the CDN cached while services were internal)
+
+plan 80ce694c78d2a303340c5fda5a35079a7fd7e5a85bd32fb5841a4f53b75b5679 (valid 15 min)
+apply it with: zcd apply 80ce694c78d2a303340c5fda5a35079a7fd7e5a85bd32fb5841a4f53b75b5679

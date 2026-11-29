@@ -1,0 +1,17 @@
+---
+source: crates/zcd-cli/src/commands/repair_state.rs
+expression: out
+---
+zcd doctor --repair-state: the kill switch of zcd-home-4f2a1c closed services or sites while its state object refused every write; the labels show this trip:
+
+trip level: 100
+intent: 2 service(s), 1 site(s), 0 VM(s); billing account unknown (no unlink before a fresh intent record)
+  service projects/zcd-home-4f2a1c/locations/europe-west1/services/api: restore ingress to internal-and-cloud-load-balancing
+  service projects/zcd-home-4f2a1c/locations/europe-west1/services/blog: restore ingress to all
+  site zcd-home-4f2a1c: prior version sites/zcd-home-4f2a1c/versions/0000000000000001
+hard stop: on (consent unknown: rebuilt from the zcd-hard-stop label)
+
+left as it is or recorded nowhere:
+  a VM the kill switch stopped while it could not label it is recorded nowhere (its logs name it: ALERT stop-vm-unrecorded); start it by hand after `zcd revive`
+
+the trip is written to the state (CAS). Run `zcd revive --project zcd-home-4f2a1c`: it restores what is listed above and removes the zcd-ks-degraded label.

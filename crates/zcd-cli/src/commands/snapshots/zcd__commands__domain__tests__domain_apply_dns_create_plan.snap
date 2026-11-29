@@ -1,0 +1,13 @@
+---
+source: crates/zcd-cli/src/commands/domain.rs
+expression: out
+---
+zcd domain example.com --apply-dns: project zcd-home-4f2a1c, site zcd-home-4f2a1c, Cloudflare zone z1
+
+1 step:
+   1. create the custom domain example.com on Hosting site zcd-home-4f2a1c (customDomains.create; no DNS record is written)
+
+note: Firebase lists the DNS records of example.com only once the custom domain exists, so this plan only creates it and writes nothing to Cloudflare. Run `zcd domain example.com --apply-dns` again after the apply: that plan shows the exact records before any of them is written
+
+plan 525c18f2042e9854106e3f27123fe64d831b4a7e1a14a9be7b3874303d4fc9f6 (valid 15 min)
+apply it with: zcd apply 525c18f2042e9854106e3f27123fe64d831b4a7e1a14a9be7b3874303d4fc9f6

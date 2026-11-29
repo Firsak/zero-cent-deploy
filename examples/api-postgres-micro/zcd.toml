@@ -1,0 +1,25 @@
+# Example of the api-postgres-micro recipe (recipes/api-postgres-micro.md): a JSON API whose data
+# lives in Postgres on a free e2-micro VM next to the service.
+# There is no Dockerfile on purpose: the first `zcd deploy` plans one from the python template.
+schema = 1
+name = "example-api-postgres-micro"
+recipe = "api-postgres-micro"
+# The only region of this recipe: the free e2-micro and the service sit side by side there.
+region = "us-central1"
+
+[run]
+# The generated python image sets PORT=8080; Cloud Run sets it as well.
+port = 8080
+command = "python app.py"
+
+[route]
+# Hosting site that carries the route: its <site>.web.app name or your own domain.
+# e2e/run.sh replaces it with <project>.web.app of the test project.
+domain = "example-api-postgres-micro.web.app"
+# Firebase Hosting forwards the prefix as it is; app.py accepts paths with and without it.
+path = "/example-api-postgres-micro"
+
+[db]
+kind = "postgres-micro"
+# `zcd postgres init` stores the connection string; `zcd deploy` passes it in this variable.
+env = "DATABASE_URL"

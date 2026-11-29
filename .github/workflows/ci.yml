@@ -1,0 +1,216 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# CI minutes of a private repository are limited, so superseded runs are cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The debug build of every test binary filled the runner's disk ("No space left on
+    # device"): no debug info and no incremental artifacts keep the target dir small.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        env:
+          ZCD_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee rust-test.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-log-rust
+          path: rust-test.log
+          retention-days: 3
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install MSRV toolchain (rust-version in Cargo.toml)
+        run: rustup toolchain install 1.91.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: msrv
+      - name: check on MSRV
+        run: cargo +1.91.1 check --workspace --all-targets
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: killswitch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: killswitch/requirements-dev.txt
+      - name: install
+        run: python -m pip install -r requirements-dev.txt
+      - name: pytest
+        env:
+          ZCD_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          python -m pytest -v 2>&1 | tee python-test.log
+      # The pytest run gates the total; each core module must also reach 90% on its own.
+      - name: coverage gate per core module
+        run: |
+          python -m coverage report --include='zcd_killswitch/reconcile.py' --fail-under=90
+          python -m coverage report --include='zcd_killswitch/state.py' --fail-under=90
+          python -m coverage report --include='zcd_killswitch/dispatch.py' --fail-under=90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-log-python
+          path: killswitch/python-test.log
+          retention-days: 3
+
+  # The public tree is English only and never cites the private working docs.
+  public-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check the public tree
+        run: python3 scripts/check-public-tree.py
+      - name: every check of the public export, over the checked-out tree
+        run: python3 scripts/export-public-tree.py --check-only
+      - name: every action is pinned by commit SHA
+        run: python3 scripts/check-action-pins.py
+      # Cargo.toml, Cargo.lock, the plugin manifests and the shim name the same release.
+      - name: release versions agree
+        run: python3 scripts/check-versions.py
+      - name: tests of the release version check
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+  # Secret scanning of the whole git history (all branches and tags) on every push and pull
+  # request. Reviewed false positives are in .gitleaks.toml.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: install gitleaks 8.30.1 (pinned sha256)
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+      - name: gitleaks over the whole history
+        run: gitleaks git . --config .gitleaks.toml --redact --no-banner --log-opts="--all"
+
+  # Known vulnerabilities, licenses and sources of the Rust and Python dependencies. Reads the
+  # RustSec advisory database and PyPI's vulnerability data; never calls Google Cloud.
+  deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install cargo-deny 0.20.2 (pinned sha256)
+        run: |
+          curl -fsSL -o /tmp/cargo-deny.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  /tmp/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/cargo-deny.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny /usr/local/bin/cargo-deny
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: cargo deny (advisories, licenses, bans, sources; deny.toml)
+        run: cargo deny --locked check --hide-inclusion-graph
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install pip-audit (pinned, hashed lock)
+        run: python -m pip install --require-hashes -r killswitch/requirements-audit.txt
+      - name: pip-audit of the kill switch locks
+        run: |
+          pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r killswitch/requirements.txt
+          pip-audit --strict --progress-spinner off --no-deps --disable-pip -r killswitch/requirements-dev.txt
+          pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r killswitch/requirements-audit.txt
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner image ships an older shellcheck with different findings; pin the version that
+      # scripts/check.sh requires locally, so CI and local runs agree.
+      - name: install shellcheck 0.11.0 (pinned sha256)
+        run: |
+          curl -fsSL -o /tmp/shellcheck.tar.xz \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  /tmp/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/shellcheck.tar.xz -C /tmp
+          sudo install -m 0755 /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
+      - name: shellcheck
+        run: |
+          mapfile -t files < <(git ls-files '*.sh' 'bin/*')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no shell scripts tracked yet"
+            exit 0
+          fi
+          shellcheck --version
+          shellcheck "${files[@]}"
+      # Shim, pin script and consent hook against stubs (no network).
+      - name: plugin shell tests
+        run: sh tests/plugin/run.sh
+
+  # Unit tests must never talk to Google Cloud.
+  no-gcp-guard:
+    needs: [rust, python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-log-*
+          path: logs
+      - name: grep test logs for googleapis.com
+        run: |
+          ls -R logs
+          # Guard against a vacuous pass: both test logs must be present.
+          count=$(find logs -name '*-test.log' | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "::error::expected 2 test logs, found $count"
+            exit 1
+          fi
+          if grep -R -n "googleapis.com" logs; then
+            echo "::error::a test log mentions googleapis.com"
+            exit 1
+          fi
+          echo "0 matches"

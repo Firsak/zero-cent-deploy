@@ -1,0 +1,66 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "compute#instanceAggregatedList",
+    "items": {
+      "zones/us-central1-a": {
+        "instances": [
+          {
+            "kind": "compute#instance",
+            "name": "pg-micro",
+            "status": "RUNNING",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "networkInterfaces": [
+              {
+                "name": "nic0",
+                "network": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/global/networks/default",
+                "networkIP": "10.128.0.2",
+                "accessConfigs": [
+                  {
+                    "kind": "compute#accessConfig",
+                    "type": "ONE_TO_ONE_NAT",
+                    "name": "External NAT",
+                    "natIP": "34.122.1.2",
+                    "networkTier": "PREMIUM"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "compute#instance",
+            "name": "stopped-with-ephemeral",
+            "status": "TERMINATED",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "networkInterfaces": [
+              {
+                "name": "nic0",
+                "networkIP": "10.128.0.3",
+                "accessConfigs": [
+                  {
+                    "kind": "compute#accessConfig",
+                    "type": "ONE_TO_ONE_NAT",
+                    "name": "External NAT",
+                    "networkTier": "PREMIUM"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "compute#instance",
+            "name": "internal-only",
+            "status": "RUNNING",
+            "zone": "https://www.googleapis.com/compute/v1/projects/zcd-home-4f2a1c/zones/us-central1-a",
+            "networkInterfaces": [
+              {
+                "name": "nic0",
+                "networkIP": "10.128.0.4"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
