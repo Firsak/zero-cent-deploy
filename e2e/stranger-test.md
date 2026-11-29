@@ -4,7 +4,7 @@ A person who has never seen this project installs and uses zcd from the public R
 fresh Google account. We record every place they get stuck. This is a manual protocol: it calls real
 Google Cloud, it is never run by CI, and the tester must not be helped.
 
-Rules for the tester: follow [README.md](../README.md) and nothing else (no chat with the authors, no
+Rules for the tester: follow [README.md](../README.md) and the pages it links to, and nothing else (no chat with the authors, no
 web search for zcd, no reading of the source). Using Google's own documentation for Google's own
 consoles is allowed, but write it down: it means the README missed something.
 
@@ -27,12 +27,12 @@ Anything the tester does by hand that is not on this list counts as a failure of
 |---|---|---|
 | 1 | Install gcloud, docker with buildx, curl and xz (and gh only if the README says it is needed) | Prerequisites |
 | 2 | `gcloud auth login` and `gcloud auth application-default login` | Prerequisites |
-| 3 | `gcloud auth configure-docker us-central1-docker.pkg.dev,<region>-docker.pkg.dev` (the command `zcd doctor` prints) | Prerequisites, Troubleshooting |
-| 4 | Create a billing account with a payment method in the Google Cloud console | Manual steps 2 |
+| 3 | `gcloud auth configure-docker us-central1-docker.pkg.dev,<region>-docker.pkg.dev` (the command `zcd doctor` prints) | Prerequisites, docs/troubleshooting.md |
+| 4 | Create a billing account with a payment method in the Google Cloud console | docs/manual-steps.md, step 2 |
 | 5 | Add the plugin: `/plugin marketplace add` and `/plugin install` | Claude Code plugin |
 | 6 | Approve each plan (`zcd apply <plan-id>`) when Claude Code asks | Plans and consent |
-| 7 | Raise the project-link quota with Google, only if `zcd init` fails with "Cloud billing quota exceeded" | Manual steps 3 |
-| 8 | Accept the Firebase terms in the console, only if Google asks for it despite the README saying no console step is needed (this would be a README bug) | Manual steps |
+| 7 | Raise the project-link quota with Google, only if `zcd init` fails with "Cloud billing quota exceeded" | docs/manual-steps.md, step 3 |
+| 8 | Accept the Firebase terms in the console, only if Google asks for it despite the README saying no console step is needed (this would be a README bug) | docs/manual-steps.md |
 
 Not needed in this test, so asking for them is a failure: DNS records, a custom domain, a GitHub
 token, `zcd ci`, workflow files, the hard stop, Cloudflare or Neon keys.
@@ -112,7 +112,7 @@ All must hold:
 
 Each "stuck" row in the table becomes a README issue, even when the run passes.
 
-## 6. Known limits (already stated in the README)
+## 6. Known limits (already stated in docs/risks-and-limits.md)
 
 - Linux x86_64 only; no other platform is tested.
 - A billing account links to only a few projects (default 5); a new account is far from it.
@@ -124,7 +124,7 @@ Each "stuck" row in the table becomes a README issue, even when the run passes.
 
 - [ ] Only if the run used them (section 2 says it should not): remove the custom-domain DNS records
       before the project goes, revoke the GitHub token of scheduled rebuilds at GitHub, and delete a
-      Neon project, as the README's "Removing things" section says.
+      Neon project, as docs/removing-and-cost.md says.
 - [ ] Delete the project: `gcloud projects delete <project>` (Google keeps it for 30 days, then
       removes it). Confirm with `gcloud projects list --filter=lifecycleState:DELETE_REQUESTED`.
 - [ ] Delete the budget `zcd budget <project>` (Billing, Budgets & alerts): it belongs to the billing

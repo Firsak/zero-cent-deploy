@@ -4,6 +4,11 @@ How money or access can be lost through Zero Cent Deploy, what zcd does about ea
 "You" is the person who runs `zcd init` and owns the Google Cloud project. Report a gap through
 [SECURITY.md](../../SECURITY.md).
 
+**On this page:** [What is at stake](#what-is-at-stake) · [Who acts](#who-acts) · [Leaks](#leaks) ·
+Bypassing or disabling a protection: [CI identity](#ci-identity), [Kill switch and budget](#kill-switch-and-budget),
+[Local dashboard](#local-dashboard), [Agents and the consent gate](#agents-and-the-consent-gate) ·
+[Supply chain](#supply-chain)
+
 ## What is at stake
 
 - **Money**: the Cloud Billing account linked to the zcd project. Anything that runs, stores or serves in the
