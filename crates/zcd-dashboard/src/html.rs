@@ -119,7 +119,11 @@ meter { width: 120px; }
 fn local(at: SystemTime, zone: &TimeZone, pattern: &str) -> String {
     jiff::Timestamp::try_from(at).map_or_else(
         |_| "an unknown time".to_owned(),
-        |at| at.to_zoned(zone.clone()).strftime(pattern).to_string(),
+        |at| {
+            at.to_zoned_datetime(zone.clone())
+                .strftime(pattern)
+                .to_string()
+        },
     )
 }
 

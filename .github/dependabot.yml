@@ -1,11 +1,17 @@
-# Weekly update pull requests for the Rust crates, the kill switch's Python locks and the
-# GitHub Actions of the workflows. CI checks each one like any other change.
+# Monthly update pull requests for the Rust crates, the kill switch's Python locks and the
+# GitHub Actions of the workflows: minor and patch updates come as one grouped pull request per
+# ecosystem, each major update as a pull request of its own. Security updates do not wait for
+# the schedule. CI checks each pull request like any other change.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      cargo-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
     open-pull-requests-limit: 5
 
   # killswitch/requirements*.txt (requirements.txt is a hashed lock; the image installs it with
@@ -14,7 +20,11 @@ updates:
   - package-ecosystem: pip
     directory: /killswitch
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      pip-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
     open-pull-requests-limit: 5
 
   # Actions are pinned by commit SHA with a `# vX.Y.Z` comment; Dependabot updates both.
@@ -23,7 +33,10 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     exclude-paths:
       - .github/workflows/release.yml
+    groups:
+      actions:
+        patterns: ["*"]
     open-pull-requests-limit: 5
