@@ -169,7 +169,8 @@ zcd never changes your Dockerfile or entrypoint. In bundle mode your app loads `
 > bundle, needs no flag. Projects outside zcd on the same billing account use the same free
 > versions and are not counted. `zcd audit` warns (`secret-versions`) when the zcd projects pass 6, and
 > checks each app secret (`app-secret`): readable by the app's account only (an error otherwise), one
-> active version, and a secret, or a key of the bundle, for every name in `[secrets]`.
+> active version, a secret, or a key of the bundle, for every name in `[secrets]`, and no secret left over
+> from the mode `zcd.toml` no longer uses (a warning: it still holds a billed version).
 
 ## Plans and consent
 

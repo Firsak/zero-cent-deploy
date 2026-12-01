@@ -2378,8 +2378,47 @@ async fn finish_secrets(
             )
             .await,
         );
+        drop_cleaned_version_warnings(ports, job, &mut report.notes).await;
     }
     Ok(report)
+}
+
+/// The embedded audit ran before the cleanup: its warning that an attached secret has several
+/// active versions is dropped once the secret, read again, keeps one (best effort: on a failed
+/// read the warning stays). `zcd audit` on its own is unchanged.
+async fn drop_cleaned_version_warnings(
+    ports: DeployPorts<'_>,
+    job: &Job<'_>,
+    notes: &mut Vec<String>,
+) {
+    use crate::ports::{EnvValue, SecretVersionState};
+
+    for var in &job.secret_env {
+        let EnvValue::Secret { secret, .. } = &var.value else {
+            continue;
+        };
+        let prefix = format!(
+            "audit warning: {}: secret {}: ",
+            crate::audit::RuleId::AppSecret,
+            secret.secret
+        );
+        let stale = |note: &String| {
+            note.strip_prefix(&prefix)
+                .is_some_and(|rest| rest.contains(" active versions: "))
+        };
+        if !notes.iter().any(stale) {
+            continue;
+        }
+        if let Ok(versions) = ports.secrets.list_versions(secret).await
+            && versions
+                .iter()
+                .filter(|version| version.state != SecretVersionState::Destroyed)
+                .count()
+                <= 1
+        {
+            notes.retain(|note| !stale(note));
+        }
+    }
 }
 
 /// The rest of [`create`]: create (or redeploy) the service, wait for it, prune, audit, check

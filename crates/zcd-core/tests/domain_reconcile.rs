@@ -2661,6 +2661,10 @@ fn a_rollback_on_another_machine_takes_the_backup_from_the_bucket_and_keeps_a_co
         "{:?}",
         applied.done
     );
+    assert!(
+        applied.rolled_back,
+        "the report says how to go forward again"
+    );
     assert_eq!(
         world.address(apex),
         [

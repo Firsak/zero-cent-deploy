@@ -422,7 +422,8 @@ impl RuleId {
             }
             Self::AppSecret => {
                 "only each app's own account may read its app secrets, each has one active \
-                 version, and every name in [secrets] of zcd.toml has a secret"
+                 version, every name in [secrets] of zcd.toml has a secret, and none of the mode \
+                 zcd.toml does not use is left over"
             }
             Self::FirestoreDatabase => {
                 "Firestore has only the (default) database, in the project region, with delete \

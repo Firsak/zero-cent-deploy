@@ -519,6 +519,30 @@ pub fn render_list(target: &SecretTarget, list: &SecretList) -> String {
     if list.secrets.is_empty() && list.bundle.is_none() {
         let _ = writeln!(out, "no app secrets");
     }
+    // A secret of the mode zcd.toml does not use is left over from before a switch of modes.
+    let configured = target
+        .manifest
+        .as_ref()
+        .filter(|manifest| {
+            manifest
+                .project
+                .as_deref()
+                .is_none_or(|project| project == target.project.as_str())
+        })
+        .map(|manifest| manifest.secrets.mode);
+    let leftover = |used: String, attached: bool, mode: &str, name: &str, each: &str| {
+        format!(
+            "{used}, left over from {mode} mode: {}delete with `zcd secret rm {} {name} --mode \
+             {mode} --project {}`{each} (from a directory without zcd.toml, or with --dir)",
+            if attached {
+                "once `zcd deploy` runs in the mode of zcd.toml, "
+            } else {
+                ""
+            },
+            target.app,
+            target.project.as_str()
+        )
+    };
     if let Some(bundle) = &list.bundle {
         let newest = match &bundle.newest {
             Some((version, state, created)) => format!(
@@ -533,10 +557,19 @@ pub fn render_list(target: &SecretTarget, list: &SecretList) -> String {
             Some(keys) => format!("keys {}", keys.join(", ")),
             None => "keys not recorded (changed outside zcd)".to_owned(),
         };
-        let used = match &bundle.attached {
+        let mut used = match &bundle.attached {
             Some(version) => format!("service uses version {version} as {BUNDLE_ENV}"),
             None => "not used by the service".to_owned(),
         };
+        if configured == Some(SecretsMode::Separate) {
+            used = leftover(
+                used,
+                bundle.attached.is_some(),
+                "bundle",
+                "<KEY>",
+                " for each key, the last one deletes the bundle",
+            );
+        }
         let _ = writeln!(
             out,
             "  bundle {}: {keys}, {newest}, {} active, {used}",
@@ -560,15 +593,20 @@ pub fn render_list(target: &SecretTarget, list: &SecretList) -> String {
             ),
             None => "no version".to_owned(),
         };
-        let used = match attached {
+        let mut used = match attached {
             Some(version) => format!("service uses version {version}"),
             None => "not used by the service".to_owned(),
         };
-        let listed = match listed {
+        let mut listed = match listed {
             Some(true) => ", in [secrets]",
             Some(false) => ", not in [secrets]",
             None => "",
         };
+        // In bundle mode a name of [secrets] is served from the bundle, not from this secret.
+        if configured == Some(SecretsMode::Bundle) {
+            used = leftover(used, attached.is_some(), "separate", name, "");
+            listed = "";
+        }
         let _ = writeln!(
             out,
             "  {name}: {secret}, {newest}, {active} active, {used}{listed}"
@@ -963,6 +1001,102 @@ mod tests {
             let note = String::from_utf8(note).expect("utf-8");
             assert!(note.contains(language.template().0), "{note}");
         }
+    }
+
+    #[test]
+    fn ls_shows_a_secret_of_the_other_mode_as_left_over() {
+        use zcd_core::reconcile::app_secrets::BundleListing;
+
+        let manifest = |mode: &str| {
+            Manifest::from_toml_str(&format!(
+                "schema = 1\nname = \"todo\"\nrecipe = \"static\"\nproject = \
+                 \"zcd-home-4f2a1c\"\n[secrets]\nmode = \"{mode}\"\nnames = [\"TEST_A\"]\n"
+            ))
+            .expect("manifest")
+        };
+        let separate = |attached: Option<&str>| SecretListing {
+            name: "TEST_A".into(),
+            secret: "zcd-todo-TEST_A".into(),
+            newest: None,
+            active: 1,
+            attached: attached.map(str::to_owned),
+            listed: Some(true),
+        };
+        let bundle = BundleListing {
+            secret: "zcd-todo-bundle".into(),
+            keys: Some(vec!["TEST_A".into()]),
+            newest: None,
+            active: 1,
+            attached: None,
+        };
+        let target = |mode: &str| SecretTarget {
+            project: ProjectId::parse("zcd-home-4f2a1c").expect("project"),
+            app: "todo".into(),
+            name: String::new(),
+            manifest: Some(manifest(mode)),
+            mode: if mode == "bundle" {
+                SecretsMode::Bundle
+            } else {
+                SecretsMode::Separate
+            },
+        };
+        let list = |attached: Option<&str>| SecretList {
+            secrets: vec![separate(attached)],
+            bundle: Some(bundle.clone()),
+            service: Some("todo".into()),
+            missing: Vec::new(),
+        };
+
+        // Bundle mode: the separate secret is the leftover; the bundle is not.
+        let out = render_list(&target("bundle"), &list(None));
+        assert!(
+            out.contains(
+                "not used by the service, left over from separate mode: delete with `zcd secret \
+                 rm todo TEST_A --mode separate --project zcd-home-4f2a1c` (from a directory \
+                 without zcd.toml, or with --dir)\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("in [secrets]"), "{out}");
+        assert!(!out.contains("left over from bundle mode"), "{out}");
+        // zcd.toml of another project says nothing about the secrets of this one.
+        let mut elsewhere = target("bundle");
+        elsewhere.project = ProjectId::parse("zcd-home-000000").expect("project");
+        let out = render_list(&elsewhere, &list(None));
+        assert!(!out.contains("left over"), "{out}");
+        // Still served: delete it only after the deploy in the new mode.
+        let out = render_list(&target("bundle"), &list(Some("3")));
+        assert!(
+            out.contains(
+                "service uses version 3, left over from separate mode: once `zcd deploy` runs in \
+                 the mode of zcd.toml, delete with"
+            ),
+            "{out}"
+        );
+
+        // Separate mode: the bundle is the leftover; the separate secret is not.
+        let out = render_list(&target("separate"), &list(Some("3")));
+        assert!(
+            out.contains(
+                "left over from bundle mode: delete with `zcd secret rm todo <KEY> --mode \
+                 bundle --project zcd-home-4f2a1c` for each key, the last one deletes the bundle"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("service uses version 3, in [secrets]\n"),
+            "{out}"
+        );
+
+        // Without the app's zcd.toml nothing is called a leftover.
+        let out = render_list(
+            &SecretTarget {
+                manifest: None,
+                ..target("bundle")
+            },
+            &list(None),
+        );
+        assert!(!out.contains("left over"), "{out}");
     }
 
     #[test]

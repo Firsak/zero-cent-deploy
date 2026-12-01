@@ -4092,6 +4092,59 @@ fn an_app_secret_is_pinned_by_number_and_older_versions_go_once_the_revision_ser
 }
 
 #[test]
+fn the_deploy_drops_the_audit_warning_its_own_cleanup_resolved() {
+    let versions_warning = AuditFinding {
+        severity: AuditSeverity::Warning,
+        rule: "app-secret".into(),
+        message: "secret zcd-blog-API_KEY: 2 active versions: an older value stays readable \
+                  (fix: run `zcd deploy` in the repository of blog)"
+            .into(),
+    };
+    let other = AuditFinding {
+        severity: AuditSeverity::Warning,
+        rule: "app-secret".into(),
+        message: "secret zcd-shop-API_KEY: 2 active versions: an older value stays readable".into(),
+    };
+    for destroy_fails in [false, true] {
+        let world = World::new();
+        set_secret(&world, "first");
+        deployed(run_deploy(
+            &world,
+            world.ports(),
+            &secrets_request(Caller::Human),
+            T0,
+        ));
+        set_secret(&world, "second");
+        *world.audit.findings.lock().expect("lock") = vec![versions_warning.clone(), other.clone()];
+        if destroy_fails {
+            world.secrets.fail_next(
+                |call| matches!(call, SecretsCall::DestroyVersion(_)),
+                PortError::Unavailable {
+                    message: "boom".into(),
+                },
+            );
+        }
+        let report = deployed(run_deploy(
+            &world,
+            world.ports(),
+            &secrets_request(Caller::Human),
+            T0 + 60,
+        ));
+        let warned =
+            |finding: &AuditFinding| report.notes.contains(&format!("audit warning: {finding}"));
+        // Another secret's warning is never touched.
+        assert!(warned(&other), "{:?}", report.notes);
+        if destroy_fails {
+            assert_eq!(api_key_versions(&world), ["1", "2"]);
+            assert!(warned(&versions_warning), "{:?}", report.notes);
+        } else {
+            assert_eq!(api_key_versions(&world), ["2"]);
+            assert!(!warned(&versions_warning), "{:?}", report.notes);
+        }
+    }
+}
+
+#[test]
 fn a_failed_deploy_destroys_no_secret_version() {
     let world = World::new();
     set_secret(&world, "first");

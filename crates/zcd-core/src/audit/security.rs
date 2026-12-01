@@ -395,8 +395,9 @@ pub(super) fn database_secret(snapshot: &Snapshot) -> Checked {
 /// otherwise: the value is an API key or a token), it keeps one active version (a warning: an
 /// older value stays readable and counts against the free versions; `zcd deploy` destroys it once
 /// the service uses the newest), and every name in `[secrets]` of the local zcd.toml has its
-/// secret (a warning: the next deploy refuses). Project-wide Secret Manager roles are not checked
-/// (as for the database secret).
+/// secret (a warning: the next deploy refuses), and no secret of the mode zcd.toml does not use
+/// is left over (a warning: it holds a billed version). Project-wide Secret Manager roles are not
+/// checked (as for the database secret).
 pub(super) fn app_secret(snapshot: &Snapshot) -> Checked {
     let secrets = snapshot.app_secrets.get()?;
     let mut findings = Vec::new();
@@ -468,7 +469,52 @@ pub(super) fn app_secret(snapshot: &Snapshot) -> Checked {
             .is_none_or(|project| project == snapshot.project.as_str())
     {
         let app = &manifest.name;
-        if manifest.secrets.mode == crate::manifest::SecretsMode::Bundle {
+        let bundle_mode = manifest.secrets.mode == crate::manifest::SecretsMode::Bundle;
+        // A secret of the mode zcd.toml does not use is left over from a switch of modes: it
+        // still holds an active version, which counts against the free ones.
+        for leftover in secrets
+            .iter()
+            .filter(|secret| secret.app == *app && secret.bundle != bundle_mode)
+        {
+            let (mode, configured, name, each) = if leftover.bundle {
+                (
+                    "bundle",
+                    "separate",
+                    "<KEY>",
+                    " for each key (the last one deletes the bundle)",
+                )
+            } else {
+                ("separate", "bundle", leftover.env.as_str(), "")
+            };
+            let mut finding = Finding::new(
+                RuleId::AppSecret,
+                format!("secret {}", leftover.name.secret),
+                if leftover.active == 0 {
+                    format!(
+                        "zcd.toml keeps the secrets of {app} in {configured} mode, but this \
+                         secret of {mode} mode is left over; it holds no active version, so it \
+                         costs nothing"
+                    )
+                } else {
+                    format!(
+                        "zcd.toml keeps the secrets of {app} in {configured} mode, but this \
+                         secret of {mode} mode is left over: it holds {} active version(s), \
+                         which count against the 6 free ones of the billing account",
+                        leftover.active
+                    )
+                },
+                format!(
+                    "once `zcd deploy` has run in {configured} mode, run `zcd secret rm {app} \
+                     {name} --mode {mode} --project {}`{each} from a directory without zcd.toml \
+                     (or with --dir)",
+                    snapshot.project.as_str()
+                ),
+            )
+            .about(app);
+            finding.severity = Severity::Warning;
+            findings.push(finding);
+        }
+        if bundle_mode {
             findings.extend(bundle_findings(snapshot, secrets, manifest));
             return Ok(findings);
         }
@@ -1244,5 +1290,79 @@ mod tests {
             "{}",
             findings[0].message
         );
+    }
+
+    #[test]
+    fn app_secret_of_the_mode_zcd_toml_does_not_use_is_a_leftover() {
+        use crate::audit::AppSecretView;
+        let mut snapshot = clean();
+        let runtime = crate::reconcile::neon::app_runtime_account(&project_id(), "todo")
+            .member()
+            .0;
+        let view = |secret: &str, env: &str, bundle: bool| AppSecretView {
+            app: "todo".into(),
+            env: env.into(),
+            name: SecretName {
+                project: project_id(),
+                secret: secret.into(),
+            },
+            active: 1,
+            policy: private_policy("roles/secretmanager.secretAccessor", &runtime),
+            bundle,
+            keys: bundle.then(|| vec!["TEST_A".into()]),
+        };
+        let separate = view("zcd-todo-TEST_A", "TEST_A", false);
+        let bundle = view("zcd-todo-bundle", "ZCD_SECRETS", true);
+        let manifest = |mode: &str| {
+            crate::manifest::Manifest::from_toml_str(&format!(
+                "schema = 1\nname = \"todo\"\nrecipe = \"static\"\n[secrets]\nmode = \
+                 \"{mode}\"\nnames = [\"TEST_A\"]\n"
+            ))
+            .expect("manifest")
+        };
+        snapshot.app_secrets = Observed::Ok(vec![separate.clone(), bundle.clone()]);
+
+        // Bundle mode: the old separate secret is a leftover, a warning with the rm command.
+        snapshot.local.manifest = Some(manifest("bundle"));
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert_eq!(findings[0].resource, "secret zcd-todo-TEST_A");
+        assert!(
+            findings[0].message.contains("left over")
+                && findings[0].message.contains("1 active version(s)"),
+            "{}",
+            findings[0].message
+        );
+        assert!(
+            findings[0].fix.contains(&format!(
+                "`zcd secret rm todo TEST_A --mode separate --project {}`",
+                project_id().as_str()
+            )),
+            "{}",
+            findings[0].fix
+        );
+
+        // Separate mode: the bundle is the leftover.
+        snapshot.local.manifest = Some(manifest("separate"));
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].resource, "secret zcd-todo-bundle");
+        assert!(
+            findings[0].fix.contains(&format!(
+                "`zcd secret rm todo <KEY> --mode bundle --project {}` for each key",
+                project_id().as_str()
+            )),
+            "{}",
+            findings[0].fix
+        );
+
+        // Each mode with only its own secret, or no zcd.toml: no leftover.
+        snapshot.app_secrets = Observed::Ok(vec![bundle]);
+        snapshot.local.manifest = Some(manifest("bundle"));
+        assert_pass(RuleId::AppSecret, &snapshot);
+        snapshot.app_secrets = Observed::Ok(vec![separate]);
+        snapshot.local.manifest = Some(manifest("separate"));
+        assert_pass(RuleId::AppSecret, &snapshot);
+        snapshot.local.manifest = None;
+        assert_pass(RuleId::AppSecret, &snapshot);
     }
 }

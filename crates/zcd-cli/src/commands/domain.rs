@@ -469,13 +469,25 @@ pub fn render_applied(applied: &DomainApplied) -> String {
         render_dns_table(&mut out, &applied.domain, created);
     }
     let _ = write!(out, "zcd domain applied to {}.", applied.domain);
-    if let Some(backup) = &applied.backup {
-        let _ = write!(
-            out,
-            " Records before the change: {backup}; `zcd domain {} --rollback` restores \
-             its address records.",
-            applied.domain
-        );
+    match &applied.backup {
+        // After a rollback, the way back to Firebase is a cutover, not another rollback.
+        Some(backup) if applied.rolled_back => {
+            let _ = write!(
+                out,
+                " Records before the rollback: {backup}; `zcd domain {} --cutover` points it at \
+                 Firebase again.",
+                applied.domain
+            );
+        }
+        Some(backup) => {
+            let _ = write!(
+                out,
+                " Records before the change: {backup}; `zcd domain {} --rollback` restores \
+                 its address records.",
+                applied.domain
+            );
+        }
+        None => {}
     }
     out.push('\n');
     out
@@ -1036,6 +1048,30 @@ mod tests {
             "{out}"
         );
         assert!(dns.calls().is_empty(), "zero Cloudflare calls");
+    }
+
+    #[test]
+    fn after_a_rollback_the_closing_line_names_the_cutover_not_another_rollback() {
+        let mut applied = DomainApplied {
+            domain: "blog.example.com".into(),
+            backup: Some("/backups/blog.example.com/1.json".into()),
+            ..DomainApplied::default()
+        };
+        let out = render_applied(&applied);
+        assert!(
+            out.contains("`zcd domain blog.example.com --rollback` restores its address records"),
+            "{out}"
+        );
+        applied.rolled_back = true;
+        let out = render_applied(&applied);
+        assert!(
+            out.contains(
+                "Records before the rollback: /backups/blog.example.com/1.json; `zcd domain \
+                 blog.example.com --cutover` points it at Firebase again."
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("--rollback"), "{out}");
     }
 
     #[test]

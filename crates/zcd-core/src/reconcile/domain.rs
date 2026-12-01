@@ -499,6 +499,8 @@ pub struct DomainApplied {
     pub pending: Vec<String>,
     /// Where the backup went.
     pub backup: Option<String>,
+    /// The apply was a `--rollback`: the report then says how to go forward again.
+    pub rolled_back: bool,
     /// The custom domain this apply created, as Hosting read it right after: the records it
     /// asks for, for the report. `None` as well when Firebase had not listed the certificate's
     /// TXT record within the short wait: the report then says to look again in a minute.
@@ -1966,6 +1968,7 @@ impl<'a> Executor<'a> {
             backups,
             out: DomainApplied {
                 domain: spec.domain.clone(),
+                rolled_back: spec.action == DomainAction::Rollback,
                 ..DomainApplied::default()
             },
         })

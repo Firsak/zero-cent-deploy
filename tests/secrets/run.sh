@@ -1,6 +1,8 @@
 #!/bin/sh
 # Tests of the loader templates of bundle-mode app secrets (templates/secrets/), each run by its
 # own interpreter or compiler when it is installed here; a missing one is skipped and named.
+# Ruby and PHP fall back to their official images in Docker (pinned by digest, no network inside,
+# the templates mounted read-only) when the interpreter is missing and Docker runs.
 # The Rust template is compiled and tested by `cargo test` (zcd-cli, tests/secret_templates.rs).
 #
 #   sh tests/secrets/run.sh
@@ -8,7 +10,7 @@
 # Each loader gets ZCD_SECRETS with escapes and a variable that is already set, and must load the
 # values, replacing that variable (a Dockerfile `ENV` must not hide a secret); invalid JSON or a
 # value that is not a string must fail without printing the value.
-# Nothing here touches the network.
+# Nothing here touches the network, except Docker pulling those two images the first time.
 set -u
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -149,9 +151,28 @@ else
     skip go
 fi
 
+# The official images used when ruby or php is not installed here.
+RUBY_IMAGE=ruby:3.3-alpine@sha256:218e5df19efda62fdee39a6f9b016d277a5f0c6e3e89345047ac83c88b97b203
+PHP_IMAGE=php:8.3-cli-alpine@sha256:6af812ec8035623727a7a9bfa41c6e8838e93dcad82e9119f33d9da130c5a472
+docker_ok=
+case "$templates" in
+    *[[:space:]]*) ;; # the docker command below is split into words
+    *) if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then docker_ok=1; fi ;;
+esac
+# interpreter <name> <image>: the command that runs <name>, installed or in Docker; empty if none.
+interpreter() {
+    if command -v "$1" >/dev/null 2>&1; then
+        echo "$1"
+    elif [ -n "$docker_ok" ]; then
+        echo "docker run --rm -i --network none -e ZCD_SECRETS -e KEEP -v $templates:$templates:ro $2 $1"
+    fi
+}
+
 # Ruby
-if command -v ruby >/dev/null 2>&1; then
-    check ruby "$env_expected" ruby -e '
+ruby_cmd="$(interpreter ruby "$RUBY_IMAGE")"
+if [ -n "$ruby_cmd" ]; then
+    # shellcheck disable=SC2086 # the command is split into words on purpose
+    check ruby "$env_expected" $ruby_cmd -e '
 require File.join(ARGV[0], "zcd_secrets")
 ZcdSecrets.load
 puts [ENV["MARKER"].to_s, ENV["NEXT"].to_s, ENV["KEEP"].to_s, ENV.key?("ZCD_SECRETS") ? "yes" : "no"].join("|")
@@ -161,9 +182,10 @@ else
 fi
 
 # PHP
-if command -v php >/dev/null 2>&1; then
-    # shellcheck disable=SC2016 # $argv is PHP's, not the shell's
-    check php "$env_expected" php -r '
+php_cmd="$(interpreter php "$PHP_IMAGE")"
+if [ -n "$php_cmd" ]; then
+    # shellcheck disable=SC2016,SC2086 # $argv is PHP's, not the shell's; the command splits on purpose
+    check php "$env_expected" $php_cmd -r '
 require $argv[1] . "/zcd_secrets.php";
 zcd_load_secrets();
 echo implode("|", [getenv("MARKER") ?: "", getenv("NEXT") ?: "", getenv("KEEP") ?: "", getenv("ZCD_SECRETS") === false ? "no" : "yes"]), "\n";

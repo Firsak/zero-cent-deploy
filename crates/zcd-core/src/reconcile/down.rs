@@ -498,7 +498,14 @@ impl DownSpec {
                 if super::app_account::is_app_runtime_account_id(account_id) =>
             {
                 // An account with Firestore roles is an api-firestore app's, one next to a
-                // database VM an api-postgres-micro app's.
+                // database VM an api-postgres-micro app's, one next to a Neon connection string
+                // an api-neon app's, and one next to app secrets only `zcd secret set`'s.
+                let deletes_secret = |wanted: &dyn Fn(&str) -> bool| {
+                    self.changes.iter().any(|change| {
+                        matches!(change, DownChange::DeleteSecret { secret, .. } if wanted(secret))
+                    })
+                };
+                let app_prefix = format!("zcd-{}-", self.app);
                 let again = if self
                     .changes
                     .iter()
@@ -512,8 +519,19 @@ impl DownSpec {
                     )
                 }) {
                     "zcd postgres init"
-                } else {
+                } else if deletes_secret(&|secret| {
+                    secret == super::neon::database_secret_id(&self.app)
+                }) {
                     "zcd neon link"
+                } else if deletes_secret(&|secret| {
+                    secret == super::app_secrets::bundle_secret_id(&self.app)
+                        || secret.strip_prefix(&app_prefix).is_some_and(|name| {
+                            crate::manifest::secret_name_problem(name).is_none()
+                        })
+                }) {
+                    "zcd secret set"
+                } else {
+                    "zcd neon link` or `zcd secret set"
                 };
                 format!(
                     "delete the service account {}, the runtime account of {} (`{again}` creates \
