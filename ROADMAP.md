@@ -15,8 +15,8 @@ run every recipe at 0 € for 30 days in a row.
 | Stage | Focus | Status |
 |---|---|---|
 | [v0.1](#v01-google-cloud) | Google Cloud: Cloud Run behind Firebase Hosting, the budget kill switch, `audit`, the local dashboard, four recipes | ✅ Released (0.1.0, 2026-11-29) |
-| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, Windows, app secrets | 🔜 Next |
-| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier | 📋 Planned |
+| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, app secrets | 🔜 Next |
+| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; Windows through WSL2 | 📋 Planned |
 | [v0.4](#v04-code-hosting-and-ci-beyond-github) | Code hosting and CI beyond GitHub | 📋 Planned |
 | [v0.5](#v05-a-provider-neutral-core) | A provider-neutral core (refactor, no new features) | 📋 Planned |
 | [v0.6](#v06-aws) | AWS | 📋 Planned |
@@ -75,8 +75,6 @@ After this release, the maintainer's two blogs move from Coolify to zcd.
 - [ ] **macOS** (Intel and Apple Silicon): release builds and a shim that picks the right one; on a Mac the
   shim also fetches the verified Linux build that `zcd init` uploads for CI. CI tests them on GitHub's macOS
   runners, which have no Docker, so a full deploy on a Mac is checked by a person with a Mac.
-- [ ] **Windows:** first through WSL2 with the Linux build, checked in a Windows virtual machine; a native
-  Windows build (shim, consent hook, file permissions) after that.
 - [ ] **App secrets.** Users store their own deploy secrets (API keys, tokens) for an app.
 
 <details>
@@ -144,6 +142,11 @@ so and shows what graduating would cost at the current traffic.
 - How to move a Cloud Run service and its data to a new project with no downtime.
 - The real monthly cost of each paid option at a few traffic levels.
 - How to redirect from the shared site without losing search ranking.
+
+**Also in v0.3: Windows.** First through WSL2 with the Linux build, checked by a person on a Windows PC; a
+native Windows build (shim, consent hook, file permissions) after that. It moved here from v0.2: WSL2 could
+not be checked in a Windows virtual machine, because Windows' own hypervisor, which WSL2 needs, would not
+start inside one.
 
 ### v0.4: Code hosting and CI beyond GitHub
 
