@@ -18,8 +18,8 @@ project.**
 zcd is for pet projects (static sites, small APIs): a blog, a portfolio or a hobby API whose owner would
 rather see it stop than get a bill. It is not meant for apps that must stay up whatever it costs.
 
-- **Free-tier defaults.** Cloud Run scaled to zero behind Firebase Hosting, two images kept per app, one
-  shared project for all apps.
+- **Free-tier defaults.** Cloud Run scaled to zero behind Firebase Hosting, at most 2 instances per app, two
+  images kept per app, one shared project for all apps.
 - **Plan, then apply.** Every change except a deploy of an existing service is a plan you approve.
 - **No stored keys.** Your own login locally, Workload Identity Federation in GitHub Actions.
 
@@ -75,6 +75,11 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 - zcd picks defaults that fit Google's [free tiers](https://cloud.google.com/free/docs/free-cloud-features):
   Cloud Run scaled to zero (no instance runs while nobody visits), Firebase Hosting in front as router and
   CDN, two images kept per app, one shared project for all apps.
+- Each app runs at most 2 Cloud Run instances by default (`max_instances` under `[run]` in `zcd.toml`). A
+  traffic spike or a retry loop then makes responses slower, not instances more numerous. The cap acts at
+  once, while cost data reaches the budget up to 10–12 hours late: the cap limits how fast an app can
+  spend, the kill switch limits how much. `zcd audit` warns when a service allows more than 2 instances or
+  sets no cap (Cloud Run then allows up to 100).
 - Each zcd project gets a monthly budget of 1 unit of the billing account's currency (1 € on a euro
   account). The kill switch acts at 50 % and 100 % of it.
 - Free tiers are counted per billing account (Hosting egress per project). Your other projects on the

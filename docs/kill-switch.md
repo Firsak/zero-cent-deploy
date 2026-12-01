@@ -19,6 +19,10 @@ Google sends a budget message to the kill switch about every 20 minutes. What ha
 > [!WARNING]
 > **Billing data lags.** In our tests the budget saw spend about 10 to 12 hours after the spend started, so
 > the budget alone reacts late. The [traffic tripwire](#traffic-tripwire) narrows that gap for traffic.
+>
+> Until then, the instance cap holds: each app runs at most 2 Cloud Run instances by default
+> (`max_instances` under `[run]` in `zcd.toml`), so a spike or a retry loop slows responses instead of
+> adding instances. The cap limits how fast an app spends, the kill switch how much.
 
 - **The budget e-mail is the fallback.** Google also e-mails the billing account's administrators when a
   threshold is crossed; zcd leaves these e-mails on. If the kill switch is broken (`zcd audit` checks that it
