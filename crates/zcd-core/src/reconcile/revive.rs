@@ -241,6 +241,16 @@ fn ingress_text(ingress: Ingress) -> &'static str {
     }
 }
 
+/// What every place that shows a raised budget says about it (`zcd audit` and the audit inside
+/// `zcd deploy`, `zcd killswitch status`, `zcd ls`, the dashboard): zcd never lowers it by
+/// itself.
+pub fn raised_budget_stays(project: &str) -> String {
+    format!(
+        "it stays raised until you run `zcd init --project {project}`, which returns it to 1; zcd \
+         never lowers it by itself"
+    )
+}
+
 /// Money for people: at least two decimals (`2.10`, `3.00`, `0.125`).
 pub fn money_text(amount: Amount) -> String {
     let text = amount.to_string();
@@ -1707,12 +1717,12 @@ pub async fn plan_revive(
                         currency: None,
                     }),
                 }
-                notes.push(
+                notes.push(format!(
                     "raise_budget: thresholds are computed from scratch against the new amount; \
-                     it stays raised until a repeated `zcd init` resets it to 1, and \
-                     `audit` / `zcd killswitch status` show budget-raised meanwhile."
-                        .to_owned(),
-                );
+                     {}. `zcd audit`, `zcd killswitch status`, `zcd ls`, the dashboard and `zcd \
+                     deploy` remind you of it meanwhile.",
+                    raised_budget_stays(request.project.as_str())
+                ));
             } else {
                 notes.push(rearm_note(&state, &costs.costs));
             }

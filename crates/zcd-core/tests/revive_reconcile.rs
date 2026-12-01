@@ -1152,6 +1152,10 @@ struct RetripAfterWrites<'a> {
 
 #[async_trait::async_trait]
 impl zcd_core::ports::StateStore for RetripAfterWrites<'_> {
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        self.inner.list(bucket, prefix).await
+    }
+
     async fn read(
         &self,
         object: &ObjectName,
@@ -1871,6 +1875,10 @@ struct TripWhen<'a> {
 
 #[async_trait::async_trait]
 impl zcd_core::ports::StateStore for TripWhen<'_> {
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        self.inner.list(bucket, prefix).await
+    }
+
     async fn read(
         &self,
         object: &ObjectName,
@@ -2748,6 +2756,8 @@ impl Pause for PauseWith<'_> {
         self.reasons.lock().expect("lock").push(reason.to_owned());
         (self.during)();
     }
+
+    async fn time_limit(&self, _duration: Duration) {}
 }
 
 /// The kill switch trips again at 50 % (intent of `tripped50.json`), keeping everything else.
@@ -2779,6 +2789,10 @@ impl UnlinkAfterWrites<'_> {
 
 #[async_trait::async_trait]
 impl zcd_core::ports::StateStore for UnlinkAfterWrites<'_> {
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        self.inner.list(bucket, prefix).await
+    }
+
     async fn read(
         &self,
         object: &ObjectName,

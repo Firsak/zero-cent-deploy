@@ -114,7 +114,7 @@ Each "stuck" row in the table becomes a README issue, even when the run passes.
 
 ## 6. Known limits (already stated in docs/risks-and-limits.md)
 
-- Linux x86_64 only; no other platform is tested.
+- Sections 1 to 7 are the Linux x86_64 run; section 8 repeats it on a Mac. Windows (WSL2) is not covered.
 - A billing account links to only a few projects (default 5); a new account is far from it.
 - The hard stop is off by default, so this test does not unlink billing.
 - Google's billing data lags by up to 10 to 12 hours, so cost must be read after 48 hours.
@@ -133,3 +133,23 @@ Each "stuck" row in the table becomes a README issue, even when the run passes.
       billing account), or just delete the test Google account.
 - [ ] Remove the VM and the shim's cache `${XDG_DATA_HOME:-~/.local/share}/zcd/`.
 - [ ] Hand the filled table to the maintainers.
+
+## 8. macOS variant
+
+The same protocol on a Mac, by a tester with a Mac (GitHub's macOS runners have no Docker, so CI cannot
+deploy from a Mac). Record the Mac model, chip (Apple Silicon or Intel) and macOS version. Differences:
+
+- [ ] **Setup (section 1):** a Mac user account with only `gcloud`, Docker Desktop (or another runtime with
+      buildx and amd64 emulation) and Claude Code installed. No `xz`, `gh` or Homebrew packages unless the
+      README asks for them.
+- [ ] **Step 3:** after `zcd --version` (it names the build, for example `(aarch64-apple-darwin)`), the
+      cache holds `<version>/aarch64-apple-darwin/` (or `x86_64-apple-darwin/` on Intel) and
+      `<version>/x86_64-unknown-linux-musl/`, each with `zcd` and `zcd.sha256`. Repeat the check from a
+      terminal under Rosetta on Apple Silicon (`arch -x86_64 zsh`): still the arm64 build.
+- [ ] **Step 5:** the `zcd init` plan names the musl file from `ZCD_DIST_BINARY` as the zcd binary for CI.
+      After the apply, `gcloud storage cat gs://zcd-dist-<project-number>/zcd/<version>/zcd-x86_64-unknown-linux-musl.sha256 --project <project>`
+      shows the same sha256 as the cache's `x86_64-unknown-linux-musl/zcd.sha256`.
+- [ ] **Step 7:** record how long each image build takes (on Apple Silicon it runs under emulation), and
+      whether the README prepared the tester for it.
+- [ ] Everything else, the record table and the pass criteria are the same.
+

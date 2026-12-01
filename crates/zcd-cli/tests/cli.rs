@@ -7,11 +7,33 @@ fn zcd() -> Command {
 }
 
 #[test]
-fn version_prints_crate_version() {
+fn version_prints_crate_version_and_build() {
+    // --version names the build (e.g. `zcd 0.1.1 (x86_64-unknown-linux-musl)`), -V only the
+    // version.
     let out = zcd().arg("--version").output().expect("run zcd --version");
     assert!(out.status.success(), "exit status: {:?}", out.status);
     let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    assert_eq!(
+        stdout.trim(),
+        format!("zcd {} ({})", env!("CARGO_PKG_VERSION"), env!("ZCD_TARGET"))
+    );
+    let out = zcd().arg("-V").output().expect("run zcd -V");
+    assert!(out.status.success(), "exit status: {:?}", out.status);
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
     assert_eq!(stdout.trim(), format!("zcd {}", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn the_binary_keeps_its_version_string_in_one_piece() {
+    // `zcd init` on macOS recognises the musl build of its own version by this string.
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_zcd")).expect("read zcd");
+    let marker = format!("zcd {} ({})", env!("CARGO_PKG_VERSION"), env!("ZCD_TARGET"));
+    assert!(
+        bytes
+            .windows(marker.len())
+            .any(|window| window == marker.as_bytes()),
+        "{marker} not found in the binary"
+    );
 }
 
 #[test]

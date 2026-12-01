@@ -45,6 +45,11 @@ jobs:
           path: rust-test.log
           retention-days: 3
 
+  # The macOS release builds (Apple Silicon and Intel): its own workflow, so a repository with
+  # limited CI minutes can also run it alone, by hand.
+  macos:
+    uses: ./.github/workflows/macos.yml
+
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -189,10 +194,13 @@ jobs:
       # Shim, pin script and consent hook against stubs (no network).
       - name: plugin shell tests
         run: sh tests/plugin/run.sh
+      # The loaders of bundle-mode app secrets, with each interpreter the runner has.
+      - name: secret loader templates
+        run: sh tests/secrets/run.sh
 
   # Unit tests must never talk to Google Cloud.
   no-gcp-guard:
-    needs: [rust, python]
+    needs: [rust, python, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -203,10 +211,11 @@ jobs:
       - name: grep test logs for googleapis.com
         run: |
           ls -R logs
-          # Guard against a vacuous pass: both test logs must be present.
+          # Guard against a vacuous pass: every test log must be present (Rust on Linux and on
+          # both macOS runners, Python).
           count=$(find logs -name '*-test.log' | wc -l)
-          if [ "$count" -ne 2 ]; then
-            echo "::error::expected 2 test logs, found $count"
+          if [ "$count" -ne 4 ]; then
+            echo "::error::expected 4 test logs, found $count"
             exit 1
           fi
           if grep -R -n "googleapis.com" logs; then

@@ -11,6 +11,7 @@ use crate::reconcile::ci::{POOL_ID, PROVIDER_PREFIX, provider_id};
 use crate::reconcile::down::check_app;
 use crate::reconcile::init::ROLE_SA_USER;
 use crate::reconcile::neon::{app_runtime_account, app_runtime_member, killswitch_member};
+use crate::reconcile::neon_key::NEON_KEY_SECRET;
 use crate::reconcile::schedule::ROLE_SECRET_ACCESSOR;
 
 use super::snapshot::Snapshot;
@@ -273,6 +274,45 @@ pub(super) fn public_secret(snapshot: &Snapshot) -> Checked {
         .collect())
 }
 
+/// `zcd neon login --store secret-manager` keeps the Neon API key in a secret without IAM
+/// bindings of its own, which only principals with Secret Manager access to the whole project
+/// can read; any binding on the secret widens that. Project-wide Secret Manager roles are not
+/// checked: the audit reads the project's IAM policy only for an `api-firestore` app, and a
+/// read for every audit is not worth this one rule.
+pub(super) fn neon_key_secret(snapshot: &Snapshot) -> Checked {
+    let secrets = snapshot.secrets.get()?;
+    Ok(secrets
+        .iter()
+        .filter(|(name, _)| name.secret == NEON_KEY_SECRET)
+        .flat_map(|(name, policy)| {
+            policy.bindings.iter().flat_map(move |binding| {
+                let conditional = if binding.condition.is_some() {
+                    " (conditional)"
+                } else {
+                    ""
+                };
+                binding.members.iter().map(move |member| {
+                    Finding::new(
+                        RuleId::NeonKeySecret,
+                        format!("secret {}", name.secret),
+                        format!(
+                            "{} has {}{conditional} on the secret with the Neon API key: zcd \
+                             keeps it without IAM bindings of its own, so that only principals \
+                             with Secret Manager access to the whole project can read it",
+                            member.0, binding.role
+                        ),
+                        format!(
+                            "gcloud secrets remove-iam-policy-binding {} --member={} --role={} \
+                             --project {}",
+                            name.secret, member.0, binding.role, name.project
+                        ),
+                    )
+                })
+            })
+        })
+        .collect())
+}
+
 pub(super) fn database_secret(snapshot: &Snapshot) -> Checked {
     let secrets = snapshot.database_secrets.get()?;
     let mut findings = Vec::new();
@@ -349,6 +389,171 @@ pub(super) fn database_secret(snapshot: &Snapshot) -> Checked {
         findings.extend(app_account_findings(snapshot, secret, &resource, &relink));
     }
     Ok(findings)
+}
+
+/// App secrets (`zcd secret set`): only the app's own runtime account may read one (an error
+/// otherwise: the value is an API key or a token), it keeps one active version (a warning: an
+/// older value stays readable and counts against the free versions; `zcd deploy` destroys it once
+/// the service uses the newest), and every name in `[secrets]` of the local zcd.toml has its
+/// secret (a warning: the next deploy refuses). Project-wide Secret Manager roles are not checked
+/// (as for the database secret).
+pub(super) fn app_secret(snapshot: &Snapshot) -> Checked {
+    let secrets = snapshot.app_secrets.get()?;
+    let mut findings = Vec::new();
+    for secret in secrets {
+        let app = &secret.app;
+        let name = &secret.name;
+        let resource = format!("secret {}", name.secret);
+        let runtime = app_runtime_member(&snapshot.project, app);
+        let account = app_runtime_account(&snapshot.project, app).email();
+        let reset = format!(
+            "run `zcd secret set {app} {}{}` yourself in your terminal: it lets only {account} \
+             read the secret",
+            if secret.bundle {
+                "<NAME>"
+            } else {
+                secret.env.as_str()
+            },
+            if secret.bundle { " --mode bundle" } else { "" }
+        );
+        for binding in &secret.policy.bindings {
+            for member in &binding.members {
+                if binding.role == ROLE_SECRET_ACCESSOR
+                    && binding.is_unconditional()
+                    && *member == runtime
+                {
+                    continue;
+                }
+                findings.push(
+                    Finding::new(
+                        RuleId::AppSecret,
+                        &resource,
+                        format!(
+                            "{} has {}{} on the app secret {} of {app}: only {account} should \
+                             be able to read it",
+                            member.0,
+                            binding.role,
+                            conditional(binding),
+                            secret.env
+                        ),
+                        &reset,
+                    )
+                    .about(app),
+                );
+            }
+        }
+        if secret.active > 1 {
+            let mut finding = Finding::new(
+                RuleId::AppSecret,
+                &resource,
+                format!(
+                    "{} active versions: an older value stays readable, and every active version \
+                     counts against the 6 free ones of the billing account",
+                    secret.active
+                ),
+                format!(
+                    "run `zcd deploy` in the repository of {app}: once the service uses the \
+                     newest version, the older ones are destroyed"
+                ),
+            )
+            .about(app);
+            finding.severity = Severity::Warning;
+            findings.push(finding);
+        }
+    }
+    if let Some(manifest) = &snapshot.local.manifest
+        && manifest
+            .project
+            .as_deref()
+            .is_none_or(|project| project == snapshot.project.as_str())
+    {
+        let app = &manifest.name;
+        if manifest.secrets.mode == crate::manifest::SecretsMode::Bundle {
+            findings.extend(bundle_findings(snapshot, secrets, manifest));
+            return Ok(findings);
+        }
+        for listed in &manifest.secrets.names {
+            if secrets
+                .iter()
+                .any(|secret| secret.app == *app && secret.env == *listed)
+            {
+                continue;
+            }
+            let mut finding = Finding::new(
+                RuleId::AppSecret,
+                format!("secret zcd-{app}-{listed}"),
+                format!(
+                    "zcd.toml lists {listed} in [secrets], but {} has no such app secret of \
+                     {app}: the next `zcd deploy` refuses",
+                    snapshot.project
+                ),
+                format!("run `zcd secret set {app} {listed}` yourself in your terminal"),
+            )
+            .about(app);
+            finding.severity = Severity::Warning;
+            findings.push(finding);
+        }
+    }
+    Ok(findings)
+}
+
+/// Bundle mode of the local zcd.toml: the app's bundle exists and its recorded key names cover
+/// `[secrets]` (only names are ever read or shown).
+fn bundle_findings(
+    snapshot: &Snapshot,
+    secrets: &[crate::audit::AppSecretView],
+    manifest: &crate::manifest::Manifest,
+) -> Vec<Finding> {
+    let app = &manifest.name;
+    let names = &manifest.secrets.names;
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let resource = format!(
+        "secret {}",
+        crate::reconcile::app_secrets::bundle_secret_id(app)
+    );
+    let warn = |message: String, fix: String| {
+        let mut finding = Finding::new(RuleId::AppSecret, &resource, message, fix).about(app);
+        finding.severity = Severity::Warning;
+        finding
+    };
+    let fix = |name: &str| format!("run `zcd secret set {app} {name}` yourself in your terminal");
+    let Some(bundle) = secrets
+        .iter()
+        .find(|secret| secret.bundle && secret.app == *app)
+    else {
+        return vec![warn(
+            format!(
+                "zcd.toml keeps the secrets of {app} in bundle mode, but {} has no bundle secret \
+                 of {app}: the next `zcd deploy` refuses",
+                snapshot.project
+            ),
+            fix(&names[0]),
+        )];
+    };
+    let Some(keys) = &bundle.keys else {
+        return vec![warn(
+            format!(
+                "the bundle of {app} does not record which keys its newest version holds (it \
+                 was changed outside zcd): the next `zcd deploy` refuses"
+            ),
+            fix(&names[0]),
+        )];
+    };
+    names
+        .iter()
+        .filter(|name| !keys.contains(name))
+        .map(|name| {
+            warn(
+                format!(
+                    "zcd.toml lists {name} in [secrets], but the bundle of {app} has no such \
+                     key: the next `zcd deploy` refuses"
+                ),
+                fix(name),
+            )
+        })
+        .collect()
 }
 
 fn conditional(binding: &crate::ports::IamBinding) -> &'static str {
@@ -658,6 +863,55 @@ mod tests {
     }
 
     #[test]
+    fn neon_key_secret_bad_and_good() {
+        let mut snapshot = clean();
+        assert_pass(RuleId::NeonKeySecret, &snapshot);
+        let name = SecretName {
+            project: project_id(),
+            secret: "zcd-neon-api-key".into(),
+        };
+        // No binding on the secret: only project-wide Secret Manager access reads it.
+        snapshot.secrets = Observed::Ok(vec![(name.clone(), IamPolicy::default())]);
+        assert_pass(RuleId::NeonKeySecret, &snapshot);
+        // Any binding is an error, a private one too; other secrets are not this rule's.
+        let reader = format!(
+            "serviceAccount:zcd-run@{}.iam.gserviceaccount.com",
+            project_id()
+        );
+        snapshot.secrets = Observed::Ok(vec![
+            (
+                name.clone(),
+                private_policy("roles/secretmanager.secretAccessor", &reader),
+            ),
+            (
+                SecretName {
+                    project: project_id(),
+                    secret: "zcd-todo-database-url".into(),
+                },
+                private_policy("roles/secretmanager.secretAccessor", &reader),
+            ),
+        ]);
+        let findings = assert_findings(RuleId::NeonKeySecret, &snapshot, 1);
+        assert_eq!(findings[0].resource, "secret zcd-neon-api-key");
+        assert!(
+            findings[0].message.starts_with(&format!(
+                "{reader} has roles/secretmanager.secretAccessor on"
+            )),
+            "{}",
+            findings[0].message
+        );
+        assert!(
+            findings[0]
+                .fix
+                .starts_with("gcloud secrets remove-iam-policy-binding zcd-neon-api-key"),
+            "{}",
+            findings[0].fix
+        );
+        snapshot.secrets = Observed::Denied("secretmanager.secrets.getIamPolicy".into());
+        assert_skipped_perm(RuleId::NeonKeySecret, &snapshot);
+    }
+
+    #[test]
     fn database_secret_bad_and_good() {
         use crate::audit::DatabaseSecret;
         let mut snapshot = clean();
@@ -854,5 +1108,141 @@ mod tests {
         assert!(findings[0].message.contains("other-sa.json"));
         snapshot.local.github_actions = true;
         assert_skipped(RuleId::CredentialsEnv, &snapshot);
+    }
+
+    #[test]
+    fn app_secret_bad_and_good() {
+        use crate::audit::AppSecretView;
+        let mut snapshot = clean();
+        assert_pass(RuleId::AppSecret, &snapshot);
+        let runtime = crate::reconcile::neon::app_runtime_account(&project_id(), "todo")
+            .member()
+            .0;
+        let good = AppSecretView {
+            app: "todo".into(),
+            env: "API_KEY".into(),
+            name: SecretName {
+                project: project_id(),
+                secret: "zcd-todo-API_KEY".into(),
+            },
+            active: 1,
+            policy: private_policy("roles/secretmanager.secretAccessor", &runtime),
+            bundle: false,
+            keys: None,
+        };
+        snapshot.app_secrets = Observed::Ok(vec![good.clone()]);
+        assert_pass(RuleId::AppSecret, &snapshot);
+
+        // Anyone else on the secret's policy is an error, about the app.
+        let mut shared = good.clone();
+        shared.policy.bindings[0].members.push(Principal(
+            "serviceAccount:zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com".into(),
+        ));
+        snapshot.app_secrets = Observed::Ok(vec![shared]);
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert!(
+            findings[0].message.contains("zcd-run@"),
+            "{}",
+            findings[0].message
+        );
+        assert!(findings[0].fix.contains("zcd secret set todo API_KEY"));
+        assert!(findings[0].about_other_service("blog"));
+
+        // Two active versions: a warning that names the deploy.
+        let mut two = good.clone();
+        two.active = 2;
+        snapshot.app_secrets = Observed::Ok(vec![two]);
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert!(findings[0].fix.contains("zcd deploy"));
+
+        // A name zcd.toml lists without its secret.
+        snapshot.app_secrets = Observed::Ok(vec![good]);
+        snapshot.local.manifest = Some(
+            crate::manifest::Manifest::from_toml_str(
+                "schema = 1\nname = \"todo\"\nrecipe = \"static\"\n[secrets]\nnames = \
+                 [\"API_KEY\", \"STRIPE_KEY\"]\n",
+            )
+            .expect("manifest"),
+        );
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert_eq!(findings[0].resource, "secret zcd-todo-STRIPE_KEY");
+        assert!(findings[0].fix.contains("zcd secret set todo STRIPE_KEY"));
+
+        snapshot.app_secrets = Observed::Denied("Secret Manager access".into());
+        assert_skipped_perm(RuleId::AppSecret, &snapshot);
+    }
+
+    #[test]
+    fn app_secret_bundle_keys_and_readers() {
+        use crate::audit::AppSecretView;
+        let mut snapshot = clean();
+        let runtime = crate::reconcile::neon::app_runtime_account(&project_id(), "todo")
+            .member()
+            .0;
+        let bundle = AppSecretView {
+            app: "todo".into(),
+            env: "ZCD_SECRETS".into(),
+            name: SecretName {
+                project: project_id(),
+                secret: "zcd-todo-bundle".into(),
+            },
+            active: 1,
+            policy: private_policy("roles/secretmanager.secretAccessor", &runtime),
+            bundle: true,
+            keys: Some(vec!["API_KEY".into()]),
+        };
+        snapshot.local.manifest = Some(
+            crate::manifest::Manifest::from_toml_str(
+                "schema = 1\nname = \"todo\"\nrecipe = \"static\"\n[secrets]\nmode = \
+                 \"bundle\"\nnames = [\"API_KEY\", \"STRIPE_KEY\"]\n",
+            )
+            .expect("manifest"),
+        );
+        snapshot.app_secrets = Observed::Ok(vec![bundle.clone()]);
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert!(
+            findings[0].message.contains("no such key"),
+            "{}",
+            findings[0].message
+        );
+        assert!(findings[0].message.contains("STRIPE_KEY"));
+        assert_eq!(findings[0].resource, "secret zcd-todo-bundle");
+
+        // Another reader of the bundle: an error.
+        let mut shared = bundle.clone();
+        shared.keys = Some(vec!["API_KEY".into(), "STRIPE_KEY".into()]);
+        shared.policy.bindings[0]
+            .members
+            .push(Principal("user:someone@example.com".into()));
+        snapshot.app_secrets = Observed::Ok(vec![shared]);
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert!(
+            findings[0].fix.contains("--mode bundle"),
+            "{}",
+            findings[0].fix
+        );
+
+        // Keys not recorded, or no bundle at all.
+        let mut unknown = bundle;
+        unknown.keys = None;
+        snapshot.app_secrets = Observed::Ok(vec![unknown]);
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert!(
+            findings[0].message.contains("does not record"),
+            "{}",
+            findings[0].message
+        );
+        snapshot.app_secrets = Observed::Ok(Vec::new());
+        let findings = assert_findings(RuleId::AppSecret, &snapshot, 1);
+        assert!(
+            findings[0].message.contains("no bundle secret"),
+            "{}",
+            findings[0].message
+        );
     }
 }

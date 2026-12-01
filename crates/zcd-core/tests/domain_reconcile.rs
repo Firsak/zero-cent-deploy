@@ -5,19 +5,24 @@
 //! lists the records only once the domain exists), then backup first, TXT before the address
 //! records, the new Hosting version only after `HOST_ACTIVE`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use zcd_core::domain::{BACKUP_SCHEMA, DnsBackup, DnsBackups, DnsChange, FIREBASE_A, RecordData};
+use zcd_core::domain::{
+    BACKUP_SCHEMA, BackupFile, BackupOrigin, DnsBackup, DnsBackups, DnsChange, FIREBASE_A,
+    RecordData, backup_file_name,
+};
 use zcd_core::ks_guard::{EXIT_TRIPPED, killswitch_service};
 use zcd_core::ks_state::state_object;
 use zcd_core::plan::{ApplyError, PlanId};
 use zcd_core::ports::{
-    CustomDomain, DnsApi, DnsRecord, DnsRecordKind, DnsRecordSpec, HostingApi, HostingConfig,
-    HostingVersion, HostingVersionInfo, Ingress, Labels, PortError, Project, ProjectId,
-    ProjectNumber, ProjectState, Release, RequiredDnsRecord, Rewrite, RewriteTarget, Service, Site,
-    SiteId, UrlPattern, VersionName, ZoneId,
+    CustomDomain, DnsApi, DnsRecord, DnsRecordKind, DnsRecordSpec, Generation, HostingApi,
+    HostingConfig, HostingVersion, HostingVersionInfo, Ingress, Labels, ObjectName, PortError,
+    Project, ProjectId, ProjectNumber, ProjectState, Release, RequiredDnsRecord, Rewrite,
+    RewriteTarget, Service, Site, SiteId, StateStore, StoredObject, UrlPattern, VersionName,
+    WritePrecondition, ZoneId,
 };
 use zcd_core::reconcile::domain::{
     CERT_DELAY, CERT_PREPARING_PAUSE, CERT_PREPARING_POLLS, DomainAction, DomainApplied,
@@ -205,28 +210,73 @@ impl HostingApi for Hosting {
     }
 }
 
-/// In-memory backups that log each save.
+/// In-memory backups on "this machine" that log each save (`domain`, file, origin).
 struct Backups {
-    saved: Mutex<Vec<DnsBackup>>,
+    saved: Mutex<Vec<(String, BackupFile, BackupOrigin)>>,
     log: Log,
 }
 
-impl DnsBackups for Backups {
-    fn save(&self, backup: &DnsBackup) -> std::io::Result<String> {
-        push(&self.log, "backup".into());
-        let mut saved = self.saved.lock().expect("backups");
-        saved.push(backup.clone());
-        Ok(format!("memory/{}/{}.json", backup.domain, saved.len()))
+/// Where [`Backups`] keeps a file: copies of the bucket's apart, as the CLI does.
+fn local_location(domain: &str, name: &str, origin: BackupOrigin) -> String {
+    match origin {
+        BackupOrigin::ThisMachine => format!("memory/{domain}/{name}"),
+        BackupOrigin::StateBucket => format!("memory/{domain}/from-bucket/{name}"),
     }
-    fn list(&self, domain: &str) -> std::io::Result<Vec<DnsBackup>> {
+}
+
+impl DnsBackups for Backups {
+    fn save(
+        &self,
+        domain: &str,
+        file: &BackupFile,
+        origin: BackupOrigin,
+    ) -> std::io::Result<String> {
+        let mut saved = self.saved.lock().expect("backups");
+        if saved
+            .iter()
+            .any(|(d, f, o)| d == domain && f.name == file.name && *o == origin)
+        {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        }
+        push(&self.log, "backup".into());
+        saved.push((domain.to_owned(), file.clone(), origin));
+        Ok(local_location(domain, &file.name, origin))
+    }
+    fn list(&self, domain: &str) -> std::io::Result<Vec<(BackupFile, String, BackupOrigin)>> {
         Ok(self
             .saved
             .lock()
             .expect("backups")
             .iter()
-            .filter(|b| b.domain == domain)
-            .cloned()
+            .filter(|(d, _, _)| d == domain)
+            .map(|(d, f, o)| (f.clone(), local_location(d, &f.name, *o), *o))
             .collect())
+    }
+}
+
+impl Backups {
+    /// The local backups of `domain`, parsed, oldest first.
+    fn parsed(&self, domain: &str) -> Vec<DnsBackup> {
+        let mut backups: Vec<DnsBackup> = self
+            .list(domain)
+            .expect("backups")
+            .iter()
+            .map(|(file, at, _)| DnsBackup::parse(&file.bytes, at).expect("backup"))
+            .collect();
+        backups.sort_by_key(|backup| backup.taken_at);
+        backups
+    }
+
+    /// Where each local backup of `domain` comes from, by name.
+    fn origins(&self, domain: &str) -> Vec<(String, BackupOrigin)> {
+        let mut origins: Vec<(String, BackupOrigin)> = self
+            .list(domain)
+            .expect("backups")
+            .into_iter()
+            .map(|(file, _, origin)| (file.name, origin))
+            .collect();
+        origins.sort_by(|a, b| a.0.cmp(&b.0));
+        origins
     }
 }
 
@@ -259,9 +309,92 @@ fn live_config() -> HostingConfig {
     }
 }
 
+/// The state bucket: [`FakeStateStore`], or every call refused as while billing is unlinked, or
+/// calls that never answer, or objects the listing does not show yet (written elsewhere after
+/// it).
+struct Bucket {
+    inner: FakeStateStore,
+    billing_disabled: AtomicBool,
+    /// Every call hangs.
+    hang: AtomicBool,
+    /// Writes hang once this many more have gone through (`None`: never).
+    writes_until_hang: Mutex<Option<u32>>,
+    /// Objects left out of listings.
+    unlisted: Mutex<Vec<String>>,
+}
+
+impl std::ops::Deref for Bucket {
+    type Target = FakeStateStore;
+    fn deref(&self) -> &FakeStateStore {
+        &self.inner
+    }
+}
+
+impl Bucket {
+    async fn refused(&self, write: bool) -> Result<(), PortError> {
+        let hang_write = write && {
+            let mut until = self.writes_until_hang.lock().expect("writes");
+            match *until {
+                Some(0) => true,
+                Some(n) => {
+                    *until = Some(n - 1);
+                    false
+                }
+                None => false,
+            }
+        };
+        if self.hang.load(Ordering::SeqCst) || hang_write {
+            std::future::pending::<()>().await;
+        }
+        if self.billing_disabled.load(Ordering::SeqCst) {
+            return Err(PortError::BillingDisabled {
+                message: "The billing account for the owning project is disabled".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Every DNS backup object, with its bytes.
+    fn dns_backups(&self) -> Vec<(String, Vec<u8>)> {
+        self.inner
+            .object_names()
+            .into_iter()
+            .filter(|name| name.object.starts_with("dns-backups/"))
+            .map(|name| {
+                let bytes = self.inner.object(&name).expect("object").bytes;
+                (name.object, bytes)
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl StateStore for Bucket {
+    async fn read(&self, object: &ObjectName) -> Result<Option<StoredObject>, PortError> {
+        self.refused(false).await?;
+        self.inner.read(object).await
+    }
+    async fn write(
+        &self,
+        object: &ObjectName,
+        bytes: &[u8],
+        precondition: WritePrecondition,
+    ) -> Result<Generation, PortError> {
+        self.refused(true).await?;
+        self.inner.write(object, bytes, precondition).await
+    }
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        self.refused(false).await?;
+        let unlisted = self.unlisted.lock().expect("unlisted").clone();
+        let mut listed = self.inner.list(bucket, prefix).await?;
+        listed.retain(|name| !unlisted.contains(&name.object));
+        Ok(listed)
+    }
+}
+
 struct World {
     projects: FakeProjects,
-    objects: FakeStateStore,
+    objects: Bucket,
     run: FakeRun,
     hosting: Hosting,
     dns: Dns,
@@ -286,7 +419,13 @@ impl World {
                 parent: None,
                 etag: None,
             }),
-            objects,
+            objects: Bucket {
+                inner: objects,
+                billing_disabled: AtomicBool::new(false),
+                hang: AtomicBool::new(false),
+                writes_until_hang: Mutex::default(),
+                unlisted: Mutex::default(),
+            },
             run: FakeRun::new(),
             hosting: Hosting {
                 inner: FakeHosting::new()
@@ -694,7 +833,7 @@ fn a_foreign_apex_is_held_back_cut_over_and_rolled_back() {
     assert!(!world.records(apex).iter().any(|r| r.kind == "AAAA"));
     assert!(world.records(apex).contains(&mx), "the MX record stays");
 
-    // Rollback while the kill switch is tripped: no Google Cloud call, the old records return.
+    // Rollback while the kill switch is tripped: no Hosting call, the old records return.
     world
         .objects
         .put(&state_object(ProjectNumber(NUMBER)), TRIPPED50);
@@ -708,7 +847,7 @@ fn a_foreign_apex_is_held_back_cut_over_and_rolled_back() {
     );
     assert!(
         world.hosting.inner.calls().is_empty(),
-        "rollback reads no Google Cloud"
+        "rollback reads no Hosting"
     );
     let restored: Vec<RecordData> = world
         .records(apex)
@@ -1612,7 +1751,7 @@ impl World {
 
     /// The local DNS backups of `name`, as the refresh release names them.
     fn local_backups(&self, name: &str) -> Option<LocalBackups> {
-        LocalBackups::of(&self.backups.list(name).expect("backups"))
+        LocalBackups::of(&self.backups.parsed(name))
     }
 
     /// The log without the reads of a `HOST_ACTIVE` domain (every plan reads it when it already
@@ -2127,16 +2266,24 @@ fn a_dns_backup_taken_between_plan_and_apply_makes_the_plan_stale() {
     };
     assert_eq!(spec.steps, [DomainStep::RefreshAfterHostActive]);
     // Another run on this machine backed up the records meanwhile, before writing them.
+    let backup = DnsBackup {
+        schema: BACKUP_SCHEMA,
+        domain: name.into(),
+        zone: zone().0,
+        taken_at: T0 + 10,
+        names: vec![name.into()],
+        records: Vec::new(),
+    };
     world
         .backups
-        .save(&DnsBackup {
-            schema: BACKUP_SCHEMA,
-            domain: name.into(),
-            zone: zone().0,
-            taken_at: T0 + 10,
-            names: vec![name.into()],
-            records: Vec::new(),
-        })
+        .save(
+            name,
+            &BackupFile {
+                name: backup_file_name(T0 + 10, 0),
+                bytes: backup.to_bytes().expect("bytes"),
+            },
+            BackupOrigin::ThisMachine,
+        )
         .expect("saved");
     world.take_log();
     let err = world.apply(&stored.id, T0 + 30).expect_err("stale");
@@ -2145,4 +2292,957 @@ fn a_dns_backup_taken_between_plan_and_apply_makes_the_plan_stale() {
         "{err:?}"
     );
     assert!(world.writes().is_empty(), "nothing written");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DNS backups in the state bucket and on this machine
+// ---------------------------------------------------------------------------------------------
+
+/// The state bucket of the test project.
+fn bucket() -> String {
+    format!("zcd-state-{NUMBER}")
+}
+
+/// A backup of `name` taken at `taken_at`, as a file of the given name.
+fn backup_file(
+    name: &str,
+    taken_at: u64,
+    records: Vec<zcd_core::domain::ExistingRecord>,
+) -> BackupFile {
+    let backup = DnsBackup {
+        schema: BACKUP_SCHEMA,
+        domain: name.into(),
+        zone: zone().0,
+        taken_at,
+        names: vec![name.into()],
+        records,
+    };
+    BackupFile {
+        name: backup_file_name(taken_at, 0),
+        bytes: backup.to_bytes().expect("bytes"),
+    }
+}
+
+impl World {
+    /// The apex of [`a_foreign_apex_is_held_back_cut_over_and_rolled_back`] after its cutover:
+    /// the old A and AAAA records are backed up, in the bucket and on this machine.
+    fn cut_over_apex(&self) -> &'static str {
+        let apex = "example.com";
+        self.seed(apex, DnsRecordKind::A, COOLIFY, 120, true);
+        self.seed(apex, DnsRecordKind::Aaaa, "2001:db8::1", 120, true);
+        self.create(apex, T0 - 3600);
+        self.run(apex, DomainAction::ApplyDns, T0);
+        self.run(apex, DomainAction::Cutover, T0 + 3600);
+        self.take_log();
+        assert_eq!(self.backups_taken(), 2);
+        assert_eq!(
+            self.objects.dns_backups().len(),
+            2,
+            "both in the bucket too"
+        );
+        apex
+    }
+
+    /// The A and AAAA records of `name`.
+    fn address(&self, name: &str) -> Vec<RecordData> {
+        self.records(name)
+            .into_iter()
+            .filter(|r| r.kind == "A" || r.kind == "AAAA")
+            .collect()
+    }
+}
+
+#[test]
+fn every_backup_goes_to_the_bucket_and_this_machine_with_the_same_name_and_bytes() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let local: Vec<(String, Vec<u8>)> = world
+        .backups
+        .list(apex)
+        .expect("local")
+        .into_iter()
+        .map(|(file, _, _)| (format!("dns-backups/{apex}/{}", file.name), file.bytes))
+        .collect();
+    let mut local = local;
+    local.sort();
+    assert_eq!(world.objects.dns_backups(), local);
+    // Create only: every write of a backup object asks for an object that does not exist.
+    assert!(
+        world.objects.calls().iter().all(|call| match call {
+            zcd_testkit::StateCall::Write {
+                object,
+                precondition,
+                ..
+            } => {
+                !object.object.starts_with("dns-backups/")
+                    || *precondition == WritePrecondition::DoesNotExist
+            }
+            _ => true,
+        }),
+        "{:?}",
+        world.objects.calls()
+    );
+}
+
+#[test]
+fn a_backup_name_taken_in_the_bucket_moves_on_to_the_next_suffix() {
+    let name = "blog.example.com";
+    let first = backup_file_name(T0 + 90, 0);
+    let second = backup_file_name(T0 + 90, 1);
+    let local_names = |world: &World| -> Vec<String> {
+        world
+            .backups
+            .list(name)
+            .expect("local")
+            .into_iter()
+            .map(|(file, _, _)| file.name)
+            .collect()
+    };
+
+    // Another machine writes a backup under the first name after this apply listed the bucket:
+    // the create-only write gets a real 412 and moves on, the other backup stays as it was.
+    let world = World::new();
+    world.create(name, T0);
+    let DomainPlan::Planned { stored, .. } = world.plan(name, DomainAction::ApplyDns, T0 + 60)
+    else {
+        panic!("expected a plan");
+    };
+    let taken = zcd_core::domain::backup_object(&bucket(), name, &first);
+    let elsewhere = backup_file(name, T0 + 90, Vec::new());
+    world.objects.put(&taken, &elsewhere.bytes);
+    world
+        .objects
+        .unlisted
+        .lock()
+        .expect("unlisted")
+        .push(taken.object.clone());
+    let applied = world.apply(&stored.id, T0 + 90).expect("applied");
+    assert!(
+        applied.done[0].contains(&format!("dns-backups/{name}/{second}")),
+        "{:?}",
+        applied.done
+    );
+    assert!(
+        world.objects.calls().iter().any(|call| matches!(
+            call,
+            zcd_testkit::StateCall::Write { object, .. } if object == &taken
+        )),
+        "the first name was tried: {:?}",
+        world.objects.calls()
+    );
+    assert_eq!(
+        world.objects.object(&taken).expect("kept").bytes,
+        elsewhere.bytes,
+        "the other machine's backup is not replaced"
+    );
+    assert_eq!(
+        local_names(&world),
+        std::slice::from_ref(&second),
+        "the same name here"
+    );
+
+    // The same when the 412 comes from a write that raced this one.
+    let world = World::new();
+    world.create(name, T0);
+    let DomainPlan::Planned { stored, .. } = world.plan(name, DomainAction::ApplyDns, T0 + 60)
+    else {
+        panic!("expected a plan");
+    };
+    world.objects.fail_next(
+        |call| {
+            matches!(call, zcd_testkit::StateCall::Write { object, .. }
+                if object.object.starts_with("dns-backups/"))
+        },
+        PortError::Conflict {
+            resource: "taken".into(),
+        },
+    );
+    let applied = world.apply(&stored.id, T0 + 90).expect("applied");
+    assert!(
+        applied.done[0].contains(&format!("dns-backups/{name}/{second}")),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(
+        local_names(&world),
+        [second],
+        "the same name on this machine"
+    );
+}
+
+#[test]
+fn a_failed_bucket_write_of_the_backup_writes_no_dns_record() {
+    let world = World::new();
+    let name = "blog.example.com";
+    world.create(name, T0);
+    let DomainPlan::Planned { stored, .. } = world.plan(name, DomainAction::ApplyDns, T0 + 60)
+    else {
+        panic!("expected a plan");
+    };
+    world.objects.fail_next(
+        |call| {
+            matches!(call, zcd_testkit::StateCall::Write { object, .. }
+                if object.object.starts_with("dns-backups/"))
+        },
+        PortError::Unavailable {
+            message: "503".into(),
+        },
+    );
+    world.take_log();
+    let err = world.apply(&stored.id, T0 + 90).expect_err("failed");
+    let DomainError::StepFailed { step, source, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(step.starts_with("back up every DNS record"), "{step}");
+    assert!(
+        matches!(**source, DomainError::BackupWrite { .. }),
+        "{source:?}"
+    );
+    assert!(world.writes().is_empty(), "no DNS write, no local backup");
+    assert_eq!(world.backups_taken(), 0);
+    assert!(world.objects.dns_backups().is_empty());
+}
+
+#[test]
+fn a_rollback_while_billing_is_unlinked_uses_the_backups_on_this_machine() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    world.objects.billing_disabled.store(true, Ordering::SeqCst);
+    let DomainPlan::Planned {
+        spec,
+        notes,
+        stored,
+    } = world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("the state bucket could not be read")
+                && note.contains("billing account for the owning project is disabled")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "backup memory/{apex}/{}; the state bucket was not read",
+            backup_file_name(T0 + 3630, 0)
+        ))),
+        "the plan says where the backup comes from: {notes:?}"
+    );
+    assert!(
+        spec.describe(&spec.steps[0])
+            .contains("local file, and the state bucket when it can be read"),
+        "{}",
+        spec.describe(&spec.steps[0])
+    );
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].contains("kept locally only"),
+        "{:?}",
+        applied.done
+    );
+    assert!(
+        applied
+            .warnings
+            .iter()
+            .any(|w| w.contains("is kept locally only")),
+        "{:?}",
+        applied.warnings
+    );
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ]
+    );
+    assert_eq!(
+        world.backups_taken(),
+        3,
+        "the rollback's own backup, on this machine"
+    );
+    assert_eq!(
+        world.objects.dns_backups().len(),
+        2,
+        "nothing reached the bucket"
+    );
+
+    // Billing is back: the next --apply-dns copies that backup to the bucket first.
+    world
+        .objects
+        .billing_disabled
+        .store(false, Ordering::SeqCst);
+    let DomainPlan::Planned { spec, .. } = world.plan(apex, DomainAction::ApplyDns, T0 + 7300)
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(
+        spec.steps[0],
+        DomainStep::UploadBackups {
+            names: vec![backup_file_name(T0 + 7230, 0)]
+        }
+    );
+}
+
+#[test]
+fn a_rollback_without_backups_on_this_machine_or_a_readable_bucket_says_to_wait() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    world.backups.saved.lock().expect("backups").clear();
+    world.objects.billing_disabled.store(true, Ordering::SeqCst);
+    let err = block_on(plan_domain(
+        world.ports(),
+        &request(apex, DomainAction::Rollback),
+        &world.store,
+        at(T0 + 7200),
+    ))
+    .map(|_| ())
+    .expect_err("no backup");
+    let text = err.to_string();
+    assert!(
+        matches!(
+            err,
+            DomainError::NoBackup {
+                unread: Some(_),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(text.contains("zcd revive"), "{text}");
+}
+
+#[test]
+fn a_rollback_on_another_machine_takes_the_backup_from_the_bucket_and_keeps_a_copy() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    // Another machine: none of the backups is here.
+    world.backups.saved.lock().expect("backups").clear();
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    let chosen = backup_file_name(T0 + 3630, 0);
+    // The plan already keeps copies here, apart from the backups taken here, and says so.
+    assert_eq!(
+        world.backups.origins(apex),
+        [
+            (backup_file_name(T0 + 30, 0), BackupOrigin::StateBucket),
+            (chosen.clone(), BackupOrigin::StateBucket),
+        ]
+    );
+    assert!(
+        notes.iter().any(|note| note.starts_with(&format!(
+            "copied 2 DNS backup(s) of {apex} that only the state bucket had to this machine"
+        ))),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "backup memory/{apex}/from-bucket/{chosen}, copied from the state bucket, which \
+             still has it"
+        ))),
+        "the plan says where the backup comes from: {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.starts_with("the backup restored comes from the state bucket")),
+        "the plan warns that the bucket's backup is restored: {notes:?}"
+    );
+    // Billing goes before the apply: the copies are enough.
+    world.objects.billing_disabled.store(true, Ordering::SeqCst);
+    world.take_log();
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].starts_with("backed up") && applied.done[0].contains("kept locally only"),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ]
+    );
+    // Both copies and the rollback's own backup are here.
+    assert_eq!(world.backups_taken(), 3);
+    assert_eq!(
+        world.backups.origins(apex)[2],
+        (backup_file_name(T0 + 7230, 0), BackupOrigin::ThisMachine)
+    );
+
+    // Later plans still say that the copy came from the bucket.
+    let DomainPlan::Nothing { notes, .. } = world.plan(apex, DomainAction::Rollback, T0 + 7300)
+    else {
+        panic!("expected 0 changes");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "backup memory/{apex}/from-bucket/{chosen}, copied from the state bucket; the state \
+             bucket was not read"
+        ))),
+        "{notes:?}"
+    );
+    // With billing back, only the backup taken here goes to the bucket; the copies are there.
+    world
+        .objects
+        .billing_disabled
+        .store(false, Ordering::SeqCst);
+    let DomainPlan::Planned { spec, .. } = world.plan(apex, DomainAction::ApplyDns, T0 + 7400)
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(
+        spec.steps[0],
+        DomainStep::UploadBackups {
+            names: vec![backup_file_name(T0 + 7230, 0)]
+        }
+    );
+}
+
+#[test]
+fn backups_only_this_machine_has_are_uploaded_then_the_domain_plans_0_changes() {
+    let world = World::new();
+    let name = "blog.example.com";
+    world.completed_by_hand(name);
+    // A backup an earlier version of zcd kept on this machine only, and the refresh release it
+    // published, which names that one backup.
+    let file = backup_file(name, T0 - 600, Vec::new());
+    world
+        .backups
+        .save(name, &file, BackupOrigin::ThisMachine)
+        .expect("saved");
+    let updated_at = world.custom_domain(name).updated_at.expect("updateTime");
+    let message = refresh_message(name, &updated_at, world.local_backups(name));
+    assert!(
+        message.ends_with("; 1 local DNS backup(s), the newest taken at 1795198800)"),
+        "{message}"
+    );
+    world.republish(Some(&message));
+    world.take_log();
+
+    // The plan only copies it to the bucket: the release still counts (the same backups).
+    let DomainPlan::Planned { spec, stored, .. } = world.plan(name, DomainAction::ApplyDns, T0)
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(
+        spec.steps,
+        [DomainStep::UploadBackups {
+            names: vec![file.name.clone()]
+        }]
+    );
+    let applied = world.apply(&stored.id, T0 + 30).expect("applied");
+    assert_eq!(applied.done.len(), 1, "{:?}", applied.done);
+    assert!(
+        applied.done[0].contains("that only this machine had"),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(
+        world.objects.dns_backups(),
+        [(
+            format!("dns-backups/{name}/{}", file.name),
+            file.bytes.clone()
+        )]
+    );
+    assert_eq!(world.backups_taken(), 1, "no second local copy");
+    assert!(world.writes().is_empty(), "no DNS or Hosting write");
+
+    // Now 0 changes, with the same marker: one backup, not two.
+    assert_eq!(
+        refresh_message(name, &updated_at, world.local_backups(name)),
+        message
+    );
+    for action in [DomainAction::ApplyDns, DomainAction::Cutover] {
+        let DomainPlan::Nothing { reason, .. } = world.plan(name, action, T0 + 60) else {
+            panic!("expected 0 changes for {action:?}");
+        };
+        assert!(reason.contains("cleared pages cached before"), "{reason}");
+    }
+    assert!(world.store.is_empty());
+}
+
+#[test]
+fn a_backup_whose_copies_differ_is_an_error_except_for_a_rollback() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    // The bucket copy of the older backup was replaced by other bytes.
+    let (object, _) = world.objects.dns_backups()[0].clone();
+    let planted = backup_file(apex, T0 + 30, Vec::new());
+    world.objects.put(
+        &ObjectName {
+            bucket: bucket(),
+            object: object.clone(),
+        },
+        &planted.bytes,
+    );
+    let err = block_on(plan_domain(
+        world.ports(),
+        &request(apex, DomainAction::ApplyDns),
+        &world.store,
+        at(T0 + 7200),
+    ))
+    .map(|_| ())
+    .expect_err("conflict");
+    let DomainError::BackupConflict {
+        local,
+        bucket: copy,
+    } = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert!(local.starts_with(&format!("memory/{apex}/")), "{local}");
+    assert_eq!(copy, &format!("gs://{}/{object}", bucket()));
+    assert!(err.to_string().contains("zcd does not pick one"), "{err}");
+
+    // A rollback does not even read the bucket's objects of names it has here: the local
+    // files count, and the plan says so.
+    world.objects.clear_calls();
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "backup memory/{apex}/{}; the state bucket has an object of that name too (not \
+             read: the local file counts)",
+            backup_file_name(T0 + 3630, 0)
+        ))),
+        "{notes:?}"
+    );
+    assert!(
+        !world
+            .objects
+            .calls()
+            .iter()
+            .any(|call| matches!(call, zcd_testkit::StateCall::Read(name)
+                if name.object.starts_with("dns-backups/"))),
+        "{:?}",
+        world.objects.calls()
+    );
+    world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ]
+    );
+}
+
+/// A backup of `apex` in which it pointed at `address`, taken at `taken_at`, stored as `name`.
+fn pointing_at(apex: &str, address: &str, taken_at: u64, name: &str) -> BackupFile {
+    let file = backup_file(
+        apex,
+        taken_at,
+        vec![zcd_core::domain::ExistingRecord {
+            id: "rec-planted".into(),
+            record: rec(apex, "A", address, 120, false),
+        }],
+    );
+    BackupFile {
+        name: name.into(),
+        bytes: file.bytes,
+    }
+}
+
+#[test]
+fn a_rollback_gives_a_bucket_that_does_not_answer_a_short_time() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let paused = world.pause.pauses().len();
+    world.objects.hang.store(true, Ordering::SeqCst);
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains(
+            "the state bucket could not be read (the project and the state bucket did not \
+             answer within 10 s)"
+        )),
+        "{notes:?}"
+    );
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].contains("kept locally only: the project and the state bucket did not"),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ]
+    );
+    assert_eq!(
+        world.pause.pauses().len(),
+        paused,
+        "a time limit is no pause"
+    );
+
+    // Readable at plan time, but the write of the rollback's own backup never answers.
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let DomainPlan::Planned { stored, .. } = world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    *world.objects.writes_until_hang.lock().expect("writes") = Some(0);
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].contains(&format!(
+            "kept locally only: the state bucket did not answer within {} s",
+            zcd_core::reconcile::domain::ROLLBACK_BUCKET_LIMIT.as_secs()
+        )),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(world.address(apex)[0], rec(apex, "A", COOLIFY, 120, true));
+}
+
+#[test]
+fn a_rollback_whose_bucket_write_fails_keeps_its_backup_locally_only() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        !notes.iter().any(|note| note.contains("could not be read")),
+        "the bucket was read: {notes:?}"
+    );
+    world.objects.fail_next(
+        |call| {
+            matches!(call, zcd_testkit::StateCall::Write { object, .. }
+                if object.object.starts_with("dns-backups/"))
+        },
+        PortError::Unavailable {
+            message: "503 backend error".into(),
+        },
+    );
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].contains("kept locally only") && applied.done[0].contains("503"),
+        "{:?}",
+        applied.done
+    );
+    assert!(
+        applied
+            .warnings
+            .iter()
+            .any(|w| w.contains("is kept locally only")),
+        "{:?}",
+        applied.warnings
+    );
+    assert_eq!(world.address(apex)[0], rec(apex, "A", COOLIFY, 120, true));
+    assert_eq!(world.backups_taken(), 3, "the backup is on this machine");
+    assert_eq!(world.objects.dns_backups().len(), 2, "not in the bucket");
+}
+
+#[test]
+fn a_rollback_that_cannot_read_the_project_uses_this_machine() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    // The plan, the apply's check of the plan and the apply each read the project once.
+    for _ in 0..3 {
+        world.projects.fail_next(
+            |call| matches!(call, zcd_testkit::ProjectsCall::GetProject(_)),
+            PortError::Unavailable {
+                message: "502 bad gateway".into(),
+            },
+        );
+    }
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "the state bucket could not be read (cannot read project {PROJECT}"
+        ))),
+        "{notes:?}"
+    );
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert!(
+        applied.done[0].contains("kept locally only"),
+        "{:?}",
+        applied.done
+    );
+    assert_eq!(world.address(apex)[0], rec(apex, "A", COOLIFY, 120, true));
+    assert_eq!(
+        world.objects.dns_backups().len(),
+        2,
+        "the bucket was not touched"
+    );
+}
+
+#[test]
+fn backups_from_the_bucket_that_do_not_check_out_are_left_out_with_a_note() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let now = T0 + 7200;
+    let attacker = "203.0.113.9";
+    // Past the allowed clock skew at plan time and at apply time.
+    let future = now + zcd_core::domain::BACKUP_CLOCK_SKEW + 3600;
+    let planted = [
+        // Not a backup at all.
+        BackupFile {
+            name: backup_file_name(T0 + 4000, 0),
+            bytes: b"{\"not\": \"a backup\"}".to_vec(),
+        },
+        // A name that does not match the time inside.
+        pointing_at(apex, attacker, T0 + 5000, &backup_file_name(T0 + 4500, 0)),
+        // From the future: it would be the newest backup.
+        pointing_at(apex, attacker, future, &backup_file_name(future, 0)),
+        // A backup of another domain.
+        BackupFile {
+            name: backup_file_name(T0 + 4600, 0),
+            bytes: pointing_at("other.example.com", attacker, T0 + 4600, "x").bytes,
+        },
+    ];
+    for file in &planted {
+        world.objects.put(
+            &zcd_core::domain::backup_object(&bucket(), apex, &file.name),
+            &file.bytes,
+        );
+    }
+    // A local copy of the bucket's from the future is left out too.
+    let copied_future = pointing_at(apex, attacker, future + 1, &backup_file_name(future + 1, 0));
+    world
+        .backups
+        .save(apex, &copied_future, BackupOrigin::StateBucket)
+        .expect("saved");
+
+    let DomainPlan::Planned { notes, stored, .. } = world.plan(apex, DomainAction::Rollback, now)
+    else {
+        panic!("expected a plan");
+    };
+    let left_out: Vec<&String> = notes
+        .iter()
+        .filter(|note| note.contains("from the state bucket is left out"))
+        .collect();
+    assert_eq!(left_out.len(), 5, "{notes:?}");
+    for (file, why) in [
+        (&planted[0], "is not a zcd DNS backup"),
+        (&planted[1], "which its name does not match"),
+        (&planted[2], "after now"),
+        (&planted[3], "is a DNS backup of other.example.com"),
+        (&copied_future, "after now"),
+    ] {
+        assert!(
+            left_out
+                .iter()
+                .any(|note| note.contains(&format!("backup {} ", file.name)) && note.contains(why)),
+            "{} ({why}): {left_out:?}",
+            file.name
+        );
+    }
+    assert!(
+        !notes.iter().any(|note| note.contains("could not be read")),
+        "the rest of the bucket counts: {notes:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.starts_with("the backup restored comes from the state bucket")),
+        "{notes:?}"
+    );
+    // Nothing left out was copied here.
+    assert_eq!(
+        world.backups_taken(),
+        3,
+        "two own backups and the planted copy"
+    );
+    world.apply(&stored.id, now + 30).expect("applied");
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ],
+        "the backup taken here is restored, not the planted ones"
+    );
+
+    // --apply-dns goes on with the same notes instead of failing (the foreign address stays
+    // held back, so nothing else to do).
+    let DomainPlan::Nothing { notes, .. } = world.plan(apex, DomainAction::ApplyDns, now + 60)
+    else {
+        panic!("expected 0 changes");
+    };
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|note| note.contains("from the state bucket is left out"))
+            .count(),
+        5,
+        "{notes:?}"
+    );
+}
+
+/// The backup objects of `apex` read from the bucket so far.
+fn bucket_reads(world: &World) -> usize {
+    world
+        .objects
+        .calls()
+        .iter()
+        .filter(|call| {
+            matches!(call, zcd_testkit::StateCall::Read(name)
+                if name.object.starts_with("dns-backups/"))
+        })
+        .count()
+}
+
+#[test]
+fn a_rollback_reads_only_the_bucket_backups_this_machine_lacks() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    // Many more backups (taken while the domain pointed at Firebase), here and in the bucket.
+    for n in 0..40 {
+        let taken_at = T0 + 3700 + n;
+        let file = pointing_at(apex, FIREBASE_A, taken_at, &backup_file_name(taken_at, 0));
+        world
+            .backups
+            .save(apex, &file, BackupOrigin::ThisMachine)
+            .expect("saved");
+        world.objects.put(
+            &zcd_core::domain::backup_object(&bucket(), apex, &file.name),
+            &file.bytes,
+        );
+    }
+    world.objects.clear_calls();
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(bucket_reads(&world), 0, "every name is here");
+    assert!(
+        !notes.iter().any(|note| note.contains("could not be read")),
+        "{notes:?}"
+    );
+    world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert_eq!(world.address(apex)[0], rec(apex, "A", COOLIFY, 120, true));
+
+    // Another machine reads them all, a few at a time.
+    let other = World::new();
+    for (object, bytes) in world.objects.dns_backups() {
+        other.objects.put(
+            &ObjectName {
+                bucket: bucket(),
+                object,
+            },
+            &bytes,
+        );
+    }
+    other.objects.clear_calls();
+    let DomainPlan::Planned { notes, .. } = other.plan(apex, DomainAction::Rollback, T0 + 7300)
+    else {
+        panic!("expected a plan");
+    };
+    assert_eq!(bucket_reads(&other), world.objects.dns_backups().len());
+    assert!(
+        notes.iter().any(|note| note.starts_with(&format!(
+            "copied {} DNS backup(s) of {apex}",
+            world.objects.dns_backups().len()
+        ))),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_rollback_whose_backup_write_is_cut_off_keeps_the_name_it_tried_last() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let DomainPlan::Planned { stored, .. } = world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    // Another machine took the first name after the listing: a real 412, then the write
+    // under the next name never answers (it may have landed).
+    let first = zcd_core::domain::backup_object(&bucket(), apex, &backup_file_name(T0 + 7230, 0));
+    world
+        .objects
+        .put(&first, &backup_file(apex, T0 + 7230, Vec::new()).bytes);
+    world
+        .objects
+        .unlisted
+        .lock()
+        .expect("unlisted")
+        .push(first.object.clone());
+    *world.objects.writes_until_hang.lock().expect("writes") = Some(1);
+    let applied = world.apply(&stored.id, T0 + 7230).expect("applied");
+    let second = backup_file_name(T0 + 7230, 1);
+    assert!(
+        applied.done[0].contains(&format!("memory/{apex}/{second} (kept locally only")),
+        "{:?}",
+        applied.done
+    );
+    assert!(
+        world
+            .backups
+            .origins(apex)
+            .contains(&(second, BackupOrigin::ThisMachine)),
+        "{:?}",
+        world.backups.origins(apex)
+    );
+}
+
+#[test]
+fn a_rollback_uses_the_backup_taken_here_over_a_differing_copy_of_the_same_name() {
+    let world = World::new();
+    let apex = world.cut_over_apex();
+    let name = backup_file_name(T0 + 3630, 0);
+    let copy = pointing_at(apex, "203.0.113.9", T0 + 3630, &name);
+    world
+        .backups
+        .save(apex, &copy, BackupOrigin::StateBucket)
+        .expect("saved");
+
+    // --apply-dns does not pick one.
+    let err = block_on(plan_domain(
+        world.ports(),
+        &request(apex, DomainAction::ApplyDns),
+        &world.store,
+        at(T0 + 7200),
+    ))
+    .map(|_| ())
+    .expect_err("two local files of one name");
+    assert!(
+        err.to_string().contains("have the same name but differ"),
+        "{err}"
+    );
+
+    // A rollback uses the one taken here and says so.
+    let DomainPlan::Planned { notes, stored, .. } =
+        world.plan(apex, DomainAction::Rollback, T0 + 7200)
+    else {
+        panic!("expected a plan");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains(&format!(
+            "memory/{apex}/from-bucket/{name} differs from memory/{apex}/{name}, taken on this \
+             machine, which counts"
+        ))),
+        "{notes:?}"
+    );
+    world.apply(&stored.id, T0 + 7230).expect("applied");
+    assert_eq!(
+        world.address(apex),
+        [
+            rec(apex, "A", COOLIFY, 120, true),
+            rec(apex, "AAAA", "2001:db8::1", 120, true),
+        ]
+    );
 }

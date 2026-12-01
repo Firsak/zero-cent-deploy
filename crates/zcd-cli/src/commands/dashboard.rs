@@ -22,15 +22,17 @@ use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::auth::{CREDENTIALS_ENV, GITHUB_ACTIONS_ENV};
 use zcd_gcp::{GcpClient, NetworkPolicy};
 
-use crate::commands::audit::{Apis, running_sha256};
-use crate::commands::init::bootstrap_client;
+use crate::commands::audit::Apis;
+use crate::commands::init::{bootstrap_client, local_dist_sha256};
 
 /// What the audit knows of this machine: no repository (the dashboard audits every project),
 /// only the zcd binary and the credentials variable, as `zcd audit` reads them.
 pub fn machine_facts() -> LocalFacts {
+    let dist = local_dist_sha256();
     LocalFacts {
         zcd_version: env!("CARGO_PKG_VERSION").to_owned(),
-        zcd_sha256: running_sha256(),
+        zcd_sha256: dist.clone().ok().flatten(),
+        zcd_dist_error: dist.err(),
         credentials_env: std::env::var_os(CREDENTIALS_ENV)
             .map(|value| value.to_string_lossy().into_owned()),
         github_actions: std::env::var_os(GITHUB_ACTIONS_ENV).is_some_and(|value| value == "true"),
@@ -134,7 +136,7 @@ pub async fn run(network: NetworkPolicy) -> Result<(), String> {
         tokens,
         &search,
         network,
-        crate::commands::neon::listing_key(),
+        crate::commands::neon::listing_key(network, None).await,
         machine_facts(),
     )
     .map_err(|err| err.to_string())?;

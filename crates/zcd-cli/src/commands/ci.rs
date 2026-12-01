@@ -1264,8 +1264,12 @@ mod tests {
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
         use std::os::fd::AsFd;
 
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
-            .expect("a pseudo-terminal");
+        // macOS's posix_openpt has no close-on-exec flag (rustix offers it on Linux only here).
+        #[cfg(target_os = "linux")]
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+        let master = openpt(flags).expect("a pseudo-terminal");
         grantpt(&master).expect("grantpt");
         unlockpt(&master).expect("unlockpt");
         let name = ptsname(&master, Vec::new()).expect("ptsname");
@@ -1317,7 +1321,10 @@ mod tests {
             assert!(!unblocked, "the prompt did not end on {typed:?}");
             assert_eq!(read.is_err(), cancelled, "{read:?}");
             let after = termios::tcgetattr(&terminal).expect("mode");
-            assert_eq!(after.local_modes, before.local_modes);
+            // PENDIN is kernel state, not a mode: BSD kernels (macOS) set it whenever a
+            // terminal returns to canonical input.
+            let modes = |m: termios::LocalModes| m.difference(termios::LocalModes::PENDIN);
+            assert_eq!(modes(after.local_modes), modes(before.local_modes));
             assert_eq!(
                 after.special_codes[termios::SpecialCodeIndex::VMIN],
                 before.special_codes[termios::SpecialCodeIndex::VMIN]

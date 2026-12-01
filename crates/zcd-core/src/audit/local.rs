@@ -210,8 +210,21 @@ pub(super) fn prefix_mismatch(snapshot: &Snapshot) -> Checked {
 }
 
 pub(super) fn dist_mismatch(snapshot: &Snapshot) -> Checked {
-    let dist = snapshot.dist.get()?;
     let local = &snapshot.local;
+    // A refused ZCD_DIST_BINARY is a local problem: reported even when the bucket is unread.
+    let refused = local.zcd_dist_error.as_ref().map(|why| {
+        Finding::new(
+            RuleId::DistMismatch,
+            "ZCD_DIST_BINARY",
+            format!("{why}; the local zcd was not compared with the dist bucket"),
+            "point ZCD_DIST_BINARY at the x86_64-unknown-linux-musl build of this zcd version \
+             (on macOS the plugin's zcd launcher does), or unset it",
+        )
+    });
+    let dist = match snapshot.dist.get() {
+        Ok(dist) => dist,
+        Err(outcome) => return refused.map_or(Err(outcome), |finding| Ok(vec![finding])),
+    };
     let project = &snapshot.project;
     let upgrade = format!(
         "run `zcd init --project {project}` with the release build of zcd (it uploads that build \
@@ -219,7 +232,7 @@ pub(super) fn dist_mismatch(snapshot: &Snapshot) -> Checked {
     );
     let sha_of = |version: &str| dist.sha256.get(version).cloned().flatten();
     let object = |version: &str| format!("gs://{}/{}", dist.bucket, dist_sha_object(version));
-    let mut findings = Vec::new();
+    let mut findings: Vec<Finding> = refused.into_iter().collect();
     let pins = workflow_pins(&local.workflows);
     for pin in &pins {
         if pin.version != local.zcd_version {
@@ -275,7 +288,7 @@ pub(super) fn dist_mismatch(snapshot: &Snapshot) -> Checked {
             RuleId::DistMismatch,
             object(&local.zcd_version),
             format!(
-                "the dist bucket's zcd {} has sha256 {stored}, the running binary {running}",
+                "the dist bucket's zcd {} has sha256 {stored}, this zcd's musl build {running}",
                 local.zcd_version
             ),
             format!(
@@ -450,5 +463,20 @@ mod tests {
             "{}",
             findings[0].fix
         );
+
+        // A refused ZCD_DIST_BINARY is a finding, also when the bucket cannot be read.
+        let mut snapshot = clean();
+        snapshot.local.zcd_dist_error = Some("ZCD_DIST_BINARY=/tmp/zcd: the file is larger".into());
+        let findings = assert_findings(RuleId::DistMismatch, &snapshot, 1);
+        assert_eq!(findings[0].resource, "ZCD_DIST_BINARY");
+        assert!(
+            findings[0]
+                .message
+                .starts_with("ZCD_DIST_BINARY=/tmp/zcd: the file is larger"),
+            "{}",
+            findings[0].message
+        );
+        snapshot.dist = Observed::Failed("storage unavailable".into());
+        assert_findings(RuleId::DistMismatch, &snapshot, 1);
     }
 }

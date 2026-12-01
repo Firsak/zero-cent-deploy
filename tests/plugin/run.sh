@@ -5,8 +5,8 @@
 #
 #   sh tests/plugin/run.sh
 #
-# curl, gh, uname and gcloud are stubs placed first on PATH, so nothing touches the network: the
-# stubs serve a fake release archive built here. Needs sh, bash, tar with xz, sha256sum (or
+# curl, gh, uname, sysctl and gcloud are stubs placed first on PATH, so nothing touches the
+# network: the stubs serve fake release archives built here (Linux musl and both macOS builds). Needs sh, bash, tar with xz, sha256sum (or
 # shasum), awk, git, python3.
 set -u
 
@@ -52,16 +52,29 @@ sha256_of() {
 # --- Fixtures --------------------------------------------------------------------------------
 
 stubs="$work/stubs"
-mkdir -p "$stubs" "$work/release/zcd-cli-x86_64-unknown-linux-musl"
+assets="$work/assets"
+mkdir -p "$stubs" "$assets" "$work/release/zcd-cli-x86_64-unknown-linux-musl"
 
+# The musl build names ZCD_DIST_BINARY only when it is set: the shim sets it only on a Mac.
 cat >"$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd" <<'EOF'
 #!/bin/sh
-echo "fake-zcd $*"
+echo "fake-zcd $*${ZCD_DIST_BINARY:+ dist=$ZCD_DIST_BINARY}"
 EOF
 chmod +x "$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd"
-archive="$work/zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+archive="$assets/zcd-cli-x86_64-unknown-linux-musl.tar.xz"
 tar -cJf "$archive" -C "$work/release" zcd-cli-x86_64-unknown-linux-musl
 hash="$(sha256_of "$archive")"
+
+# The macOS builds print their target and the ZCD_DIST_BINARY the shim passed them.
+for mac in aarch64-apple-darwin x86_64-apple-darwin; do
+    mkdir -p "$work/release/zcd-cli-$mac"
+    # shellcheck disable=SC2016 # $* and ZCD_DIST_BINARY expand when the fake build runs.
+    printf '#!/bin/sh\necho "fake-%s $* dist=${ZCD_DIST_BINARY:-none}"\n' "$mac" >"$work/release/zcd-cli-$mac/zcd"
+    chmod +x "$work/release/zcd-cli-$mac/zcd"
+    tar -cJf "$assets/zcd-cli-$mac.tar.xz" -C "$work/release" "zcd-cli-$mac"
+done
+hash_arm="$(sha256_of "$assets/zcd-cli-aarch64-apple-darwin.tar.xz")"
+hash_intel="$(sha256_of "$assets/zcd-cli-x86_64-apple-darwin.tar.xz")"
 
 cat >"$work/release.json" <<'EOF'
 {"url":"https://api.github.com/repos/Firsak/zero-cent-deploy/releases/77",
@@ -74,12 +87,17 @@ cat >"$work/release.json" <<'EOF'
    "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}},
   {"url": "https://api.github.com/repos/Firsak/zero-cent-deploy/releases/assets/4242","id":4242,
    "name": "zcd-cli-x86_64-unknown-linux-musl.tar.xz",
+   "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}},
+  {"url": "https://api.github.com/repos/Firsak/zero-cent-deploy/releases/assets/4243","id":4243,
+   "name": "zcd-cli-aarch64-apple-darwin.tar.xz",
    "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}}]}
 EOF
 
 cat >"$stubs/curl" <<'EOF'
 #!/bin/sh
-# curl stub: serves the fake release per STUB_PUBLIC / STUB_TOKEN; logs argv and stdin headers.
+# curl stub: serves the fake release assets from STUB_ASSETS per STUB_PUBLIC / STUB_TOKEN; an
+# asset named in STUB_MISSING is never served, one named in STUB_TAMPER is served altered. Logs
+# argv and stdin headers.
 printf 'curl %s\n' "$*" >>"$STUB_LOG"
 out=""
 url=""
@@ -97,10 +115,18 @@ if [ "$from_stdin" -eq 1 ]; then
     header="$(cat)"
     printf 'curl-stdin %s\n' "$header" >>"$STUB_LOG"
 fi
+serve() { # asset-name
+    [ "$1" != "${STUB_MISSING:-}" ] && [ -f "$STUB_ASSETS/$1" ] || exit 22
+    if [ "$1" = "${STUB_TAMPER:-}" ]; then
+        printf 'not the release' >"$out"
+    else
+        cp "$STUB_ASSETS/$1" "$out"
+    fi
+}
 case "$url" in
     https://github.com/*/releases/download/*)
         case "${STUB_PUBLIC:-fail}" in
-            ok) cp "$STUB_ARCHIVE" "$out" ;;
+            ok) serve "${url##*/}" ;;
             tampered) printf 'not the release' >"$out" ;;
             *) exit 22 ;;
         esac ;;
@@ -109,14 +135,18 @@ case "$url" in
         cp "$STUB_RELEASE_JSON" "$out" ;;
     https://api.github.com/repos/*/releases/assets/4242)
         [ "$header" = "Authorization: Bearer $STUB_EXPECT_TOKEN" ] || exit 22
-        cp "$STUB_ARCHIVE" "$out" ;;
+        serve zcd-cli-x86_64-unknown-linux-musl.tar.xz ;;
+    https://api.github.com/repos/*/releases/assets/4243)
+        [ "$header" = "Authorization: Bearer $STUB_EXPECT_TOKEN" ] || exit 22
+        serve zcd-cli-aarch64-apple-darwin.tar.xz ;;
     *) exit 22 ;;
 esac
 EOF
 
 cat >"$stubs/gh" <<'EOF'
 #!/bin/sh
-# gh stub: `gh release download <tag> -R <repo> -p <name> -D <dir>` per STUB_GH.
+# gh stub: `gh release download <tag> -R <repo> -p <name> -D <dir>` per STUB_GH (STUB_MISSING as
+# for curl).
 printf 'gh %s\n' "$*" >>"$STUB_LOG"
 [ "${STUB_GH:-fail}" = ok ] || exit 1
 dir=""
@@ -128,7 +158,8 @@ while [ "$#" -gt 0 ]; do
         *) shift ;;
     esac
 done
-cp "$STUB_ARCHIVE" "$dir/$name"
+[ "$name" != "${STUB_MISSING:-}" ] && [ -f "$STUB_ASSETS/$name" ] || exit 1
+cp "$STUB_ASSETS/$name" "$dir/$name"
 EOF
 
 cat >"$stubs/uname" <<'EOF'
@@ -138,7 +169,15 @@ case "${1:-}" in
     *) echo "${STUB_OS:-Linux}" ;;
 esac
 EOF
-chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname"
+
+# sysctl stub: `sysctl -in sysctl.proc_translated` is 1 in an x86_64 process under Rosetta and
+# prints nothing on an Intel Mac.
+cat >"$stubs/sysctl" <<'EOF'
+#!/bin/sh
+printf 'sysctl %s\n' "$*" >>"$STUB_LOG"
+[ -z "${STUB_TRANSLATED:-}" ] || echo "$STUB_TRANSLATED"
+EOF
+chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname" "$stubs/sysctl"
 
 # ZCD_TEST_SH runs the shim under another shell (ZCD_TEST_SH=bash, ZCD_TEST_SH="busybox sh"):
 # run_shim puts the stubs first on PATH, so a `sh` stub there is the shell under test.
@@ -153,12 +192,26 @@ pin="$root/.github/scripts/pin-shim.sh"
 shim="$work/zcd"
 cp "$root/bin/zcd" "$shim"
 chmod +x "$shim"
+# Only the Linux part of the file: a release before the macOS builds.
 printf '%s *zcd-cli-x86_64-unknown-linux-musl.tar.xz\r\n%s  zcd-cli-x86_64-unknown-linux-gnu.tar.xz\n%s  zcd-cli-installer.sh\n' \
-    "$hash" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" >"$work/sha256.sum"
+    "$hash" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" >"$work/linux-only.sum"
+cp "$shim" "$work/zcd.unpinned"
+if sh "$pin" 9.9.9-test "$work/linux-only.sum" "$shim" 2>/dev/null; then
+    fail "pin-shim must refuse a release without the macOS builds the shim pins"
+else
+    ok
+fi
+expect "a release without the macOS builds leaves the shim unchanged" cmp -s "$shim" "$work/zcd.unpinned"
+{
+    cat "$work/linux-only.sum"
+    printf '%s  zcd-cli-aarch64-apple-darwin.tar.xz\n%s  zcd-cli-x86_64-apple-darwin.tar.xz\n' "$hash_arm" "$hash_intel"
+} >"$work/sha256.sum"
 
 expect "pin-shim pins version and hash" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
 expect "pinned version" grep -qx 'ZCD_VERSION="9.9.9-test"' "$shim"
 expect "pinned musl hash" grep -qx "ZCD_SHA256_x86_64_unknown_linux_musl=\"$hash\"" "$shim"
+expect "pinned Apple Silicon hash" grep -qx "ZCD_SHA256_aarch64_apple_darwin=\"$hash_arm\"" "$shim"
+expect "pinned Intel Mac hash" grep -qx "ZCD_SHA256_x86_64_apple_darwin=\"$hash_intel\"" "$shim"
 expect "shim stays executable" test -x "$shim"
 cp "$shim" "$work/zcd.pinned"
 expect "pinning again is idempotent" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
@@ -185,7 +238,7 @@ log="$work/stub.log"
 # sets $out (stdout+stderr) and $status.
 run_shim() {
     : >"$log"
-    set -- env -u ZCD_BIN -u ZCD_GITHUB_TOKEN -u ZCD_SHIM_VIA_BIN PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ARCHIVE="$archive" \
+    set -- env -u ZCD_BIN -u ZCD_GITHUB_TOKEN -u ZCD_SHIM_VIA_BIN -u ZCD_DIST_BINARY PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ASSETS="$assets" \
         STUB_RELEASE_JSON="$work/release.json" STUB_EXPECT_TOKEN="tok-123" \
         ZCD_CACHE_DIR="$work/cache" "$@"
     out="$("$@" 2>&1)"
@@ -383,14 +436,143 @@ expect "ZCD_BIN must be executable" contains "$out" "is not an executable file"
 run_shim ZCD_BIN="$shim" sh "$shim" ls
 expect "ZCD_BIN pointing at the shim stops" contains "$out" "runs the shim again"
 
-run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
-expect "unsupported platforms are refused" test "$status" -eq 1
-expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
+for platform in Linux:aarch64 FreeBSD:amd64 Darwin:i386; do
+    run_shim STUB_OS="${platform%%:*}" STUB_ARCH="${platform#*:}" STUB_PUBLIC=ok sh "$shim" ls
+    expect "unsupported platform $platform is refused" test "$status" -eq 1
+    expect "the refusal for $platform points at ZCD_BIN" contains "$out" "ZCD_BIN"
+    expect "an unsupported platform $platform downloads nothing" test "$(grep -Ec '^(curl|gh) ' "$log")" -eq 0
+done
 
 sed 's/^ZCD_SHA256_x86_64_unknown_linux_musl=.*/ZCD_SHA256_x86_64_unknown_linux_musl="abc"/' "$shim" >"$work/zcd.bad"
 run_shim STUB_PUBLIC=ok sh "$work/zcd.bad" ls
 expect "a malformed pinned hash is refused" contains "$out" "malformed"
 expect "a malformed pin downloads nothing" test ! -s "$log"
+
+# --- Shim on macOS -----------------------------------------------------------------------------
+
+arm="$work/cache/9.9.9-test/aarch64-apple-darwin/zcd"
+intel="$work/cache/9.9.9-test/x86_64-apple-darwin/zcd"
+rm -rf "$work/cache"
+
+# A first run on Apple Silicon installs the macOS build and the musl build that `zcd init`
+# uploads for CI, both verified against their pins, and passes the musl path to zcd.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" init
+expect "Apple Silicon runs the arm64 build" test "$out" = "fake-aarch64-apple-darwin init dist=$cached"
+expect "the arm64 build is cached with its hash" test "$(cat "$arm.sha256")" = "$(sha256_of "$arm")"
+expect "the musl build is cached with its hash" test "$(cat "$cached.sha256")" = "$(sha256_of "$cached")"
+expect "both archives come from the release" test "$(grep -c 'releases/download/v9.9.9-test/zcd-cli-' "$log")" -eq 2
+expect "no Intel build on Apple Silicon" test ! -e "$intel"
+
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=fail STUB_GH=fail sh "$shim" ls
+expect "a cached Mac run downloads nothing" test ! -s "$log"
+expect "a cached Mac run passes the musl build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+
+# The macOS binary is checked against its recorded hash on every run, like the Linux one.
+cp "$arm" "$work/arm.good"
+printf '#!/bin/sh\necho "tampered $*"\n' >"$arm"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a changed cached macOS binary is refused" test "$status" -eq 1
+expect "a changed cached macOS binary never runs" not_contains "$out" "tampered"
+cp "$work/arm.good" "$arm"
+
+# ZCD_DIST_BINARY set by the user wins, and the shim then fetches no musl build.
+rm -rf "${cached%/*}"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok ZCD_DIST_BINARY=/own/zcd sh "$shim" init
+expect "a ZCD_DIST_BINARY of the user is kept" test "$out" = "fake-aarch64-apple-darwin init dist=/own/zcd"
+expect "with ZCD_DIST_BINARY set no musl build is fetched" test ! -e "$cached"
+expect "with ZCD_DIST_BINARY set nothing is downloaded" test ! -s "$log"
+
+# Without the musl build zcd still runs, says why, and the next run tries again.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_GH=ok \
+    STUB_MISSING=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+expect "a Mac without the musl build still runs zcd" contains "$out" "fake-aarch64-apple-darwin ls dist=none"
+expect "the missing musl build is named" contains "$out" "zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+expect "the missing musl build is not cached" test ! -e "$cached"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "the next run installs the musl build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+expect "only the musl build was downloaded again" test "$(grep -c 'releases/download' "$log")" -eq 1
+
+# A musl build without its hash file is fetched and verified again.
+rm -f "$cached.sha256"
+printf '#!/bin/sh\necho unchecked\n' >"$cached"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a musl build without a hash file is replaced" test "$(cat "$cached.sha256")" = "$(sha256_of "$cached")"
+expect "the replaced musl build is the release" cmp -s "$cached" "$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd"
+
+# A tampered musl archive stops everything, as for the binary that runs.
+rm -rf "${cached%/*}"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_GH=ok \
+    STUB_TAMPER=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+expect "a tampered musl archive is refused" test "$status" -eq 1
+expect "a tampered musl archive runs nothing" not_contains "$out" "fake-"
+expect "the refusal names the musl archive" contains "$out" "sha256 mismatch for zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+expect "nothing is cached from a tampered archive" test ! -e "$cached"
+rm -rf "$work/cache"
+
+# Intel Macs get the Intel build; an x86_64 shell under Rosetta gets the arm64 one.
+run_shim STUB_OS=Darwin STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$shim" ls
+expect "an Intel Mac runs the Intel build" test "$out" = "fake-x86_64-apple-darwin ls dist=$cached"
+expect "the Intel build is cached" test -x "$intel"
+run_shim STUB_OS=Darwin STUB_ARCH=x86_64 STUB_TRANSLATED=1 STUB_PUBLIC=ok sh "$shim" ls
+expect "Rosetta runs the native arm64 build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+rm -rf "$work/cache"
+
+# The token source finds the macOS asset too.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=fail STUB_GH=fail STUB_TOKEN=ok ZCD_GITHUB_TOKEN=tok-123 sh "$shim" ls
+expect "the token downloads both builds" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+expect "the arm64 asset id comes from the release JSON" grep -q 'releases/assets/4243' "$log"
+rm -rf "$work/cache"
+
+# A Linux run never fetches a macOS build and passes no ZCD_DIST_BINARY.
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "Linux fetches only the musl build" test "$(grep -c 'releases/download' "$log")" -eq 1
+expect "Linux passes no ZCD_DIST_BINARY" test "$out" = "fake-zcd ls"
+
+# Pruning removes every build of an old version.
+for t in aarch64-apple-darwin x86_64-unknown-linux-musl; do
+    for v in 0.0.1 0.0.2; do
+        mkdir -p "$work/cache/$v/$t"
+        printf 'old\n' >"$work/cache/$v/$t/zcd"
+        sha256_of "$work/cache/$v/$t/zcd" >"$work/cache/$v/$t/zcd.sha256"
+    done
+done
+touch -t 202601010000 "$work/cache/0.0.1/aarch64-apple-darwin/zcd"
+touch -t 202602010000 "$work/cache/0.0.2/aarch64-apple-darwin/zcd"
+rm -rf "$work/cache/9.9.9-test"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a Mac download prunes the old version with both builds" test ! -e "$work/cache/0.0.1"
+expect "the newest other version keeps both builds" test -f "$work/cache/0.0.2/x86_64-unknown-linux-musl/zcd"
+rm -rf "$work/cache"
+
+# ZCD_SHIM_CACHE_ONLY (the consent hook's plan summaries) never downloads.
+run_shim STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only without a cache stops" test "$status" -eq 1
+expect "cache only without a cache downloads nothing" test ! -s "$log"
+expect "cache only without a cache says why" contains "$out" "ZCD_SHIM_CACHE_ONLY"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+run_shim STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only runs the cached zcd" test "$out" = "fake-zcd plan show x"
+rm -rf "$work/cache"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_MISSING=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only on a Mac skips the missing musl build" test "$out" = "fake-aarch64-apple-darwin plan show x dist=none"
+expect "cache only on a Mac downloads nothing" test ! -s "$log"
+rm -rf "$work/cache"
+
+# curl gives up on a stuck network instead of hanging every command.
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "downloads have a connect timeout" grep -q -e '--connect-timeout 20' "$log"
+expect "downloads give up when the transfer stalls" grep -q -e '--speed-limit 1024 --speed-time 60' "$log"
+rm -rf "$work/cache"
+
+# The shim as committed may pin a release without macOS builds: a Mac is told so, nothing downloads.
+cp "$root/bin/zcd" "$work/zcd.repo"
+sed -e 's/^ZCD_SHA256_aarch64_apple_darwin=.*/ZCD_SHA256_aarch64_apple_darwin=""/' "$work/zcd.repo" >"$work/zcd.nomac"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$work/zcd.nomac" ls
+expect "a shim without a macOS pin refuses on a Mac" test "$status" -eq 1
+expect "the refusal says the release has no macOS build" contains "$out" "pins no zcd"
+expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
+expect "a missing macOS pin downloads nothing" test ! -s "$log"
 
 # --- Consent hook ----------------------------------------------------------------------------
 
@@ -559,6 +741,12 @@ ask|cd ~/todo && zcd \"neon\" login
 ask|NEON_API_KEY=napi_abc zcd ls
 ask|NEON_API_KEY='napi_abc' zcd neon link quiet-river-12345678
 ask|export NEON_API_KEY=napi_abc; zcd ls
+ask|zcd secret set todo API_KEY
+ask|zcd secret set todo API_KEY --accept-cost --project p --dir ~/todo
+ask|printf %s value | zcd secret set todo API_KEY
+ask|zcd secret set todo API_KEY < key.txt
+ask|cd ~/todo && zcd \"secret\" set todo API_KEY
+ask|zcd secret set todo API_KEY --mode bundle
 # Read-only commands.
 pass|zcd
 pass|zcd --version
@@ -601,8 +789,16 @@ pass|zcd firestore init --replace-rules
 pass|zcd postgres init
 pass|zcd postgres init --accept-free-tier-vm
 pass|zcd postgres init --accept-free-tier-vm --disk-size 15 --project p --dir ~/todo
+pass|zcd secret rm todo API_KEY
+pass|zcd secret rm todo API_KEY --project p --dir ~/todo
+pass|zcd secret rm todo API_KEY --mode bundle
 # Local and reversible: deletes zcd's own copy of the key.
 pass|zcd neon logout
+# Read-only: names and versions, never values.
+pass|zcd secret ls todo
+pass|zcd secret ls todo --project p
+pass|zcd secret snippet python
+pass|zcd secret snippet rust > src/zcd_secrets.rs
 pass|NEON_API_KEY= zcd ls
 pass|MY_NEON_API_KEY=x zcd ls
 EOF
@@ -637,6 +833,8 @@ mkdir -p "$plugin/bin"
 cat >"$plugin/bin/zcd" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = "plan show" ] || exit 2
+# The hook must never let the shim download while it waits for a summary.
+[ "${ZCD_SHIM_CACHE_ONLY:-}" = 1 ] || exit 3
 case "${STUB_SHOW:-ok}" in
     ok)
         printf 'DOWN (irreversible) in zcd-e2e-0a1b2c: removes app "blog", 1 changes\n'
@@ -645,6 +843,10 @@ case "${STUB_SHOW:-ok}" in
         printf '   1. delete Cloud Run service blog (europe-west1)\n' ;;
     hang)
         exec sleep 30 ;;
+    child-hang)
+        # Like a shim whose download hangs: a child process keeps the output open.
+        sleep 30
+        echo late ;;
     long)
         i=1
         while [ "$i" -le 200 ]; do
@@ -680,6 +882,34 @@ run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=h
 elapsed=$(($(date +%s) - started))
 expect "apply: a hanging summary keeps the generic reason" test "$reason" = "$generic"
 expect "apply: a hanging summary is cut off by the timeout" test "$elapsed" -lt 10
+
+# macOS has no timeout(1): the hook's own watcher stops the summary instead. PATH here holds only
+# the tools the hook uses, without timeout.
+notimeout="$work/no-timeout"
+mkdir -p "$notimeout"
+for tool in sh cat awk tr grep sed head sleep mktemp rm; do
+    ln -s "$(command -v "$tool")" "$notimeout/$tool"
+done
+run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
+started=$(date +%s)
+run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
+elapsed=$(($(date +%s) - started))
+expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
+expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
+for hook_path in "$PATH" "$notimeout"; do
+    started=$(date +%s)
+    run_hook "$(bash_call "zcd apply $id")" PATH="$hook_path" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=child-hang ZCD_GUARD_SHOW_TIMEOUT=1
+    elapsed=$(($(date +%s) - started))
+    expect "apply: a hanging child of the summary keeps the generic reason ($hook_path)" test "$reason" = "$generic"
+    expect "apply: a hanging child of the summary does not hold the hook ($hook_path)" test "$elapsed" -lt 10
+done
+
+run_hook "$(bash_call "ZCD_DIST_BINARY=/tmp/x zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply with ZCD_DIST_BINARY still shows the plan" contains "$reason" "DOWN (irreversible)"
+expect "apply with ZCD_DIST_BINARY says what the file becomes" contains "$reason" "sets ZCD_DIST_BINARY"
+run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply without ZCD_DIST_BINARY has no such note" not_contains "$reason" "ZCD_DIST_BINARY"
 
 for bad in 0 -5 99 abc; do
     run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin" ZCD_GUARD_SHOW_TIMEOUT="$bad"
@@ -727,6 +957,11 @@ expect "adopt" contains "$reason" "takes over an existing Cloud Run service"
 run_hook "$(bash_call "zcd neon login")"
 expect "neon login stores a key" contains "$reason" "stores it in your config directory"
 expect "neon login: never through the chat" contains "$reason" "must never pass through this chat"
+run_hook "$(bash_call "zcd secret set todo API_KEY")"
+expect "secret set stores a value" contains "$reason" "stores the value of an app secret in Secret Manager"
+expect "secret set: never through the chat" contains "$reason" "must never pass through this chat"
+run_hook "$(bash_call "zcd down blog --confirm=blog")"
+expect "down --confirm names app secrets" contains "$reason" "database and app secrets"
 run_hook "$(bash_call "NEON_API_KEY=napi_abc zcd ls")"
 expect "a literal Neon key is named" contains "$reason" "holds a Neon API key"
 expect "a literal Neon key: revoke it" contains "$reason" "Revoke that key in the Neon console"

@@ -12,15 +12,17 @@
 //!   Firebase issues and renews the certificate through these records.
 //! * CAA: added only when the name or a parent already has CAA records, and then so that both
 //!   `letsencrypt.org` and `pki.goog` may issue.
-//! * Backups: every DNS-writing run first stores the records it may touch ([`DnsBackup`]);
-//!   `--rollback` restores the address records of the domain from the newest backup taken
-//!   before the domain pointed at Firebase ([`pre_firebase_backup`], [`rollback_changes`]).
+//! * Backups: every DNS-writing run first stores the records it may touch ([`DnsBackup`]), as
+//!   one file of the same name and bytes in the project's state bucket and on this machine
+//!   ([`BackupFile`]); `--rollback` restores the address records of the domain from the newest
+//!   backup taken before the domain pointed at Firebase ([`pre_firebase_backup`],
+//!   [`rollback_changes`]).
 
 use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ports::{DnsRecord, DnsRecordKind, DnsRecordSpec, RequiredDnsRecord};
+use crate::ports::{DnsRecord, DnsRecordKind, DnsRecordSpec, ObjectName, RequiredDnsRecord};
 
 /// Firebase Hosting's A record.
 pub const FIREBASE_A: &str = "199.36.158.100";
@@ -467,14 +469,132 @@ pub struct DnsBackup {
     pub records: Vec<ExistingRecord>,
 }
 
-/// Local storage of DNS backups (`$XDG_STATE_HOME/zcd/dns-backups/<domain>/` in the CLI). Local
-/// on purpose: `--rollback` must work while the kill switch has unlinked billing and the state
-/// bucket is unreadable.
+impl DnsBackup {
+    /// The bytes it is stored as (pretty JSON), on this machine and in the state bucket alike.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(self)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// A stored backup; `location` names the file or object in the message.
+    pub fn parse(bytes: &[u8], location: &str) -> io::Result<Self> {
+        serde_json::from_slice(bytes).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{location} is not a zcd DNS backup: {err}"),
+            )
+        })
+    }
+}
+
+/// Prefix of the DNS backups in the state bucket: `dns-backups/<domain>/<file name>`.
+pub const BACKUP_PREFIX: &str = "dns-backups/";
+
+/// One stored DNS backup: the same file name and bytes on this machine and in the state bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFile {
+    /// [`backup_file_name`]: `<taken_at>.json`, or `<taken_at>-<n>.json` when that name was taken.
+    pub name: String,
+    /// [`DnsBackup::to_bytes`].
+    pub bytes: Vec<u8>,
+}
+
+/// `<taken_at>.json` for `attempt` 0, else `<taken_at>-<attempt>.json`.
+pub fn backup_file_name(taken_at: u64, attempt: u32) -> String {
+    if attempt == 0 {
+        format!("{taken_at}.json")
+    } else {
+        format!("{taken_at}-{attempt}.json")
+    }
+}
+
+/// `true` for a name [`backup_file_name`] gives: `<digits>.json` or `<digits>-<digits>.json`.
+/// Other files and objects next to the backups are not backups.
+pub fn is_backup_file_name(name: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match name.strip_suffix(".json") {
+        Some(stem) => match stem.split_once('-') {
+            Some((taken_at, attempt)) => digits(taken_at) && digits(attempt),
+            None => digits(stem),
+        },
+        None => false,
+    }
+}
+
+/// `true` when `name` is [`backup_file_name`] of `taken_at` for some attempt: the file name and
+/// the time inside the backup agree, as in every backup zcd writes.
+pub fn backup_name_matches(name: &str, taken_at: u64) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    match stem.split_once('-') {
+        Some((at, attempt)) => {
+            at == taken_at.to_string()
+                && attempt
+                    .parse::<u32>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == attempt)
+        }
+        None => stem == taken_at.to_string(),
+    }
+}
+
+/// How far in the future (seconds) a backup from the state bucket may say it was taken before
+/// zcd leaves it out: clocks of two machines differ a little, never by more.
+pub const BACKUP_CLOCK_SKEW: u64 = 300;
+
+/// Where a backup on this machine comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupOrigin {
+    /// Taken by a `zcd domain` run on this machine.
+    ThisMachine,
+    /// Copied from the state bucket, which other machines and the kill switch's account can
+    /// write too.
+    StateBucket,
+}
+
+/// Refuses a domain that could leave its directory or prefix: backups are kept per checked host
+/// name ([`parse_domain`] gives one).
+pub fn check_backup_domain(domain: &str) -> io::Result<()> {
+    let safe = !domain.is_empty()
+        && !domain.starts_with('.')
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+    if safe {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{domain}` is not a domain name"),
+        ))
+    }
+}
+
+/// `dns-backups/<domain>/`: the prefix of the backups of `domain` in the state bucket.
+pub fn backup_prefix(domain: &str) -> String {
+    format!("{BACKUP_PREFIX}{domain}/")
+}
+
+/// The object of backup file `name` of `domain` in the state bucket `bucket`.
+pub fn backup_object(bucket: &str, domain: &str, name: &str) -> ObjectName {
+    ObjectName {
+        bucket: bucket.to_owned(),
+        object: format!("{}{name}", backup_prefix(domain)),
+    }
+}
+
+/// Local storage of DNS backups (`$XDG_STATE_HOME/zcd/dns-backups/<domain>/` in the CLI). The
+/// state bucket keeps the same files ([`backup_object`]), but the local copy stays: `--rollback`
+/// must work while the kill switch has unlinked billing and the state bucket is unreadable.
 pub trait DnsBackups: Send + Sync {
-    /// Stores a backup; returns where (shown to the user).
-    fn save(&self, backup: &DnsBackup) -> io::Result<String>;
-    /// Every backup of `domain`, oldest first.
-    fn list(&self, domain: &str) -> io::Result<Vec<DnsBackup>>;
+    /// Stores `file` as a backup of `domain` under its own name, kept apart by `origin` (a copy
+    /// of the state bucket's is never taken for one made here). Never replaces a file: a name
+    /// that is taken is an error of kind [`io::ErrorKind::AlreadyExists`]. Returns where (shown to
+    /// the user).
+    fn save(&self, domain: &str, file: &BackupFile, origin: BackupOrigin) -> io::Result<String>;
+    /// Every backup file of `domain` ([`is_backup_file_name`]) with where it is (shown to the
+    /// user) and where it comes from, in any order.
+    fn list(&self, domain: &str) -> io::Result<Vec<(BackupFile, String, BackupOrigin)>>;
 }
 
 /// The newest backup of `zone` in which `domain` did not point at Firebase: the state a
@@ -852,6 +972,62 @@ mod tests {
                 },
                 DnsChange::Create { record: aaaa },
             ]
+        );
+    }
+
+    #[test]
+    fn backup_files_are_named_by_their_time() {
+        assert_eq!(backup_file_name(1_795_199_400, 0), "1795199400.json");
+        assert_eq!(backup_file_name(1_795_199_400, 2), "1795199400-2.json");
+        for name in ["1.json", "1795199400.json", "1795199400-12.json"] {
+            assert!(is_backup_file_name(name), "{name}");
+        }
+        for name in [
+            "",
+            ".json",
+            "-1.json",
+            "1-.json",
+            "1-2-3.json",
+            "a.json",
+            "1.json.tmp",
+            "../1.json",
+            "sub/1.json",
+            "1.JSON",
+        ] {
+            assert!(!is_backup_file_name(name), "{name}");
+        }
+        for name in ["1795199400.json", "1795199400-1.json", "1795199400-12.json"] {
+            assert!(backup_name_matches(name, 1_795_199_400), "{name}");
+        }
+        for name in [
+            "1795199401.json",
+            "01795199400.json",
+            "1795199400-0.json",
+            "1795199400-01.json",
+            "1795199400-x.json",
+            "1795199400",
+        ] {
+            assert!(!backup_name_matches(name, 1_795_199_400), "{name}");
+        }
+        assert_eq!(
+            backup_object("zcd-state-1", "example.com", "5.json"),
+            ObjectName {
+                bucket: "zcd-state-1".into(),
+                object: "dns-backups/example.com/5.json".into(),
+            }
+        );
+        for bad in ["../etc", ".hidden", "a/b", "", "Example.com"] {
+            assert!(check_backup_domain(bad).is_err(), "{bad}");
+        }
+        assert!(check_backup_domain("blog.example.com").is_ok());
+        let stored = backup(7, Vec::new());
+        let bytes = stored.to_bytes().expect("bytes");
+        assert_eq!(DnsBackup::parse(&bytes, "x").expect("parsed"), stored);
+        let err = DnsBackup::parse(b"{}", "gs://b/o").expect_err("not a backup");
+        assert!(
+            err.to_string()
+                .starts_with("gs://b/o is not a zcd DNS backup"),
+            "{err}"
         );
     }
 

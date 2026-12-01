@@ -5,7 +5,7 @@ use crate::inventory::{ServiceRole, service_role};
 use crate::killswitch_image::KILLSWITCH_REGION;
 use crate::ks_guard::KILLSWITCH_SERVICE;
 use crate::manifest::{LABEL_PROJECT, Manifest, Recipe};
-use crate::ports::{Ingress, ServiceAccountName, ServiceName, ServiceScaling};
+use crate::ports::{EnvValue, Ingress, ServiceAccountName, ServiceName, ServiceScaling};
 use crate::preview::preview_service_name;
 use crate::reconcile::init::ROLE_SA_USER;
 use crate::reconcile::init::{DEFAULT_REGION, LABEL_REGION, SA_RUN, SA_RUN_PREVIEW};
@@ -340,22 +340,38 @@ fn own_account_finding(snapshot: &Snapshot, view: &ServiceView, own: &str) -> Op
 
 /// The command that creates or repairs the own account of `app`: `zcd firestore init` for an
 /// api-firestore app (its revision carries the Firestore database variable, or zcd.toml says
-/// so), else `zcd neon link` (api-neon, the only other recipe with an own account).
-fn own_account_command(snapshot: &Snapshot, view: &ServiceView, app: &str) -> &'static str {
-    let in_revision = view.template.as_ref().is_some_and(|template| {
-        template
-            .env
-            .iter()
-            .any(|var| var.name == crate::reconcile::firestore::ENV_DATABASE)
-    });
-    let in_manifest = snapshot.local.manifest.as_ref().is_some_and(|manifest| {
-        manifest.name == app && manifest.recipe == crate::manifest::Recipe::ApiFirestore
-    });
-    if in_revision || in_manifest {
-        "zcd firestore init"
-    } else {
-        "zcd neon link <neon-project-id>"
+/// so), `zcd neon link` for an api-neon app, `zcd secret set` for any other app with app secrets
+/// (its revision reads one, or zcd.toml lists `[secrets]`), else `zcd neon link`.
+fn own_account_command(snapshot: &Snapshot, view: &ServiceView, app: &str) -> String {
+    let env = view
+        .template
+        .as_ref()
+        .map(|template| template.env.as_slice())
+        .unwrap_or(&[]);
+    let manifest = snapshot
+        .local
+        .manifest
+        .as_ref()
+        .filter(|manifest| manifest.name == app);
+    let recipe = manifest.map(|manifest| manifest.recipe);
+    let firestore = env
+        .iter()
+        .any(|var| var.name == crate::reconcile::firestore::ENV_DATABASE)
+        || recipe == Some(crate::manifest::Recipe::ApiFirestore);
+    if firestore {
+        return "zcd firestore init".to_owned();
     }
+    let reads_app_secret = env.iter().any(|var| {
+        matches!(&var.value, EnvValue::Secret { secret, .. }
+            if secret.secret.starts_with(&format!("zcd-{app}-"))
+                && (var.name == crate::reconcile::app_secrets::BUNDLE_ENV
+                    || secret.secret == format!("zcd-{app}-{}", var.name)))
+    });
+    let lists_secrets = manifest.is_some_and(|manifest| !manifest.secrets.is_empty());
+    if recipe != Some(crate::manifest::Recipe::ApiNeon) && (reads_app_secret || lists_secrets) {
+        return format!("zcd secret set {app} <NAME>");
+    }
+    "zcd neon link <neon-project-id>".to_owned()
 }
 
 pub(super) fn runtime_sa(snapshot: &Snapshot) -> Checked {
@@ -857,6 +873,20 @@ mod tests {
         });
         let fix = &assert_findings(RuleId::RuntimeSa, &firestore, 1)[0].fix;
         assert!(fix.contains("`zcd firestore init`"), "{fix}");
+        // A static app that reads an app secret: `zcd secret set` recreates the account.
+        let mut secrets = with(Some(account(IamPolicy::default(), true)));
+        app_template(&mut secrets).env.push(crate::ports::EnvVar {
+            name: "API_KEY".into(),
+            value: crate::ports::EnvValue::Secret {
+                secret: crate::ports::SecretName {
+                    project: project.clone(),
+                    secret: "zcd-blog-API_KEY".into(),
+                },
+                version: "1".into(),
+            },
+        });
+        let fix = &assert_findings(RuleId::RuntimeSa, &secrets, 1)[0].fix;
+        assert!(fix.contains("`zcd secret set blog <NAME>`"), "{fix}");
         // Gone, or not zcd's.
         assert!(
             assert_findings(RuleId::RuntimeSa, &with(None), 1)[0]

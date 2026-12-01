@@ -5,7 +5,7 @@ expression: out
 zcd domain example.com --apply-dns: project zcd-home-4f2a1c, site zcd-home-4f2a1c, Cloudflare zone z1
 
 3 steps:
-   1. back up every DNS record of example.com, _acme-challenge.example.com (local file, before any write)
+   1. back up every DNS record of example.com, _acme-challenge.example.com (state bucket and local file, before any write)
    2. create TXT example.com hosting-site=zcd-home-4f2a1c
    3. create TXT _acme-challenge.example.com fake-acme-challenge
 

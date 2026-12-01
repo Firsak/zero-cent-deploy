@@ -191,6 +191,9 @@ fi
 #    --accept-free-tier-vm, a first deploy), and `zcd apply` is asked. `--delete-data` is asked
 #    even when it only prints a plan: it deletes a database or a database disk with all its data.
 #    So is `revive --restore-earlier-episodes`: it reopens what a person may want kept closed. `zcd neon logout` only deletes zcd's own local copy of a key and is not asked.
+#    `zcd secret set` is asked (it changes a live secret, and its value must come from the person's
+#    own terminal); `zcd secret rm` only prints a plan, `zcd secret ls` only reads and
+#    `zcd secret snippet` only prints a template.
 parts=""
 add() {
     if [ -z "$parts" ]; then parts="$1"; else parts="$parts$nl$1"; fi
@@ -205,6 +208,35 @@ fi
 if [ "$built" -eq 1 ]; then
     add "this command line builds its zcd command at run time (substitution, variables, eval, xargs, escapes or a glob), so the plugin cannot tell what it changes."
 fi
+
+# `zcd plan show <id>` of the plugin's binary, stopped after $show_timeout seconds. The shim runs
+# only a zcd it already has (ZCD_SHIM_CACHE_ONLY): the hook never waits for a download. With
+# timeout(1) where there is one (GNU coreutils, busybox); macOS has none, so there a watcher
+# process stops it. The summary goes through a file, not a pipe: a process left behind by the
+# stopped one could hold a pipe open and keep the hook waiting. The watcher writes nowhere.
+plan_summary() { # id
+    if command -v timeout >/dev/null 2>&1; then
+        ZCD_SHIM_CACHE_ONLY=1 timeout "$show_timeout" "$zcd_bin" plan show "$1" </dev/null 2>/dev/null
+        return
+    fi
+    show_out="$(mktemp 2>/dev/null)" || return 1
+    [ -n "$show_out" ] && [ -f "$show_out" ] || return 1
+    ZCD_SHIM_CACHE_ONLY=1 "$zcd_bin" plan show "$1" </dev/null >"$show_out" 2>/dev/null &
+    show_pid=$!
+    (
+        sleep "$show_timeout"
+        kill "$show_pid" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
+    watch_pid=$!
+    wait "$show_pid"
+    show_status=$?
+    kill "$watch_pid" 2>/dev/null || :
+    if [ "$show_status" -eq 0 ]; then
+        cat "$show_out"
+    fi
+    rm -f "$show_out"
+    return "$show_status"
+}
 
 apply_unsummarized=0
 if word apply; then
@@ -221,11 +253,8 @@ if word apply; then
     if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -x "$zcd_bin" ]; then
         ids="$(printf '%s\n' "$cmd" | tr -cs '0-9A-Za-z' '[\n*]' | grep -Ex '[0-9a-f]{64}' | awk '!seen[$0]++' | head -n 3)"
         for id in $ids; do
-            if command -v timeout >/dev/null 2>&1; then
-                summary="$(timeout "$show_timeout" "$zcd_bin" plan show "$id" </dev/null 2>/dev/null)" || summary=""
-            else
-                summary="$("$zcd_bin" plan show "$id" </dev/null 2>/dev/null)" || summary=""
-            fi
+            # 2>/dev/null also drops the shell's own "Terminated" note about a stopped summary.
+            summary="$(plan_summary "$id" 2>/dev/null)" || summary=""
             if [ -n "$summary" ]; then
                 if [ -z "$summaries" ]; then summaries="$summary"; else summaries="$summaries$nl$summary"; fi
                 count=$((count + 1))
@@ -246,12 +275,17 @@ if word apply; then
             add "\`zcd apply\` runs these plans:$nl$clipped"
         fi
     fi
+    # The plan summary cannot show this: for a `zcd init` plan, zcd uploads the file the variable
+    # names, and CI then runs it as zcd.
+    if has 'ZCD_DIST_BINARY'; then
+        add "this command line sets ZCD_DIST_BINARY: applying a \`zcd init\` plan uploads the file it names as the zcd that CI runs, with the app's deploy rights. Approve only if that file is the Linux musl build from the zcd release."
+    fi
 fi
 
 if has '--confirm'; then
     # The app name: --confirm must repeat it (zcd refuses anything else).
     app="$(printf '%s\n' "$cmd" | grep -Eo -e '--confirm[=[:space:]]+[a-z0-9][a-z0-9-]*' | head -n 1 | sed 's/^--confirm[=[:space:]]*//')"
-    what="its Cloud Run services, container images, Hosting routes, preview and database secrets (never the Neon database itself), Firestore access (the Firestore data stays unless --delete-data), the database VM with its address and firewall rule (its data disk stays unless --delete-data), CI access, scheduled rebuilds (Cloud Scheduler jobs, GitHub token secret) and workflow schedule. Deleted services, images and secrets cannot be restored."
+    what="its Cloud Run services, container images, Hosting routes, preview, database and app secrets (never the Neon database itself), Firestore access (the Firestore data stays unless --delete-data), the database VM with its address and firewall rule (its data disk stays unless --delete-data), CI access, scheduled rebuilds (Cloud Scheduler jobs, GitHub token secret) and workflow schedule. Deleted services, images and secrets cannot be restored."
     if [ -n "$app" ]; then
         add "\`zcd down $app --confirm\` deletes app $app at once, without a separate plan to approve: $what"
     else
@@ -294,7 +328,10 @@ if has '(^|[^A-Za-z0-9_])NEON_API_KEY=[^$`[:space:];&|)]'; then
     add "this command line holds a Neon API key (NEON_API_KEY=...): it is now in this chat's transcript and may land in your shell history. Revoke that key in the Neon console, create a new one and run \`zcd neon login\` yourself in your own terminal, where the input is hidden."
 fi
 if has 'neon[[:space:]"'"'"'\\]+login'; then
-    add "\`zcd neon login\` checks a Neon API key with Neon and stores it in your config directory, readable only by you. Run it yourself in your own terminal, where the input is hidden: the key must never pass through this chat."
+    add "\`zcd neon login\` checks a Neon API key with Neon and stores it in your config directory, readable only by you (with \`--store secret-manager\`, in Secret Manager of a zcd project instead). Run it yourself in your own terminal, where the input is hidden: the key must never pass through this chat."
+fi
+if has 'secret[[:space:]"'"'"'\\]+set'; then
+    add "\`zcd secret set\` stores the value of an app secret in Secret Manager and destroys its older versions that the live service does not use. Run it yourself in your own terminal, where the input is hidden: the value must never pass through this chat, not even piped in."
 fi
 if has '--set-github-token'; then
     add "\`zcd ci --set-github-token\` stores a GitHub token for scheduled rebuilds in Secret Manager and destroys the older one. Run it yourself in your own terminal, where the input is hidden: the token must never pass through this chat."

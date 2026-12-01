@@ -18,4 +18,5 @@ pub mod postgres;
 pub mod repair_state;
 pub mod revive;
 pub mod route;
+pub mod secret;
 pub mod whoami;

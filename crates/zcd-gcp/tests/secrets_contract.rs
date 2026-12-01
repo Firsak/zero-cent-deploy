@@ -423,3 +423,57 @@ async fn a_policy_is_written_with_its_etag() {
             .any(|b| b["role"] == "roles/secretmanager.viewer")
     );
 }
+
+#[tokio::test]
+async fn a_payload_is_read_by_version_number_and_no_error_quotes_it() {
+    let h = Harness::start().await;
+    const PAYLOAD: &str = "napi_LEAKME_0123456789";
+    Mock::given(method("GET"))
+        .and(path(format!("{SECRET}/versions/3:access")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "projects/100000000042/secrets/blog-preview-htpasswd/versions/3",
+            // base64 of the key.
+            "payload": {"data": "bmFwaV9MRUFLTUVfMDEyMzQ1Njc4OQ==", "dataCrc32c": "1"},
+        })))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    // An answer that is not the documented shape: the error names the version, never the body.
+    Mock::given(method("GET"))
+        .and(path(format!("{SECRET}/versions/4:access")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "payload": {"data": 42, "LEAKME": PAYLOAD},
+        })))
+        .mount(&h.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{SECRET}/versions/5:access")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "payload": {"data": "not base64 LEAKME!"},
+        })))
+        .mount(&h.server)
+        .await;
+    let api = secrets(&h);
+    let version = |n: &str| SecretVersionName {
+        secret: preview(),
+        version: n.into(),
+    };
+    let value = api.access_version(&version("3")).await.expect("payload");
+    assert_eq!(value.expose(), PAYLOAD.as_bytes());
+    assert!(!format!("{value:?}").contains("LEAKME"));
+    for bad in ["4", "5"] {
+        let err = api
+            .access_version(&version(bad))
+            .await
+            .expect_err("undecodable");
+        assert!(matches!(err, PortError::Unsupported { .. }), "{err:?}");
+        assert!(!err.to_string().contains("LEAKME"), "{err}");
+    }
+    // `latest` may name a destroyed version: only numbers are read.
+    assert!(matches!(
+        api.access_version(&version("latest")).await,
+        Err(PortError::InvalidArgument { .. })
+    ));
+    h.server.verify().await;
+    assert_auth_headers(&h.requests().await);
+}

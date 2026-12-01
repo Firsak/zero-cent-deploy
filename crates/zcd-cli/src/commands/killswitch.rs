@@ -857,8 +857,8 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
             .map_or("unknown", Timestamp::as_str);
         let _ = writeln!(out, "budget-raised: amount {shown}, raised_at {raised_at}");
         warnings.push(format!(
-            "budget-raised: the budget is {shown} instead of 1 (raised_at {raised_at}); `zcd \
-             init` brings it back to 1"
+            "budget-raised: the budget is {shown} instead of 1 (raised_at {raised_at}); {}",
+            zcd_core::reconcile::revive::raised_budget_stays(id.as_str())
         ));
     }
     if let Some(state) = &state {

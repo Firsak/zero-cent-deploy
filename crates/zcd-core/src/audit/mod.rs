@@ -52,13 +52,14 @@ pub use local::{
 };
 pub use observe::{
     DISPATCH_APPS_MAX, DISPATCH_LOG_WINDOW, HEARTBEAT_WINDOW, HOSTING_WINDOW, observe,
+    secret_versions_in_zcd_projects,
 };
 pub(crate) use services::is_system;
 pub use services::planned_service_findings;
 pub use snapshot::{
-    AccountKeys, AppAccount, BucketPolicy, CacheProbe, DataAccess, DataGrant, DatabaseSecret,
-    DispatchView, DistObjects, FirestoreView, Observed, OwnAccount, PostgresView, RefusedApp,
-    RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateObject,
+    AccountKeys, AppAccount, AppSecretView, BucketPolicy, CacheProbe, DataAccess, DataGrant,
+    DatabaseSecret, DispatchView, DistObjects, FirestoreView, Observed, OwnAccount, PostgresView,
+    RefusedApp, RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateObject,
 };
 
 /// Total Artifact Registry bytes across zcd projects above which `ar-total` warns: 0.4 GB, below
@@ -135,6 +136,7 @@ pub enum RuleId {
     PublicBucket,
     WifCondition,
     PublicSecret,
+    NeonKeySecret,
     PublicDispatch,
     Cost,
     ArTotal,
@@ -157,6 +159,7 @@ pub enum RuleId {
     DispatchRefused,
     SecretVersions,
     DatabaseSecret,
+    AppSecret,
     FirestoreDatabase,
     FirestoreRules,
     DatastoreAccess,
@@ -170,7 +173,7 @@ pub enum RuleId {
 
 impl RuleId {
     /// Every rule, errors first, in report order.
-    pub const ALL: [RuleId; 50] = [
+    pub const ALL: [RuleId; 52] = [
         Self::MinInstances,
         Self::MaxInstances,
         Self::CpuAlwaysAllocated,
@@ -193,8 +196,10 @@ impl RuleId {
         Self::PublicBucket,
         Self::WifCondition,
         Self::PublicSecret,
+        Self::NeonKeySecret,
         Self::PublicDispatch,
         Self::DatabaseSecret,
+        Self::AppSecret,
         Self::Cost,
         Self::ArTotal,
         Self::Heartbeat,
@@ -245,6 +250,7 @@ impl RuleId {
             Self::PublicBucket => "public-bucket",
             Self::WifCondition => "wif-condition",
             Self::PublicSecret => "public-secret",
+            Self::NeonKeySecret => "neon-key-secret",
             Self::PublicDispatch => "public-dispatch",
             Self::Cost => "cost",
             Self::ArTotal => "ar-total",
@@ -267,6 +273,7 @@ impl RuleId {
             Self::DispatchRefused => "dispatch-refused",
             Self::SecretVersions => "secret-versions",
             Self::DatabaseSecret => "database-secret",
+            Self::AppSecret => "app-secret",
             Self::FirestoreDatabase => "firestore-database",
             Self::FirestoreRules => "firestore-rules",
             Self::DatastoreAccess => "datastore-access",
@@ -304,8 +311,10 @@ impl RuleId {
             | Self::PublicBucket
             | Self::WifCondition
             | Self::PublicSecret
+            | Self::NeonKeySecret
             | Self::PublicDispatch
-            | Self::DatabaseSecret => Severity::Error,
+            | Self::DatabaseSecret
+            | Self::AppSecret => Severity::Error,
             Self::Cost
             | Self::ArTotal
             | Self::Heartbeat
@@ -365,6 +374,9 @@ impl RuleId {
             Self::PublicBucket => "the state and dist buckets are not public",
             Self::WifCondition => "WIF providers check repository owner and repository",
             Self::PublicSecret => "no secret is open to allUsers or allAuthenticatedUsers",
+            Self::NeonKeySecret => {
+                "the Neon API key secret (zcd-neon-api-key), if there is one, has no IAM binding"
+            }
             Self::PublicDispatch => {
                 "zcd-dispatch is internal and no one but its scheduler identity may call it"
             }
@@ -407,6 +419,10 @@ impl RuleId {
             Self::DatabaseSecret => {
                 "each database secret has one active version that only its app's own account may \
                  read, and the kill switch may act as that account"
+            }
+            Self::AppSecret => {
+                "only each app's own account may read its app secrets, each has one active \
+                 version, and every name in [secrets] of zcd.toml has a secret"
             }
             Self::FirestoreDatabase => {
                 "Firestore has only the (default) database, in the project region, with delete \
@@ -605,8 +621,12 @@ pub struct LocalFacts {
     pub workflows: Vec<SourceFile>,
     /// Version of the running zcd.
     pub zcd_version: String,
-    /// sha256 of the running zcd when it is the musl build CI downloads, else `None`.
+    /// sha256 of the musl build CI downloads: the running zcd when it is that build, else the
+    /// file `ZCD_DIST_BINARY` names; `None` when there is neither.
     pub zcd_sha256: Option<String>,
+    /// Why the file `ZCD_DIST_BINARY` names was refused (a zcd that is not the musl build, with
+    /// the variable set); `dist-mismatch` reports it.
+    pub zcd_dist_error: Option<String>,
     /// Value of `GOOGLE_APPLICATION_CREDENTIALS` when set, even if empty (never opened).
     pub credentials_env: Option<String>,
     /// `GITHUB_ACTIONS=true`: the variable then names the WIF credential file of the auth
@@ -717,6 +737,7 @@ fn check(rule: RuleId, snapshot: &Snapshot) -> Checked {
         RuleId::ArTotal => costs::ar_total(snapshot),
         RuleId::SecretVersions => costs::secret_versions(snapshot),
         RuleId::DatabaseSecret => security::database_secret(snapshot),
+        RuleId::AppSecret => security::app_secret(snapshot),
         RuleId::FirestoreDatabase => firestore::firestore_database(snapshot),
         RuleId::FirestoreRules => firestore::firestore_rules(snapshot),
         RuleId::DatastoreAccess => firestore::datastore_access(snapshot),
@@ -745,6 +766,7 @@ fn check(rule: RuleId, snapshot: &Snapshot) -> Checked {
         RuleId::PublicBucket => security::public_bucket(snapshot),
         RuleId::WifCondition => security::wif_condition(snapshot),
         RuleId::PublicSecret => security::public_secret(snapshot),
+        RuleId::NeonKeySecret => security::neon_key_secret(snapshot),
         RuleId::CredentialsEnv => security::credentials_env(snapshot),
         RuleId::OrphanWifProvider => security::orphan_wif_provider(snapshot),
         RuleId::PublicDispatch => schedule::public_dispatch(snapshot),

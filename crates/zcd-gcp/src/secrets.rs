@@ -8,9 +8,13 @@
 //! * IAM: `GET ...:getIamPolicy?options.requestedPolicyVersion=3`, `POST ...:setIamPolicy`;
 //!   [`SecretsApi::grant_accessor`] is a read-modify-write guarded by the etag.
 //!
+//! * payload: `GET .../versions/{v}:access`, only for the Neon API key the user stored with `zcd
+//!   neon login --store secret-manager`; the answer is decoded by hand so that no error message
+//!   quotes it, and its buffers are zeroed.
+//!
 //! Secret Manager answers resource names with the project **number**
-//! (`projects/123/secrets/s`), so only the trailing IDs are read from them. zcd never reads a
-//! payload back: there is no `:access` call here, and no error message carries a payload.
+//! (`projects/123/secrets/s`), so only the trailing IDs are read from them. No error message
+//! carries a payload.
 //! `addVersion` is a POST without a client-chosen ID: it is not repeated on 5xx or timeout (a
 //! repeat could add a second version, and more than 6 active versions cost money).
 //!
@@ -30,7 +34,7 @@ use zcd_core::ports::{
 
 use crate::http::{GcpClient, api_url, encoded_segment};
 use crate::labels;
-use crate::wire::{WirePolicy, base64_encode, policy_to_wire, unsupported};
+use crate::wire::{WirePolicy, base64_decode, base64_encode, policy_to_wire, unsupported};
 
 /// Role [`SecretsApi::grant_accessor`] grants (runtime service account).
 pub const ACCESSOR_ROLE: &str = "roles/secretmanager.secretAccessor";
@@ -122,6 +126,29 @@ impl SecretsApi for SecretsRest {
             })
             .await?;
         Ok(versions)
+    }
+
+    async fn access_version(&self, version: &SecretVersionName) -> Result<SecretValue, PortError> {
+        let url = self.secret_url(
+            &version.secret,
+            &format!("/versions/{}:access", version_id(&version.version)?),
+        )?;
+        let (_, mut body) = self.client.get_raw(url).await?;
+        let undecodable = || {
+            unsupported(format!(
+                "cannot decode the payload of version {} of secret {}",
+                version.version, version.secret.secret
+            ))
+        };
+        // The decode error is dropped: it could quote the payload.
+        let parsed: Result<WireAccess, _> = serde_json::from_slice(&body);
+        body.fill(0);
+        let mut data = parsed.map_err(|_| undecodable())?.payload.data.into_bytes();
+        let decoded = std::str::from_utf8(&data)
+            .ok()
+            .and_then(|text| base64_decode(text).ok());
+        data.fill(0);
+        decoded.map(SecretValue::new).ok_or_else(undecodable)
     }
 
     async fn destroy_version(&self, version: &SecretVersionName) -> Result<(), PortError> {
@@ -307,6 +334,18 @@ struct VersionsPage {
     versions: Vec<WireVersion>,
     #[serde(default)]
     next_page_token: Option<String>,
+}
+
+/// `AccessSecretVersionResponse`.
+#[derive(Deserialize)]
+struct WireAccess {
+    payload: WirePayload,
+}
+
+#[derive(Deserialize)]
+struct WirePayload {
+    /// Base64.
+    data: String,
 }
 
 #[derive(Deserialize)]

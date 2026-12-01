@@ -89,6 +89,7 @@ impl Entry {
             labels: template.labels.clone(),
             image: Some(template.image.clone()),
             created_at: Some(created),
+            env: template.env.clone(),
         });
     }
 }
@@ -106,6 +107,7 @@ fn seeded_history(service: &Service) -> Vec<Revision> {
             labels: Labels::new(),
             image: service.image.clone(),
             created_at: Some(UNIX_EPOCH),
+            env: Vec::new(),
         })
         .collect()
 }

@@ -214,6 +214,7 @@ guard!(ComputeApi {
 
 guard!(StateStore {
     read read(object: &ObjectName) -> Option<StoredObject>;
+    read list(bucket: &str, prefix: &str) -> Vec<ObjectName>;
     write write(
         object: &ObjectName,
         bytes: &[u8],
@@ -371,6 +372,9 @@ guard!(SecretsApi {
     write set_secret_policy(name: &SecretName, policy: &IamPolicy) -> IamPolicy;
     write set_annotations(name: &SecretName, annotations: &Annotations) -> Secret;
     write merge_annotations(name: &SecretName, annotations: &Annotations) -> Secret;
+    // Not a change, but the dashboard never reads a secret's payload either: refused the same
+    // way.
+    write access_version(version: &SecretVersionName) -> SecretValue;
 });
 
 guard!(SchedulerApi {

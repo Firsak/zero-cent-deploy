@@ -28,7 +28,7 @@ use zcd_core::audit::{
 };
 use zcd_core::manifest::{Manifest, Recipe};
 use zcd_core::ports::{PortError, ProjectId, ProjectState, ProjectsApi};
-use zcd_core::reconcile::init::{DIST_TARGET, HOST_SHARED, LABEL_HOST, QuotaScope};
+use zcd_core::reconcile::init::{HOST_SHARED, LABEL_HOST, QuotaScope};
 use zcd_ext::ReqwestProbe;
 use zcd_gcp::auth::{CREDENTIALS_ENV, GITHUB_ACTIONS_ENV};
 use zcd_gcp::{
@@ -37,7 +37,7 @@ use zcd_gcp::{
     ServiceUsageRest, StorageRest, WifRest,
 };
 
-use crate::commands::init::{ClientQuota, bootstrap_client, running_binary, target_triple};
+use crate::commands::init::{ClientQuota, bootstrap_client, local_dist_sha256};
 
 /// Largest local file the audit reads (configs are small; anything bigger is not one).
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -185,14 +185,6 @@ fn nginx_configs(root: &Path, dir: &Path, depth: usize, out: &mut Vec<SourceFile
     }
 }
 
-/// The running zcd's sha256 when it is the musl build CI downloads.
-pub(crate) fn running_sha256() -> Option<String> {
-    if target_triple() != DIST_TARGET {
-        return None;
-    }
-    running_binary().ok().map(|binary| binary.info().sha256)
-}
-
 /// Reads the local facts of the app repository at `root` (the working directory).
 pub fn local_facts(root: &Path) -> Result<LocalFacts, String> {
     let manifest = match read_small(&root.join("zcd.toml"))? {
@@ -201,9 +193,11 @@ pub fn local_facts(root: &Path) -> Result<LocalFacts, String> {
         }
         None => None,
     };
+    let dist = local_dist_sha256();
     let mut facts = LocalFacts {
         zcd_version: env!("CARGO_PKG_VERSION").to_owned(),
-        zcd_sha256: running_sha256(),
+        zcd_sha256: dist.clone().ok().flatten(),
+        zcd_dist_error: dist.err(),
         credentials_env: std::env::var_os(CREDENTIALS_ENV)
             .map(|value| value.to_string_lossy().into_owned()),
         github_actions: std::env::var_os(GITHUB_ACTIONS_ENV).is_some_and(|value| value == "true"),

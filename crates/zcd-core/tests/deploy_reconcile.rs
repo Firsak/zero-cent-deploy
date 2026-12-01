@@ -2021,6 +2021,63 @@ fn the_real_audit_rules_stop_a_deploy_on_errors_only() {
 }
 
 #[test]
+fn a_persons_deploy_reminds_of_a_raised_budget_until_zcd_init() {
+    use zcd_core::ports::{
+        BillingAccountId, BillingInfo, Budget, BudgetName, CreditTypesTreatment, Money,
+    };
+    use zcd_core::reconcile::deploy::AuditSeverity;
+    let world = World::new();
+    let account = BillingAccountId("000000-000000-000000".into());
+    let only = AuditOnly {
+        billing: zcd_testkit::FakeBilling::new().with_link(BillingInfo {
+            project: project_id(),
+            account: Some(account.clone()),
+            enabled: true,
+        }),
+        budgets: zcd_testkit::FakeBudgets::new().with_budget(
+            account,
+            Budget {
+                name: BudgetName("billingAccounts/000000-000000-000000/budgets/b1".into()),
+                display_name: format!("zcd budget {}", project_id()),
+                amount: Some(Money {
+                    currency_code: "EUR".into(),
+                    units: 3,
+                    nanos: 0,
+                }),
+                projects: vec![NUMBER],
+                threshold_percents: vec![50, 100],
+                credit_types: CreditTypesTreatment::IncludeAll,
+                pubsub_topic: Some(format!("projects/{}/topics/zcd-ks-budget", project_id())),
+            },
+        ),
+        ..AuditOnly::default()
+    };
+    let audit = rules_audit(&world, &only);
+    // The audit of a person's deploy (not CI, which cannot read budgets).
+    let findings = block_on(audit.audit(&project_id(), "blog", false)).expect("audited");
+    let raised: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding.rule == "budget-raised")
+        .collect();
+    assert_eq!(raised.len(), 1, "{findings:?}");
+    assert_eq!(
+        raised[0].severity,
+        AuditSeverity::Warning,
+        "a note, never a refusal"
+    );
+    assert!(
+        raised[0].message.contains(&format!(
+            "the budget is 3 EUR instead of 1 (raised at unknown): the kill switch acts only at \
+             the higher thresholds, and it stays raised until you run `zcd init --project {}`, \
+             which returns it to 1",
+            project_id()
+        )),
+        "{}",
+        raised[0].message
+    );
+}
+
+#[test]
 fn the_embedded_audit_counts_only_the_deployed_package_after_its_prune() {
     let world = World::new();
     audited_killswitch(&world, Ingress::Internal);
@@ -3921,4 +3978,269 @@ fn a_ci_deploy_of_an_api_postgres_micro_app_reads_neither_compute_nor_secrets() 
     let outcome = run_deploy(&world, world.ports(), &request, T0);
     assert!(world.secrets.calls().is_empty(), "{outcome:?}");
     assert!(world.compute.calls().is_empty(), "{outcome:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// App secrets: pinned versions, the own account, CI keeps what the service uses
+// ---------------------------------------------------------------------------------------------
+
+/// `request` for the same app with `[secrets]` listing `API_KEY`.
+fn secrets_request(caller: Caller) -> DeployRequest {
+    let mut request = request(caller, Trigger::Push);
+    request.manifest =
+        Manifest::from_toml_str(&format!("{MANIFEST}\n[secrets]\nnames = [\"API_KEY\"]\n"))
+            .expect("manifest with secrets");
+    request
+}
+
+/// `zcd secret set blog API_KEY` with `value`, through the real reconciler on the world's
+/// fakes; returns the version. Calls are cleared.
+fn set_secret(world: &World, value: &str) -> String {
+    use zcd_core::reconcile::app_secrets::{AppSecretPorts, SecretTarget, store_secret_value};
+    let ports = AppSecretPorts {
+        projects: &world.projects,
+        secrets: &world.secrets,
+        iam: &world.iam,
+        run: &world.run,
+        pause: &world.pause,
+    };
+    let target = SecretTarget {
+        project: project_id(),
+        app: "blog".into(),
+        name: "API_KEY".into(),
+        manifest: None,
+        mode: Default::default(),
+    };
+    let done = block_on(store_secret_value(
+        ports,
+        &target,
+        false,
+        &SecretValue::new(value),
+    ))
+    .expect("secret set");
+    world.secrets.clear_calls();
+    world.iam.clear_calls();
+    world.run.clear_calls();
+    world.projects.clear_calls();
+    done.version
+}
+
+fn api_key(version: &str) -> zcd_core::ports::EnvVar {
+    zcd_core::ports::EnvVar {
+        name: "API_KEY".into(),
+        value: zcd_core::ports::EnvValue::Secret {
+            secret: zcd_core::reconcile::app_secrets::app_secret(&project_id(), "blog", "API_KEY"),
+            version: version.into(),
+        },
+    }
+}
+
+/// Versions of the app secret that are not destroyed.
+fn api_key_versions(world: &World) -> Vec<String> {
+    let name = zcd_core::reconcile::app_secrets::app_secret(&project_id(), "blog", "API_KEY");
+    let mut found: Vec<String> = block_on(world.secrets.list_versions(&name))
+        .expect("versions")
+        .into_iter()
+        .filter(|v| v.state != zcd_core::ports::SecretVersionState::Destroyed)
+        .map(|v| v.name.version)
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn an_app_secret_is_pinned_by_number_and_older_versions_go_once_the_revision_serves() {
+    let world = World::new();
+    assert_eq!(set_secret(&world, "first"), "1");
+    let report = deployed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0,
+    ));
+    let templates = candidate_templates(&world);
+    assert_eq!(templates[0].env, [api_key("1")]);
+    // Any app with secrets runs as its own account, the only one that reads them.
+    assert_eq!(
+        templates[0].service_account,
+        zcd_core::reconcile::app_account::app_runtime_account(&project_id(), "blog").email()
+    );
+    assert!(report.notes.iter().all(|note| !note.contains("destroyed")));
+
+    // A new value: the live service keeps version 1 until the next deploy pins version 2.
+    assert_eq!(set_secret(&world, "second"), "2");
+    assert_eq!(api_key_versions(&world), ["1", "2"]);
+    let report = deployed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0 + 60,
+    ));
+    assert_eq!(
+        candidate_templates(&world).last().expect("t").env,
+        [api_key("2")]
+    );
+    assert_eq!(api_key_versions(&world), ["2"]);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("destroyed older version(s) 1")),
+        "{:?}",
+        report.notes
+    );
+}
+
+#[test]
+fn a_failed_deploy_destroys_no_secret_version() {
+    let world = World::new();
+    set_secret(&world, "first");
+    deployed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0,
+    ));
+    set_secret(&world, "second");
+    world.probe.set_response(TAG_URL, http_response(500, &[]));
+    failed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0 + 60,
+    ));
+    // The serving revision still pins version 1: it stays.
+    assert_eq!(api_key_versions(&world), ["1", "2"]);
+}
+
+#[test]
+fn a_ci_deploy_keeps_the_versions_the_live_service_uses_and_never_reads_secret_manager() {
+    let world = World::new();
+    set_secret(&world, "first");
+    deployed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0,
+    ));
+    set_secret(&world, "second");
+    deployed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Ci),
+        T0 + 60,
+    ));
+    assert!(
+        world.secrets.calls().is_empty(),
+        "CI has no Secret Manager access"
+    );
+    assert_eq!(
+        candidate_templates(&world).last().expect("t").env,
+        [api_key("1")]
+    );
+    assert_eq!(api_key_versions(&world), ["1", "2"]);
+}
+
+#[test]
+fn a_ci_deploy_refuses_a_secret_the_live_service_does_not_use_yet() {
+    let world = World::new();
+    let err = failed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Ci),
+        T0,
+    ));
+    assert!(
+        matches!(err, DeployError::SecretsNotAttached { .. }),
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("run `zcd deploy` once in a terminal")
+    );
+    assert!(world.mutations().is_empty(), "{:?}", world.mutations());
+}
+
+#[test]
+fn a_persons_deploy_without_the_secret_is_refused_before_the_build() {
+    let world = World::new();
+    let err = failed(run_deploy(
+        &world,
+        world.ports(),
+        &secrets_request(Caller::Human),
+        T0,
+    ));
+    let text = err.to_string();
+    assert!(matches!(err, DeployError::SecretNotReady { .. }), "{text}");
+    assert!(text.contains("zcd secret set blog API_KEY"), "{text}");
+    assert!(world.mutations().is_empty(), "{:?}", world.mutations());
+}
+
+#[test]
+fn a_first_deploy_plan_names_the_app_secrets() {
+    let world = without_app(World::new());
+    set_secret(&world, "first");
+    match run_deploy(&world, world.ports(), &secrets_request(Caller::Human), T0) {
+        Ok(DeployOutcome::Planned { spec, .. }) => {
+            let steps = spec.steps().join("\n");
+            assert!(
+                steps.contains("env API_KEY from the app secrets zcd-blog-API_KEY"),
+                "{steps}"
+            );
+        }
+        other => panic!("expected a plan, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_bundle_reaches_the_revision_as_one_pinned_env_var() {
+    use zcd_core::reconcile::app_secrets::{
+        AppSecretPorts, SecretTarget, bundle_secret, store_secret_value,
+    };
+    let world = World::new();
+    let ports = AppSecretPorts {
+        projects: &world.projects,
+        secrets: &world.secrets,
+        iam: &world.iam,
+        run: &world.run,
+        pause: &world.pause,
+    };
+    let target = SecretTarget {
+        project: project_id(),
+        app: "blog".into(),
+        name: "API_KEY".into(),
+        manifest: None,
+        mode: zcd_core::manifest::SecretsMode::Bundle,
+    };
+    block_on(store_secret_value(
+        ports,
+        &target,
+        false,
+        &SecretValue::new("value"),
+    ))
+    .expect("set");
+    world.run.clear_calls();
+    let mut request = request(Caller::Human, Trigger::Push);
+    request.manifest = Manifest::from_toml_str(&format!(
+        "{MANIFEST}\n[secrets]\nmode = \"bundle\"\nnames = [\"API_KEY\"]\n"
+    ))
+    .expect("manifest");
+    deployed(run_deploy(&world, world.ports(), &request, T0));
+    assert_eq!(
+        candidate_templates(&world)[0].env,
+        [
+            zcd_core::ports::EnvVar {
+                name: "ZCD_SECRETS".into(),
+                value: zcd_core::ports::EnvValue::Secret {
+                    secret: bundle_secret(&project_id(), "blog"),
+                    version: "1".into(),
+                },
+            },
+            // The key names, for CI deploys (which cannot read Secret Manager).
+            zcd_core::ports::EnvVar {
+                name: "ZCD_SECRETS_KEYS".into(),
+                value: zcd_core::ports::EnvValue::Literal("API_KEY".into()),
+            },
+        ]
+    );
 }

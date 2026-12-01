@@ -972,7 +972,11 @@ fn apply_refuses_drift_and_changed_inputs() {
         at(T0 + 121),
     ))
     .expect_err("binary changed");
-    assert!(matches!(err, InitError::InputsChanged { .. }), "{err:?}");
+    assert!(matches!(err, InitError::DistChanged { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("run `zcd init` again"), "{text}");
+    assert!(text.contains("ZCD_DIST_BINARY"), "{text}");
+    assert!(text.contains("x86_64-unknown-linux-musl"), "{text}");
 
     // Another target project.
     let other_project = ProjectId::parse("zcd-other-123456").expect("id");
@@ -2458,6 +2462,8 @@ fn a_zcd_that_is_not_the_musl_build_skips_the_dist_upload_with_a_warning() {
         "{warning}"
     );
     assert!(warning.contains("missing"), "{warning}");
+    // It names the way out on macOS: the musl build through ZCD_DIST_BINARY.
+    assert!(warning.contains("ZCD_DIST_BINARY"), "{warning}");
     let stored = plan.stored.as_ref().expect("stored");
     block_on(apply_init(
         world.ports(),

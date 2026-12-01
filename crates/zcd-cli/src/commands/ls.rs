@@ -21,7 +21,9 @@ use zcd_core::inventory::{
     CostView, DatabaseKind, IngressView, Inventory, InventoryPorts, KillSwitchView, ReleaseView,
     ServiceRole, SourceView, collect,
 };
+use zcd_core::ks_state::AckMode;
 use zcd_core::ports::{NeonApi, PortError, ProjectId};
+use zcd_core::reconcile::revive::raised_budget_stays;
 use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::{
     ComputeRest, FirestoreRest, GcpClient, HostingRest, NetworkPolicy, ProjectsRest, RunRest,
@@ -309,6 +311,37 @@ pub fn render(inventory: &Inventory) -> String {
         }
     }
 
+    // A raised budget stays until `zcd init`: every listing reminds of it.
+    let raised: Vec<String> = inventory
+        .projects
+        .iter()
+        .filter_map(|row| {
+            let ack = row
+                .state
+                .as_ref()?
+                .ack
+                .as_ref()
+                .filter(|ack| ack.mode == AckMode::RaiseBudget)?;
+            Some(format!(
+                "{}: the budget is {} instead of 1 (raised at {}): the kill switch acts only at \
+                 the higher thresholds; {}",
+                row.project,
+                ack.budget_amount
+                    .map_or_else(|| "above 1".to_owned(), |amount| amount.to_string()),
+                ack.raised_at
+                    .as_ref()
+                    .map_or("an unknown time", |at| at.as_str()),
+                raised_budget_stays(&row.project)
+            ))
+        })
+        .collect();
+    if !raised.is_empty() {
+        let _ = writeln!(out, "\nBUDGET RAISED");
+        for line in raised {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+
     let _ = writeln!(
         out,
         "\nCost: the highest spend the budget reported this billing month, in the billing \
@@ -410,8 +443,8 @@ impl Apis {
 /// `zcd ls` with the real adapters.
 pub async fn run(args: &LsArgs, network: NetworkPolicy) -> Result<LsOutput, String> {
     let (_, client) = bootstrap_client(network).map_err(|err| err.to_string())?;
-    let apis = Apis::new(&client, network, crate::commands::neon::listing_key())
-        .map_err(|err| err.to_string())?;
+    let key = crate::commands::neon::listing_key(network, args.project.as_ref()).await;
+    let apis = Apis::new(&client, network, key).map_err(|err| err.to_string())?;
     ls(apis.ports(), args, SystemTime::now()).await
 }
 
@@ -440,6 +473,45 @@ mod tests {
         let output = ls_text(fakes.ports(true), None, false);
         assert!(!output.fails);
         insta::assert_snapshot!("ls_table", output.text);
+    }
+
+    #[test]
+    fn a_raised_budget_is_listed_until_zcd_init_returns_it_to_1() {
+        use zcd_core::ks_state::{Ack, KsState, TripLevel, state_object};
+        use zcd_testkit::inventory::{SHARED_NUMBER, fresh_state};
+        let fakes = InventoryFakes::two_projects();
+        let mut state = KsState::parse(&fresh_state(SHARED)).expect("state");
+        state.ack = Some(Ack {
+            mode: AckMode::RaiseBudget,
+            acked_through_interval: None,
+            tripped_level: TripLevel::L50,
+            cost_at_ack: Default::default(),
+            budget_amount: Some("3".parse().expect("amount")),
+            raised_at: Some(
+                zcd_core::ks_state::Timestamp::parse("2026-11-09T18:00:00Z").expect("ts"),
+            ),
+        });
+        fakes.objects.put(
+            &state_object(SHARED_NUMBER),
+            &state.to_canonical_bytes().expect("bytes"),
+        );
+        let output = ls_text(fakes.ports(true), None, false);
+        let section = output
+            .text
+            .split_once("\nBUDGET RAISED\n")
+            .map(|(_, rest)| rest.lines().next().unwrap_or_default())
+            .expect("a BUDGET RAISED section");
+        assert_eq!(
+            section,
+            format!(
+                "{SHARED}: the budget is 3 instead of 1 (raised at 2026-11-09T18:00:00Z): the kill \
+                 switch acts only at the higher thresholds; it stays raised until you run `zcd \
+                 init --project {SHARED}`, which returns it to 1; zcd never lowers it by itself"
+            )
+        );
+        // Without a raise, no such section (the snapshot of the table shows the rest).
+        let output = ls_text(InventoryFakes::two_projects().ports(true), None, false);
+        assert!(!output.text.contains("BUDGET RAISED"), "{}", output.text);
     }
 
     #[test]

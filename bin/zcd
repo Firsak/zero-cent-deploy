@@ -17,16 +17,22 @@
 #      c. the GitHub API with ZCD_GITHUB_TOKEN (fallback without gh).
 #      A hash mismatch stops everything: nothing runs and no other source is tried.
 #   4. Nothing worked: the error explains how to build zcd locally and set ZCD_BIN.
+# ZCD_SHIM_CACHE_ONLY=1 (the consent hook sets it to read a plan summary) runs only a cached zcd
+# and never downloads: without one it stops.
 #
 # After each release, .github/workflows/pin-shim.yml rewrites ZCD_VERSION and the ZCD_SHA256_*
 # lines (sha256 of the release .tar.xz) with .github/scripts/pin-shim.sh in a pull request.
-# Only the static musl build is downloaded on Linux x86_64; it is also the build `zcd init`
-# uploads to the dist bucket for CI.
+# Builds: the static musl build on Linux x86_64, the macOS build on a Mac (Apple Silicon also
+# from an x86_64 shell under Rosetta). The musl build is also the one `zcd init` uploads to the
+# dist bucket for CI, which runs on Linux: on a Mac the shim installs it as well, verified the
+# same way, and passes its path to zcd in ZCD_DIST_BINARY (unless that is already set).
 set -eu
 
 ZCD_VERSION="0.1.1"
 ZCD_REPO="Firsak/zero-cent-deploy"
 ZCD_SHA256_x86_64_unknown_linux_musl="3e3776f35a7c7daceb1b2f1082fe1798f0cab3555e2d6b3a132b68ef77a86dad"
+ZCD_SHA256_x86_64_apple_darwin=""
+ZCD_SHA256_aarch64_apple_darwin=""
 
 die() {
     echo "zcd shim: $*" >&2
@@ -45,21 +51,44 @@ fi
 # Plugin variables are not exported to the Bash tool, so the cache lives in XDG data.
 cache_root="${ZCD_CACHE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zcd}"
 
+dist_target="x86_64-unknown-linux-musl"
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) target="x86_64-unknown-linux-musl" ;;
-    *) die "no zcd release for $(uname -s)-$(uname -m) (releases cover Linux x86_64 only); build zcd yourself and set ZCD_BIN (see below)
+    Linux-x86_64) target="$dist_target" ;;
+    Darwin-arm64) target="aarch64-apple-darwin" ;;
+    Darwin-x86_64)
+        # An x86_64 shell under Rosetta on Apple Silicon still gets the native build.
+        translated="$(sysctl -in sysctl.proc_translated 2>/dev/null)" || translated=""
+        if [ "$translated" = 1 ]; then
+            target="aarch64-apple-darwin"
+        else
+            target="x86_64-apple-darwin"
+        fi
+        ;;
+    *) die "no zcd release for $(uname -s)-$(uname -m) (releases cover Linux x86_64 and macOS); build zcd yourself and set ZCD_BIN
   cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
   export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\"" ;;
 esac
 
-case "$target" in
-    x86_64-unknown-linux-musl) want="$ZCD_SHA256_x86_64_unknown_linux_musl" ;;
-    *) want="" ;;
-esac
-case "$want" in
-    *[!0-9a-f]* | "") die "no valid pinned sha256 for $target in this shim; reinstall the plugin" ;;
-esac
-[ "${#want}" -eq 64 ] || die "pinned sha256 for $target is malformed"
+# The pinned archive sha256 of a target, in $pin; empty when this shim pins no build for it.
+pin_of() { # target
+    case "$1" in
+        x86_64-unknown-linux-musl) pin="$ZCD_SHA256_x86_64_unknown_linux_musl" ;;
+        x86_64-apple-darwin) pin="$ZCD_SHA256_x86_64_apple_darwin" ;;
+        aarch64-apple-darwin) pin="$ZCD_SHA256_aarch64_apple_darwin" ;;
+        *) pin="" ;;
+    esac
+    [ -n "$pin" ] || return 0
+    case "$pin" in
+        *[!0-9a-f]*) die "pinned sha256 for $1 is malformed" ;;
+    esac
+    [ "${#pin}" -eq 64 ] || die "pinned sha256 for $1 is malformed"
+}
+
+pin_of "$target"
+want="$pin"
+[ -n "$want" ] || die "this shim pins no zcd $ZCD_VERSION build for $target (that release has none); update the plugin, or build zcd yourself and set ZCD_BIN
+  cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
+  export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\""
 
 # From stdin: the tools escape some file names in their output, and stdin has none.
 sha256_of() {
@@ -70,35 +99,42 @@ sha256_of() {
     fi
 }
 
-bin="$cache_root/$ZCD_VERSION/$target/zcd"
-if [ -x "$bin" ] && [ ! -e "$bin.sha256" ] && [ ! -L "$bin.sha256" ]; then
-    # Installed by an older shim, which recorded no hash: treated as not installed, so the
-    # download below verifies the release archive again and replaces the binary and the hash.
-    echo "zcd shim: $bin has no recorded sha256 (an older shim installed it); downloading and verifying zcd $ZCD_VERSION again" >&2
-elif [ -x "$bin" ]; then
+# Whether the cached binary $1 may run: 0 = it matches the sha256 the shim recorded next to it,
+# 1 = not installed (or installed by an older shim, which recorded no hash: then the release is
+# downloaded and verified again, and the binary and the hash are replaced). A cached binary that
+# changed, or a hash file that is not a regular file with one sha256, stops everything: nothing
+# is deleted and nothing else runs.
+cached_ok() { # binary
+    if [ -x "$1" ] && [ ! -e "$1.sha256" ] && [ ! -L "$1.sha256" ]; then
+        echo "zcd shim: $1 has no recorded sha256 (an older shim installed it); downloading and verifying zcd $ZCD_VERSION again" >&2
+        return 1
+    fi
+    [ -x "$1" ] || return 1
     # The pinned hash is the archive's, so the binary is checked against the hash of its own
-    # that the shim recorded at install time. Nothing is deleted and nothing else runs.
-    fix="To download and verify it again, remove the cache directory: rm -rf \"${bin%/*}\""
+    # that the shim recorded at install time.
+    fix="To download and verify it again, remove the cache directory: rm -rf \"${1%/*}\""
     recorded=""
-    if [ -f "$bin.sha256" ] && [ ! -L "$bin.sha256" ]; then
-        recorded="$(cat "$bin.sha256" 2>/dev/null)" || recorded=""
+    if [ -f "$1.sha256" ] && [ ! -L "$1.sha256" ]; then
+        recorded="$(cat "$1.sha256" 2>/dev/null)" || recorded=""
     fi
     case "$recorded" in
-        *[!0-9a-f]* | "") die "refusing to run the cached $bin: $bin.sha256 is not a sha256 (or not a regular file), so the binary cannot be checked; nothing was run. $fix" ;;
+        *[!0-9a-f]* | "") die "refusing to run the cached $1: $1.sha256 is not a sha256 (or not a regular file), so the binary cannot be checked; nothing was run. $fix" ;;
     esac
-    [ "${#recorded}" -eq 64 ] || die "refusing to run the cached $bin: $bin.sha256 is not a sha256, so the binary cannot be checked; nothing was run. $fix"
-    got="$(sha256_of "$bin")" || got=""
-    [ "$got" = "$recorded" ] || die "refusing to run the cached $bin: its sha256 ${got:-(unreadable)} differs from $recorded recorded in $bin.sha256 when the shim installed it, so it was changed after the download; nothing was run. $fix"
-    exec "$bin" "$@"
-fi
+    [ "${#recorded}" -eq 64 ] || die "refusing to run the cached $1: $1.sha256 is not a sha256, so the binary cannot be checked; nothing was run. $fix"
+    got="$(sha256_of "$1")" || got=""
+    [ "$got" = "$recorded" ] || die "refusing to run the cached $1: its sha256 ${got:-(unreadable)} differs from $recorded recorded in $1.sha256 when the shim installed it, so it was changed after the download; nothing was run. $fix"
+    return 0
+}
 
-asset="zcd-cli-$target.tar.xz"
 tag="v$ZCD_VERSION"
 
+# Download sources, tried in this order by install_target, which sets $asset. curl gives up on a
+# connection that does not open within 20 s or moves less than 1 KB/s for a minute, so a stuck
+# network cannot hold every zcd command (a Mac retries a missing musl build on each run).
 # a. Public release asset (anonymous).
 from_public() { # dest
     command -v curl >/dev/null 2>&1 || return 1
-    curl -fsSL -o "$1" "https://github.com/$ZCD_REPO/releases/download/$tag/$asset" 2>/dev/null
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o "$1" "https://github.com/$ZCD_REPO/releases/download/$tag/$asset" 2>/dev/null
 }
 
 # b. gh with the user's own login (fallback).
@@ -131,54 +167,103 @@ from_token() { # dest
     command -v curl >/dev/null 2>&1 || return 1
     api="https://api.github.com/repos/$ZCD_REPO"
     printf 'Authorization: Bearer %s\n' "$ZCD_GITHUB_TOKEN" |
-        curl -fsSL -H @- -H 'Accept: application/vnd.github+json' -o "$tmp/release.json" \
+        curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 60 -H @- -H 'Accept: application/vnd.github+json' -o "$tmp/release.json" \
             "$api/releases/tags/$tag" 2>/dev/null || return 1
     id="$(asset_id "$tmp/release.json" "$asset")"
     [ -n "$id" ] || return 1
     printf 'Authorization: Bearer %s\n' "$ZCD_GITHUB_TOKEN" |
-        curl -fsSL -H @- -H 'Accept: application/octet-stream' -o "$1" \
+        curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 60 -H @- -H 'Accept: application/octet-stream' -o "$1" \
             "$api/releases/assets/$id" 2>/dev/null
 }
 
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-archive="$tmp/$asset"
-got=""
-for source in public gh token; do
-    rm -f "$archive"
-    if "from_$source" "$archive" && [ -s "$archive" ]; then
-        got="$(sha256_of "$archive")"
-        [ "$got" = "$want" ] || die "sha256 mismatch for $asset from $source: got $got, pinned $want; nothing was run"
-        break
+tmp=""
+# One temporary directory for every download of this run, removed on exit.
+make_tmp() {
+    [ -z "$tmp" ] || return 0
+    tmp="$(mktemp -d)" || tmp=""
+    [ -n "$tmp" ] && [ -d "$tmp" ] || die "cannot create a temporary directory; nothing was run"
+    trap 'rm -rf "$tmp"' EXIT
+}
+
+# Downloads the release archive of target $1, checks it against the pinned sha256 $2 and installs
+# its zcd as $3, with the binary's own sha256 in $3.sha256. Returns 1 when no source worked; a
+# hash mismatch stops everything (nothing runs and no other source is tried). It runs as a
+# condition (`if`, `||`), where `set -e` does not apply, so every step checks its own result.
+install_target() { # target pinned-sha256 binary
+    make_tmp
+    asset="zcd-cli-$1.tar.xz"
+    archive="$tmp/$asset"
+    got=""
+    for source in public gh token; do
+        rm -f "$archive"
+        if "from_$source" "$archive" && [ -s "$archive" ]; then
+            got="$(sha256_of "$archive")"
+            [ "$got" = "$2" ] || die "sha256 mismatch for $asset from $source: got $got, pinned $2; nothing was run"
+            break
+        fi
+    done
+    [ -n "$got" ] || return 1
+
+    # Each archive unpacks into its own directory: a Mac installs two builds in one run.
+    unpacked="$tmp/unpacked-$1"
+    mkdir -p "$unpacked" || die "cannot create $unpacked; nothing was run"
+    tar -xJf "$archive" -C "$unpacked" || die "cannot unpack $asset; nothing was run"
+    found="$(find "$unpacked" -type f -name zcd | head -n 1)"
+    [ -n "$found" ] || die "archive $asset has no zcd binary"
+    mkdir -p "$(dirname "$3")" || die "cannot create the cache directory $(dirname "$3"); nothing was run"
+    install -m 0755 "$found" "$3.partial.$$" || die "cannot write $3.partial.$$; nothing was run"
+    # The binary's own sha256 for the check of every cached run, written before the binary
+    # moves into place: an install cut short leaves a hash without a binary, and the next run
+    # downloads.
+    bin_sha256="$(sha256_of "$3.partial.$$")" || bin_sha256=""
+    case "$bin_sha256" in
+        *[!0-9a-f]* | "") rm -f "$3.partial.$$"; die "cannot compute the sha256 of the extracted zcd; nothing was run" ;;
+    esac
+    if [ "${#bin_sha256}" -ne 64 ]; then
+        rm -f "$3.partial.$$"
+        die "cannot compute the sha256 of the extracted zcd; nothing was run"
     fi
-done
-if [ -z "$got" ]; then
-    die "cannot download $asset ($tag) from $ZCD_REPO (check the network and https://github.com/$ZCD_REPO/releases/tag/$tag). Other ways:
+    if ! printf '%s\n' "$bin_sha256" >"$3.sha256.partial.$$" || ! chmod 0644 "$3.sha256.partial.$$" ||
+        ! mv "$3.sha256.partial.$$" "$3.sha256" || ! mv "$3.partial.$$" "$3"; then
+        rm -f "$3.partial.$$" "$3.sha256.partial.$$"
+        die "cannot install $3; nothing was run"
+    fi
+}
+
+bin="$cache_root/$ZCD_VERSION/$target/zcd"
+cache_only="${ZCD_SHIM_CACHE_ONLY:-}"
+downloaded=""
+if ! cached_ok "$bin"; then
+    [ -z "$cache_only" ] || die "zcd $ZCD_VERSION is not in the cache and ZCD_SHIM_CACHE_ONLY is set; nothing was downloaded or run"
+    install_target "$target" "$want" "$bin" || die "cannot download $asset ($tag) from $ZCD_REPO (check the network and https://github.com/$ZCD_REPO/releases/tag/$tag). Other ways:
   - gh auth login        (the shim then downloads with gh)
   - export ZCD_GITHUB_TOKEN=<token that can read $ZCD_REPO>
   - build zcd yourself:  cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
                          export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\""
+    downloaded=1
 fi
 
-tar -xJf "$archive" -C "$tmp"
-found="$(find "$tmp" -type f -name zcd | head -n 1)"
-[ -n "$found" ] || die "archive $asset has no zcd binary"
-mkdir -p "$(dirname "$bin")"
-install -m 0755 "$found" "$bin.partial.$$"
-# The binary's own sha256 for the check of every cached run, written before the binary moves
-# into place: an install cut short leaves a hash without a binary, and the next run downloads.
-bin_sha256="$(sha256_of "$bin.partial.$$")" || bin_sha256=""
-case "$bin_sha256" in
-    *[!0-9a-f]* | "") rm -f "$bin.partial.$$"; die "cannot compute the sha256 of the extracted zcd; nothing was run" ;;
-esac
-if [ "${#bin_sha256}" -ne 64 ]; then
-    rm -f "$bin.partial.$$"
-    die "cannot compute the sha256 of the extracted zcd; nothing was run"
+# On a Mac: the musl build of the same release for `zcd init`, which uploads it for CI. zcd checks
+# it against its zcd.sha256 whenever it reads it, so a cached one is not hashed here on every
+# run. Without it zcd still runs; only that upload is skipped, and the next run tries again.
+if [ "$target" != "$dist_target" ] && [ -z "${ZCD_DIST_BINARY:-}" ] && [ -z "$cache_only" ]; then
+    dist_bin="$cache_root/$ZCD_VERSION/$dist_target/zcd"
+    if [ -x "$dist_bin" ] && [ -f "$dist_bin.sha256" ] && [ ! -L "$dist_bin.sha256" ]; then
+        :
+    else
+        pin_of "$dist_target"
+        if [ -n "$pin" ] && install_target "$dist_target" "$pin" "$dist_bin"; then
+            downloaded=1
+        else
+            echo "zcd shim: could not download zcd-cli-$dist_target.tar.xz ($tag), the Linux build that \`zcd init\` uploads for CI; zcd runs without it and the next run tries again" >&2
+            dist_bin=""
+        fi
+    fi
+    if [ -n "$dist_bin" ]; then
+        ZCD_DIST_BINARY="$dist_bin"
+        export ZCD_DIST_BINARY
+    fi
 fi
-printf '%s\n' "$bin_sha256" >"$bin.sha256.partial.$$"
-chmod 0644 "$bin.sha256.partial.$$"
-mv "$bin.sha256.partial.$$" "$bin.sha256"
-mv "$bin.partial.$$" "$bin"
 
 # The cache keeps at most two versions: this one and the newest other one, so going back one
 # release needs no download. Only what the shim itself put there is removed
@@ -257,10 +342,14 @@ prune_cache() {
         remove_version_dir "$dir"
     done
 }
-# Pruning never stops zcd: errors stay inside the subshell.
-(prune_cache) 2>/dev/null || :
+# Pruning never stops zcd: errors stay inside the subshell. A run from the cache prunes nothing.
+if [ -n "$downloaded" ]; then
+    (prune_cache) 2>/dev/null || :
+fi
 
 # exec skips the EXIT trap, so clean up first.
-rm -rf "$tmp"
-trap - EXIT
+if [ -n "$tmp" ]; then
+    rm -rf "$tmp"
+    trap - EXIT
+fi
 exec "$bin" "$@"

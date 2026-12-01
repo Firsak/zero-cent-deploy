@@ -41,6 +41,9 @@ shellcheck "${files[@]}"
 
 step "plugin shell tests"
 sh tests/plugin/run.sh
+
+step "secret loader templates (each language installed here; the rest is named as skipped)"
+sh tests/secrets/run.sh
 # The shim also runs under bash and busybox sh; each one that is installed runs it here.
 for test_sh in bash "busybox sh"; do
     if command -v "${test_sh%% *}" >/dev/null 2>&1; then
@@ -166,6 +169,16 @@ else
         "pip install --require-hashes -r killswitch/requirements-audit.txt)"
     skipped="$skipped pip-audit"
 fi
+
+# What can be checked for macOS without a Mac: cross-compiled clippy and bash 3.2 as /bin/sh.
+step "macOS without a Mac (scripts/check-macos.sh)"
+macos_status=0
+bash scripts/check-macos.sh || macos_status=$?
+case "$macos_status" in
+    0) ;;
+    3) skipped="$skipped macos-partial" ;;
+    *) exit 1 ;;
+esac
 
 if [ -n "$skipped" ]; then
     printf '\nall gates green, but SKIPPED:%s (CI runs them)\n' "$skipped"

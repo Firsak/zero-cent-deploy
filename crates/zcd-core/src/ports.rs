@@ -341,6 +341,14 @@ pub enum EnvValue {
         secret: SecretName,
         version: String,
     },
+    /// A Secret Manager reference by project number (`projects/<number>/secrets/<id>`, as
+    /// `gcloud` may write it): zcd cannot tell which project it is in, so it never destroys a
+    /// version of a secret named like it.
+    SecretByProjectNumber {
+        project_number: String,
+        secret: String,
+        version: String,
+    },
 }
 
 /// Container environment variable.
@@ -492,6 +500,9 @@ pub struct Revision {
     pub image: Option<String>,
     /// When the revision was created.
     pub created_at: Option<SystemTime>,
+    /// Environment of the first container, in API order (app secrets: the versions a serving
+    /// revision reads when an instance starts).
+    pub env: Vec<EnvVar>,
 }
 
 /// Cloud Run Admin API v2.
@@ -1145,7 +1156,8 @@ pub enum WritePrecondition {
     GenerationMatch(Generation),
 }
 
-/// Authoritative kill-switch state and its history/archive objects.
+/// Authoritative kill-switch state and its history/archive objects, and the DNS backups of
+/// `zcd domain` (`dns-backups/<domain>/`).
 #[async_trait]
 pub trait StateStore: Send + Sync {
     /// Reads an object, `None` if missing.
@@ -1157,6 +1169,8 @@ pub trait StateStore: Send + Sync {
         bytes: &[u8],
         precondition: WritePrecondition,
     ) -> Result<Generation, PortError>;
+    /// Every object of `bucket` whose name starts with `prefix`, sorted by name.
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1306,6 +1320,9 @@ pub trait SecretsApi: Send + Sync {
     ) -> Result<SecretVersionName, PortError>;
     /// Versions of a secret (≤ 6 active versions are free).
     async fn list_versions(&self, name: &SecretName) -> Result<Vec<SecretVersion>, PortError>;
+    /// The payload of one enabled version (`:access`). zcd reads only the Neon API key this
+    /// way, for the user's own Neon calls from this machine; never print or log it.
+    async fn access_version(&self, version: &SecretVersionName) -> Result<SecretValue, PortError>;
     /// Destroys an old version.
     async fn destroy_version(&self, version: &SecretVersionName) -> Result<(), PortError>;
     /// Deletes a secret with all versions (`zcd down`).

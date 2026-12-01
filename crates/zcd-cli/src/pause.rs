@@ -15,4 +15,8 @@ impl Pause for TokioPause {
         eprintln!("zcd: {reason}");
         tokio::time::sleep(duration).await;
     }
+
+    async fn time_limit(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
 }

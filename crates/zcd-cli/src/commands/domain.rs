@@ -9,8 +9,11 @@
 //! * `--apply-dns`, `--cutover`, `--rollback` print a plan with its id;
 //!   `zcd apply <plan-id>` (with the plugin, Claude Code asks first) executes it. They need `CLOUDFLARE_API_TOKEN` in the terminal
 //!   (never in CI); the token is never printed.
-//! * DNS backups are JSON files in `$XDG_STATE_HOME/zcd/dns-backups/<domain>/` (local, so a
-//!   rollback works without Google Cloud).
+//! * DNS backups are JSON files in the state bucket (`dns-backups/<domain>/`) and in
+//!   `$XDG_STATE_HOME/zcd/dns-backups/<domain>/`, with the same names and bytes. The local copy
+//!   stays, so a rollback works while billing is unlinked and the bucket cannot be read. Copies
+//!   of backups that only the bucket had go to `<domain>/from-bucket/`, apart from the backups
+//!   taken on this machine.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,7 +22,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use zcd_core::domain::{DnsBackup, DnsBackups, parse_domain, purpose};
+use zcd_core::domain::{
+    BackupFile, BackupOrigin, DnsBackups, check_backup_domain, is_backup_file_name, parse_domain,
+    purpose,
+};
 use zcd_core::manifest::Manifest;
 use zcd_core::plan::{PLAN_TTL_SECS, PlanId, PlanStore, StoredPlan, default_plan_dir};
 use zcd_core::ports::{
@@ -126,7 +132,8 @@ pub fn domain_of(
 // Backups on disk
 // ---------------------------------------------------------------------------------------------
 
-/// DNS backups as `<root>/<domain>/<taken_at>[-n].json`.
+/// DNS backups as `<root>/<domain>/<taken_at>[-n].json`, the same names and bytes as in the
+/// state bucket; copies of the bucket's in `<root>/<domain>/from-bucket/`.
 pub struct DirDnsBackups {
     root: PathBuf,
 }
@@ -147,79 +154,71 @@ impl DirDnsBackups {
         Some(Self::new(plans.parent()?.join("dns-backups")))
     }
 
-    /// The directory of one domain. Domains are checked host names; anything that could leave
-    /// the root is refused.
-    fn dir(&self, domain: &str) -> io::Result<PathBuf> {
-        let safe = !domain.is_empty()
-            && !domain.starts_with('.')
-            && domain
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
-        if safe {
-            Ok(self.root.join(domain))
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("`{domain}` is not a domain name"),
-            ))
-        }
+    /// The directory of one domain's backups from `origin`. Domains are checked host names;
+    /// anything that could leave the root is refused.
+    fn dir(&self, domain: &str, origin: BackupOrigin) -> io::Result<PathBuf> {
+        check_backup_domain(domain)?;
+        let dir = self.root.join(domain);
+        Ok(match origin {
+            BackupOrigin::ThisMachine => dir,
+            BackupOrigin::StateBucket => dir.join(FROM_BUCKET),
+        })
     }
 }
 
+/// The subdirectory of a domain's backups that holds copies of the state bucket's.
+const FROM_BUCKET: &str = "from-bucket";
+
 impl DnsBackups for DirDnsBackups {
-    fn save(&self, backup: &DnsBackup) -> io::Result<String> {
-        let dir = self.dir(&backup.domain)?;
-        fs::create_dir_all(&dir)?;
-        let json = serde_json::to_vec_pretty(backup)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        for attempt in 0u32.. {
-            let name = if attempt == 0 {
-                format!("{}.json", backup.taken_at)
-            } else {
-                format!("{}-{attempt}.json", backup.taken_at)
-            };
-            let path = dir.join(name);
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    file.write_all(&json)?;
-                    file.sync_all()?;
-                    return Ok(path.display().to_string());
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
+    fn save(&self, domain: &str, file: &BackupFile, origin: BackupOrigin) -> io::Result<String> {
+        if !is_backup_file_name(&file.name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{}` is not the name of a DNS backup", file.name),
+            ));
         }
-        unreachable!("u32 attempts exhausted")
+        let dir = self.dir(domain, origin)?;
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(&file.name);
+        // Create only: a backup is never replaced.
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        out.write_all(&file.bytes)?;
+        out.sync_all()?;
+        Ok(path.display().to_string())
     }
 
-    fn list(&self, domain: &str) -> io::Result<Vec<DnsBackup>> {
-        let dir = self.dir(domain)?;
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(err),
-        };
-        let mut backups = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
+    fn list(&self, domain: &str) -> io::Result<Vec<(BackupFile, String, BackupOrigin)>> {
+        let mut files = Vec::new();
+        for origin in [BackupOrigin::ThisMachine, BackupOrigin::StateBucket] {
+            let dir = self.dir(domain, origin)?;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            for entry in entries {
+                let path = entry?.path();
+                let Some(name) = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| is_backup_file_name(name))
+                else {
+                    continue;
+                };
+                let name = name.to_owned();
+                let bytes = fs::read(&path)?;
+                files.push((
+                    BackupFile { name, bytes },
+                    path.display().to_string(),
+                    origin,
+                ));
             }
-            let bytes = fs::read(&path)?;
-            let backup: DnsBackup = serde_json::from_slice(&bytes).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{} is not a zcd DNS backup: {err}", path.display()),
-                )
-            })?;
-            backups.push((backup.taken_at, path, backup));
         }
-        backups.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        Ok(backups.into_iter().map(|(_, _, backup)| backup).collect())
+        files.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        Ok(files)
     }
 }
 
@@ -521,7 +520,7 @@ pub async fn apply(
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use zcd_core::domain::{ExistingRecord, FIREBASE_A, RecordData};
+    use zcd_core::domain::{DnsBackup, ExistingRecord, FIREBASE_A, RecordData};
     use zcd_core::ks_state::state_object;
     use zcd_core::ports::{
         CustomDomain, DnsRecordSpec, HostingConfig, Labels, Project, ProjectNumber, ProjectState,
@@ -935,8 +934,15 @@ mod tests {
         let backups = DirDnsBackups::new(dir.path());
         let listed = backups.list("example.com").expect("list");
         assert_eq!(listed.len(), 1);
+        let (file, location, origin) = &listed[0];
+        assert_eq!(*origin, BackupOrigin::ThisMachine);
+        assert!(
+            location.ends_with(&format!("example.com/{}", file.name)),
+            "{location}"
+        );
+        let backup = DnsBackup::parse(&file.bytes, location).expect("backup");
         assert_eq!(
-            listed[0].records,
+            backup.records,
             [
                 ExistingRecord {
                     id: "rec-1".into(),
@@ -1068,6 +1074,49 @@ mod tests {
                 .list("never-saved.example.com")
                 .expect("empty")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn copies_of_the_buckets_backups_are_kept_apart_and_listed_as_such() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backups = DirDnsBackups::new(dir.path());
+        let file = |name: &str| BackupFile {
+            name: name.into(),
+            bytes: b"{}".to_vec(),
+        };
+        let own = backups
+            .save("example.com", &file("1.json"), BackupOrigin::ThisMachine)
+            .expect("own");
+        let copy = backups
+            .save("example.com", &file("2.json"), BackupOrigin::StateBucket)
+            .expect("copy");
+        assert!(own.ends_with("example.com/1.json"), "{own}");
+        assert!(copy.ends_with("example.com/from-bucket/2.json"), "{copy}");
+        // Create only, in both places.
+        for origin in [BackupOrigin::ThisMachine, BackupOrigin::StateBucket] {
+            let name = if origin == BackupOrigin::ThisMachine {
+                "1.json"
+            } else {
+                "2.json"
+            };
+            let err = backups
+                .save("example.com", &file(name), origin)
+                .expect_err("taken");
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        }
+        let listed: Vec<(String, BackupOrigin)> = backups
+            .list("example.com")
+            .expect("list")
+            .into_iter()
+            .map(|(file, _, origin)| (file.name, origin))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("1.json".to_owned(), BackupOrigin::ThisMachine),
+                ("2.json".to_owned(), BackupOrigin::StateBucket),
+            ]
         );
     }
 }

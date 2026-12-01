@@ -26,7 +26,13 @@ use crate::probe::SystemProbe;
 
 /// Deploy pet projects to Google Cloud while keeping the bill at ~0 €.
 #[derive(Debug, Parser)]
-#[command(name = "zcd", version, about, long_about = None)]
+#[command(
+    name = "zcd",
+    version,
+    long_version = commands::init::long_version(),
+    about,
+    long_about = None
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -98,7 +104,8 @@ enum Command {
     /// secret with a branch's connection string (link).
     ///
     /// `zcd neon login` checks a key with Neon and stores it in your config directory, readable
-    /// only by you (with the plugin, Claude Code asks first; run it yourself, never paste the key into a chat).
+    /// only by you, or with --store secret-manager in Secret Manager of a zcd project (with the
+    /// plugin, Claude Code asks first; run it yourself, never paste the key into a chat).
     /// `zcd neon link <neon-project-id>` only reads Neon and Google Cloud and prints a plan, or
     /// "0 changes"; `zcd apply <id>` executes it. zcd never changes anything in Neon.
     Neon {
@@ -124,6 +131,17 @@ enum Command {
     Postgres {
         #[command(subcommand)]
         command: commands::postgres::PostgresCommand,
+    },
+    /// App secrets: store a value in Secret Manager for the env var NAME of an app (set), list
+    /// them (ls), plan to delete one (rm).
+    ///
+    /// `zcd secret set <app> <NAME>` reads the value in your own terminal (hidden) or from stdin,
+    /// never from an argument (with the plugin, Claude Code asks first; run it yourself). Only the
+    /// app's own runtime account may read it; `zcd deploy` attaches it when NAME is in [secrets]
+    /// of zcd.toml. `zcd secret rm` prints a plan; `zcd apply <id>` executes it.
+    Secret {
+        #[command(subcommand)]
+        command: commands::secret::SecretCommand,
     },
     /// Execute a plan made by another command (with the plugin, Claude Code asks first; refuses drift, expiry, another project).
     Apply(ApplyArgs),
@@ -373,7 +391,8 @@ struct DomainArgs {
     #[arg(long, conflicts_with = "rollback")]
     cutover: bool,
     /// Plan putting the domain's A, AAAA and CNAME records back from the newest backup taken
-    /// before it pointed at Firebase. Works while the kill switch is tripped.
+    /// before it pointed at Firebase (on this machine or in the state bucket). Works while the
+    /// kill switch is tripped, and with the backups on this machine while billing is unlinked.
     #[arg(long)]
     rollback: bool,
 }
@@ -471,6 +490,7 @@ fn main() -> ExitCode {
         Some(Command::Neon { command }) => neon(command),
         Some(Command::Firestore { command }) => firestore(command),
         Some(Command::Postgres { command }) => postgres(command),
+        Some(Command::Secret { command }) => secret(command),
         Some(Command::Apply(args)) => apply(args),
         Some(Command::Plan {
             command: PlanCommand::Show(args),
@@ -510,7 +530,7 @@ fn init(args: InitArgs) -> ExitCode {
         Ok(sources) => sources,
         Err(err) => return fail(err),
     };
-    let dist = match commands::init::running_binary() {
+    let dist = match commands::init::local_dist() {
         Ok(dist) => dist,
         Err(err) => return fail(err),
     };
@@ -731,7 +751,7 @@ fn neon(command: commands::neon::NeonCommand) -> ExitCode {
     use commands::neon::NeonCommand;
     let network = NetworkPolicy::from_env();
     let result = match command {
-        NeonCommand::Login => match block_on(commands::neon::run_login(network)) {
+        NeonCommand::Login(args) => match block_on(commands::neon::run_login(network, &args)) {
             None => return ExitCode::FAILURE,
             Some(result) => result,
         },
@@ -745,24 +765,46 @@ fn neon(command: commands::neon::NeonCommand) -> ExitCode {
                 Ok(request) => request,
                 Err(err) => return fail(err),
             };
-            let apis = match commands::neon::link_apis(network, &request.project) {
-                Ok(apis) => apis,
-                Err(err) => return fail(err),
-            };
-            match block_on(commands::neon::link(
-                apis.ports(),
-                &request,
-                &store,
-                std::time::SystemTime::now(),
-            )) {
+            // One runtime for the key lookup and the plan: the adapters are made in it.
+            match block_on(async {
+                let apis = commands::neon::link_apis(network, &request.project).await?;
+                commands::neon::link(apis.ports(), &request, &store, std::time::SystemTime::now())
+                    .await
+                    .map_err(|err| err.to_string())
+            }) {
                 None => return ExitCode::FAILURE,
-                Some(result) => result.map_err(|err| err.to_string()),
+                Some(result) => result,
             }
         }
     };
     match result {
         Ok(text) => print_stdout(text.trim_end()),
         Err(err) => fail(err),
+    }
+}
+
+fn secret(command: commands::secret::SecretCommand) -> ExitCode {
+    use commands::secret::SecretCommand;
+    let network = NetworkPolicy::from_env();
+    let result = match command {
+        SecretCommand::Set(args) => block_on(commands::secret::run_set(network, &args)),
+        SecretCommand::Ls(args) => block_on(commands::secret::run_ls(network, &args)),
+        SecretCommand::Snippet(args) => Some(Ok(commands::secret::snippet(
+            args.language,
+            &mut io::stderr(),
+        ))),
+        SecretCommand::Rm(args) => {
+            let store = match plan_store() {
+                Ok(store) => store,
+                Err(code) => return code,
+            };
+            block_on(commands::secret::run_rm(network, &args, &store))
+        }
+    };
+    match result {
+        None => ExitCode::FAILURE,
+        Some(Ok(text)) => print_stdout(text.trim_end()),
+        Some(Err(err)) => fail(err),
     }
 }
 

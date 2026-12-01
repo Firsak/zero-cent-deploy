@@ -134,6 +134,37 @@ missing:
    the user asked to delete the data, and start your message with `Irreversible:`.
 6. Never read the password or the connection-string secret.
 
+## App secrets (API keys, tokens)
+
+An app reads a secret value from an environment variable. zcd keeps each value in Secret Manager
+as `zcd-<app>-<NAME>`, readable only by the app's own runtime account; `zcd.toml` lists only the
+names: `[secrets]` `names = ["API_KEY"]`. When the app needs a secret, or `zcd deploy` refuses
+because one is missing:
+
+1. Add the name to `[secrets]` in `zcd.toml` yourself (names only: upper case, digits, `_`).
+2. Tell the user to run `zcd secret set <app> <NAME>` **themselves, in a separate terminal of
+   their own** (not with `!` in this chat, and never as `echo value | zcd secret set ...`: the
+   value would land in the transcript or the shell history), where the input is hidden; a value
+   longer than one line goes in with `< file`, or piped from a password manager. Never ask for a value, never accept one pasted into the chat,
+   never put one in `zcd.toml`, an env file, a command line or a file you write, and never run
+   `zcd secret set` yourself, not even with a piped value. If the user pastes a value anyway, do
+   not repeat or use it: tell them to revoke it where it was issued and store a new one.
+3. When zcd says a new secret goes beyond the 6 free active secret versions of the billing
+   account, tell the user the monthly price it printed; only they decide on `--accept-cost`.
+4. After they say it is stored, run `zcd deploy`: it attaches the newest version. A CI deploy
+   keeps the version the service already uses, so a new value goes live only with a `zcd deploy`
+   from a terminal. The first secret of an app moves it to its own runtime account: if the app
+   deploys from GitHub Actions, run `zcd ci` again and handle its plan.
+5. Bundle mode (`mode = "bundle"` in `[secrets]`) keeps all values of the app in one secret, which
+   saves free versions; the service then gets one JSON variable `ZCD_SECRETS` that the app must
+   load first thing at startup. `zcd secret snippet <language>` prints a loader: add it to the app
+   (a code change; agree on it with the user first), never print or log values in it, and never
+   touch the Dockerfile for it. Suggest bundle mode when zcd says the free versions are used up.
+   Switching modes is by hand (see `docs/commands.md`).
+6. `zcd secret ls <app>` lists names and versions (never values). `zcd secret rm <app> <NAME>`
+   prints a plan (see "Plans"); remove the name from `[secrets]` and deploy first. `zcd down`
+   deletes the app's secrets.
+
 ## Scheduled rebuilds
 
 `[deploy].schedule` in `zcd.toml` rebuilds production on a cron schedule (UTC). With the default
@@ -155,6 +186,7 @@ token is missing, invalid or about to expire:
 ## Plans
 
 `zcd down`, `revive`, `init`, `route`, `ci`, `neon link`, `firestore init`, `postgres init`,
+`secret rm`,
 `domain` (for a domain that is not bound yet, and with `--apply-dns|--cutover|--rollback`)
 and a first `deploy` only print a plan and its id. Only `zcd apply <plan-id>` executes it, and Claude Code asks the user for permission first;
 that dialog shows the plan's summary and is the only confirmation the user gives.
@@ -163,7 +195,7 @@ that dialog shows the plan's summary and is the only confirmation the user gives
    last 4 hex characters, as the dialog shows it), the kind, the project, 1 to 5 short items of
    what changes, and that you run it now. The commands the hook asks for without a plan
    (`--confirm`, `zcd killswitch test`, `--rotate-password`, `--print-password`, `--repair-state`,
-   `--adopt`) get the same message without an id. For down and the hard stop start with `Irreversible:`; for DNS
+   `--adopt`) get the same message without an id. For down, secret rm and the hard stop start with `Irreversible:`; for DNS
    changes, `zcd killswitch test` and `--rotate-password` start with `Warning:`. Example:
    "Irreversible: plan f5bc94f6…a6c4 (DOWN) in zcd-e2e-0a1b2c deletes the Cloud Run service
    example-static, its image and the Hosting rewrite /example-static. Running
@@ -193,6 +225,8 @@ before planning; that is not a plan confirmation.
   command in their own terminal (see "Scheduled rebuilds").
 - Never run `zcd neon login` and never handle a Neon API key or a database connection string:
   the user runs that command in their own terminal (see "Neon database").
+- Never run `zcd secret set`, never add `--accept-cost` on your own, and never handle an app
+  secret's value: the user runs that command in their own terminal (see "App secrets").
 - Run zcd commands exactly as zcd printed them, without wrappers (`; echo "EXIT=$?"`, pipes,
   `&&` chains), so the permission dialog shows the real command; zcd's exit code is visible
   anyway. That dialog (the plugin's hook) is the human gate. Never route around it (no other

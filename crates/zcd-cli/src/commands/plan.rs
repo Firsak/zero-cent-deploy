@@ -283,6 +283,32 @@ fn outline(body: &PlanBody) -> Outline {
                 spec.changes.iter().map(|c| spec.describe(c)).collect(),
             )
         },
+        PlanBody::SecretRm(spec) => Outline {
+            tag: Some("irreversible"),
+            ..plain(
+                "SECRET RM",
+                if spec.deletes_bundle {
+                    format!(
+                        "deletes the bundle secret {} of app {} with its last key {}; its value \
+                         cannot be restored",
+                        spec.secret, spec.app, spec.name
+                    )
+                } else if spec.bundle {
+                    format!(
+                        "removes app secret {} from the bundle {} of app {}; its value cannot be \
+                         restored",
+                        spec.name, spec.secret, spec.app
+                    )
+                } else {
+                    format!(
+                        "deletes app secret {} ({}) of app {}; its value cannot be restored",
+                        spec.name, spec.secret, spec.app
+                    )
+                },
+                "changes",
+                vec![spec.step()],
+            )
+        },
         PlanBody::Ci(spec) => plain(
             "CI",
             format!(
@@ -635,6 +661,31 @@ mod tests {
             out.contains("warning: replaces the A, AAAA or CNAME records that point elsewhere"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_secret_rm_plan_says_it_is_irreversible() {
+        use zcd_core::reconcile::app_secrets::SecretRmSpec;
+        let store = MemoryPlanStore::new();
+        let plan = stored(
+            &store,
+            PlanBody::SecretRm(Box::new(SecretRmSpec {
+                project: project(),
+                app: "todo".into(),
+                name: "API_KEY".into(),
+                secret: "zcd-todo-API_KEY".into(),
+                versions: 2,
+                bundle: false,
+                deletes_bundle: false,
+            })),
+        );
+        let out = show(plan.id.as_str(), &store, at(T0 + 60)).expect("summary");
+        assert!(out.starts_with("SECRET RM (irreversible)"), "{out}");
+        assert!(
+            out.contains("deletes app secret API_KEY (zcd-todo-API_KEY) of app todo"),
+            "{out}"
+        );
+        assert!(out.contains("with all 2 version(s)"), "{out}");
     }
 
     #[test]

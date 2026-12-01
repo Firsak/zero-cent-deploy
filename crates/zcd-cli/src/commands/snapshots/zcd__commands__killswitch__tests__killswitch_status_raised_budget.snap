@@ -13,4 +13,4 @@ traffic tripwire: 10 % of the budget per hour (trips at 0.3 or more per hour); f
 budget-raised: amount 3 EUR, raised_at 2026-11-09T18:00:00Z
 
 1 warning(s):
-  - budget-raised: the budget is 3 EUR instead of 1 (raised_at 2026-11-09T18:00:00Z); `zcd init` brings it back to 1
+  - budget-raised: the budget is 3 EUR instead of 1 (raised_at 2026-11-09T18:00:00Z); it stays raised until you run `zcd init --project zcd-ks-test-5e6f70`, which returns it to 1; zcd never lowers it by itself

@@ -8,7 +8,8 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.1.1, a fix release of the first version.** Linux x86_64 only. Expect breaking changes before 1.0.
+> **Status: 0.1.1, a fix release of the first version.** Linux x86_64; macOS builds start with 0.2.0. Expect
+> breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)
@@ -18,8 +19,8 @@ project.**
 zcd is for pet projects (static sites, small APIs): a blog, a portfolio or a hobby API whose owner would
 rather see it stop than get a bill. It is not meant for apps that must stay up whatever it costs.
 
-- **Free-tier defaults.** Cloud Run scaled to zero behind Firebase Hosting, two images kept per app, one
-  shared project for all apps.
+- **Free-tier defaults.** Cloud Run scaled to zero behind Firebase Hosting, at most 2 instances per app, two
+  images kept per app, one shared project for all apps.
 - **Plan, then apply.** Every change except a deploy of an existing service is a plan you approve.
 - **No stored keys.** Your own login locally, Workload Identity Federation in GitHub Actions.
 
@@ -75,6 +76,11 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 - zcd picks defaults that fit Google's [free tiers](https://cloud.google.com/free/docs/free-cloud-features):
   Cloud Run scaled to zero (no instance runs while nobody visits), Firebase Hosting in front as router and
   CDN, two images kept per app, one shared project for all apps.
+- Each app runs at most 2 Cloud Run instances by default (`max_instances` under `[run]` in `zcd.toml`). A
+  traffic spike or a retry loop then makes responses slower, not instances more numerous. The cap acts at
+  once, while cost data reaches the budget up to 10–12 hours late: the cap limits how fast an app can
+  spend, the kill switch limits how much. `zcd audit` warns when a service allows more than 2 instances or
+  sets no cap (Cloud Run then allows up to 100).
 - Each zcd project gets a monthly budget of 1 unit of the billing account's currency (1 € on a euro
   account). The kill switch acts at 50 % and 100 % of it.
 - Free tiers are counted per billing account (Hosting egress per project). Your other projects on the
@@ -95,11 +101,11 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 
 | You need | What for |
 |---|---|
-| **Linux x86_64** | There are no release builds for other platforms yet; a source build may work there, but it is untested |
+| **Linux x86_64, or macOS** on Apple Silicon or Intel | Release builds exist for these (for macOS from 0.2.0). On Windows, use WSL2 with the Linux build (not checked yet); other platforms need a source build, which is untested |
 | **Google Cloud CLI** (`gcloud`), signed in twice | zcd uses Application Default Credentials and falls back to gcloud's login. It never uses service-account keys |
-| **Docker with buildx** | zcd builds images locally (`linux/amd64`) and pushes them to Artifact Registry |
+| **Docker with buildx** | zcd builds images locally (`linux/amd64`) and pushes them to Artifact Registry. On Apple Silicon these builds run under emulation, see below |
 | **GitHub CLI** (`gh`), only for `zcd ci` | Deploying, routing and the rest do not use it (details below) |
-| **curl and xz** (`xz-utils` on Debian and Ubuntu) | The plugin shim downloads and unpacks the release with them. It also needs `sha256sum` (or `shasum`), `awk` and `find`, which most Linux installs have |
+| **curl and xz** (`xz-utils` on Debian and Ubuntu) | The plugin shim downloads and unpacks the release with them. It also needs `sha256sum` (or `shasum`), `awk` and `find`, which most Linux installs have. macOS has all of it: its `tar` unpacks `.tar.xz` without `xz` |
 | **A Cloud Billing account** with a payment method | See [Manual steps](docs/manual-steps.md#manual-steps) |
 
 Sign in to Google Cloud, and give Docker your gcloud login for the two registry hosts:
@@ -133,6 +139,10 @@ zcd doctor --project <project-id>   # also checks the billing side
   pass `--github-owner-id` and `--github-repository-id` and skip `gh`).
 - **curl and xz.** The plugin shim downloads the release with curl and unpacks the
   `.tar.xz` with `tar` (a release you unpack by hand needs xz too).
+- **Docker on Apple Silicon.** Cloud Run runs `linux/amd64` images, so on an Apple Silicon Mac Docker
+  builds them under emulation: it works, but a build takes several times longer than on an Intel machine.
+  Docker Desktop does this out of the box (its Rosetta option makes it faster); other runtimes, such as
+  Colima, need amd64 emulation turned on. The same applies to the kill switch image `zcd init` builds.
 
 </details>
 
@@ -151,11 +161,19 @@ it stops and runs nothing. The download needs no GitHub login.
 <summary>Where the shim caches zcd, and how it checks the cache</summary>
 
 The shim caches the verified binary as
-`${XDG_DATA_HOME:-~/.local/share}/zcd/<version>/x86_64-unknown-linux-musl/zcd` (`ZCD_CACHE_DIR` replaces
-the `.../zcd` part), with the binary's own sha256 in `zcd.sha256` next to it. Every later run checks the
-cached binary against `zcd.sha256` and refuses to run a binary that changed; this catches a corrupted or
-swapped binary, not someone who can rewrite both files. A cache without `zcd.sha256` (from an older shim)
-is downloaded and verified again.
+`${XDG_DATA_HOME:-~/.local/share}/zcd/<version>/<target>/zcd` (`ZCD_CACHE_DIR` replaces the `.../zcd`
+part), with the binary's own sha256 in `zcd.sha256` next to it. The target is
+`x86_64-unknown-linux-musl` on Linux, `aarch64-apple-darwin` on Apple Silicon (also from a terminal that
+runs under Rosetta) and `x86_64-apple-darwin` on an Intel Mac. Every later run checks the cached binary
+against `zcd.sha256` and refuses to run a binary that changed; this catches a corrupted or swapped binary,
+not someone who can rewrite both files. A cache without `zcd.sha256` (from an older shim) is downloaded and
+verified again.
+
+On a Mac the shim also caches the Linux musl build of the same release, verified the same way, and passes
+its path to zcd in `ZCD_DIST_BINARY`: CI runs on Linux, and `zcd init` uploads that build for it (see
+[zcd for CI](docs/development.md#zcd-for-ci-dist-bucket)). zcd checks it against its `zcd.sha256` whenever
+it reads it. If that download fails, zcd still runs, `zcd init` skips the upload, and the next run tries
+again.
 
 </details>
 
@@ -165,15 +183,28 @@ is downloaded and verified again.
 > zcd works without Claude Code, but then nothing asks before you apply a plan: you run every command
 > yourself.
 
-Take `zcd-cli-x86_64-unknown-linux-musl.tar.xz` and `sha256.sum` from the release, check them and put
-`zcd` on your PATH:
+Take the archive for your platform and `sha256.sum` from the release, check them and put `zcd` on your
+PATH:
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 | `zcd-cli-x86_64-unknown-linux-musl.tar.xz` |
+| macOS, Apple Silicon (from 0.2.0) | `zcd-cli-aarch64-apple-darwin.tar.xz` |
+| macOS, Intel (from 0.2.0) | `zcd-cli-x86_64-apple-darwin.tar.xz` |
 
 ```sh
-sha256sum -c --ignore-missing sha256.sum
+sha256sum -c --ignore-missing sha256.sum                                  # Linux
+grep aarch64-apple-darwin.tar.xz sha256.sum | shasum -a 256 -c            # macOS (x86_64-apple-darwin on Intel)
 ```
 
-To build from source, see [Development](docs/development.md#development); `zcd init` uploads zcd for CI
-only from the static musl build.
+Download with `curl -LO` rather than a browser: macOS refuses to open an unsigned program that a browser
+downloaded. If it does, `xattr -d com.apple.quarantine zcd` clears that mark.
+
+`zcd init` uploads the static musl build for CI. On a Mac without the plugin, download
+`zcd-cli-x86_64-unknown-linux-musl.tar.xz` as well, check it the same way, and point `ZCD_DIST_BINARY` at
+the `zcd` inside it when you run `zcd init` and `zcd apply` (see
+[zcd for CI](docs/development.md#zcd-for-ci-dist-bucket)). To build from source, see
+[Development](docs/development.md#development).
 
 ## Quick start
 
@@ -251,6 +282,10 @@ zcd ci                     # optional, deploys on push: zcd apply <plan-id>, the
 - zcd never creates service-account keys. It uses your own login locally and Workload Identity Federation in
   CI, bound to the numeric IDs of the app's repository, so forks and look-alike repositories are refused.
 - CI may deploy only its own app's services. It has no billing, budget, IAM, secret or kill switch rights.
+- App secrets (API keys, tokens) live only in Secret Manager: you type the value into
+  `zcd secret set <app> <NAME>` in your own terminal, `zcd.toml` lists only the names, and only the app's own
+  runtime account can read them. Bundle mode keeps all of an app's secrets in one secret, within the free
+  tier, with a small loader in the app. See [App secrets](docs/commands.md#app-secrets).
 - Access tokens and GitHub tokens are never printed or logged, and error messages are scrubbed of the
   token even when a server echoes it back. A preview password is saved once, when it is drawn, in a file
   only you can read; zcd prints only its path unless you pass `--print-password`.

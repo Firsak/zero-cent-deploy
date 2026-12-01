@@ -54,7 +54,8 @@ again. Design health checks and clients with a generous timeout for that first r
 
    It reads `NEON_API_KEY` when that is set, else asks for the key with hidden input (piped
    input is refused: never paste the key into a chat). zcd checks the key with Neon, prints how
-   many projects it sees and keeps it for later commands (see "The API key" below).
+   many projects it sees and keeps it for later commands, by default in a local file; `zcd neon
+   login --store secret-manager` keeps it in Secret Manager instead (see "The API key" below).
 3. **Link.** In the app's repository:
 
    ```sh
@@ -158,18 +159,43 @@ the project.
 ## The API key
 
 - Every command that talks to Neon (`zcd ls`, `zcd dashboard`, `zcd neon link` and `zcd apply` of
-  a link plan) uses `NEON_API_KEY` when it is set, else the key `zcd neon login` stored.
-- The stored key is the file `$XDG_CONFIG_HOME/zcd/neon-api-key`, or
-  `~/.config/zcd/neon-api-key` without `XDG_CONFIG_HOME`: directory mode 0700, file mode 0600,
-  written in one step. zcd refuses a key file other users can read.
+  a link plan) uses `NEON_API_KEY` when it is set, else the key file, else the key in Secret
+  Manager: of the command's own project first (`zcd neon link`; also when the search for the
+  other zcd projects fails), then of every other zcd project. It names the project whose secret
+  it used. `zcd ls` and `zcd dashboard` look in Secret Manager for at most 5 seconds. They say
+  nothing when no zcd project holds the key, and one line when Secret Manager could not be fully
+  searched (the project search failed, `--project`'s secret could not be read, or no answer in
+  time); Google Cloud is listed either way.
+- **A local file (the default).** `zcd neon login` keeps the key in
+  `$XDG_CONFIG_HOME/zcd/neon-api-key`, or `~/.config/zcd/neon-api-key` without
+  `XDG_CONFIG_HOME`: directory mode 0700, file mode 0600, written in one step. zcd refuses a key
+  file other users can read.
+- **Secret Manager (your choice).** `zcd neon login --store secret-manager [--project <id>]`
+  keeps the key in the secret `zcd-neon-api-key` of the project (`--project`, else `project` of
+  zcd.toml), so zcd finds it on your other machines too. What it does:
+  - before it writes, it prints how many of the 6 free active secret versions of the billing
+    account the zcd projects use (app secrets need them too; each further one costs about
+    0.06 USD a month), and refuses nothing;
+  - only in a zcd project (one that `zcd init` made, with the label `zcd-host`); any other
+    project is refused before the key is asked for;
+  - it keeps one version: the new key is added, then every older version is destroyed (a newer
+    one that another login added at the same moment stays). If destroying fails, the key is
+    still stored and the message says so;
+  - the secret has no IAM binding of its own: only principals with Secret Manager access on the
+    whole project can read it. Those are the project's owners, and anyone you granted a Secret
+    Manager role (such as Secret Manager Secret Accessor or Admin) on the whole project; zcd does
+    not grant such a role and `zcd audit` does not check the project's roles for it. zcd refuses
+    to write into a secret of that name that has a binding or lacks zcd's label, and `zcd audit`
+    (rule `neon-key-secret`) reports any binding on the secret;
+  - it is written by this command of yours, never by a plan. While the kill switch has unlinked
+    billing, Secret Manager may not answer; a key file keeps working then.
 - Never write the key into a command (`NEON_API_KEY=napi_... zcd ls`): the command ends up in
   shell history and, in Claude Code, in the transcript. The plugin's permission check asks
   before such a command runs and says to revoke that key. A key set beforehand in your own
   shell (`export NEON_API_KEY` in a terminal, not in a chat) is fine.
-- `zcd neon logout` deletes the file. The key stays valid at Neon until you revoke it in the
-  Neon console.
-- Keeping the key in a local file is a choice of this version; a later version keeps it in
-  Secret Manager.
+- `zcd neon logout` deletes the file. A key in Secret Manager stays there:
+  `gcloud secrets delete zcd-neon-api-key --project <project>` deletes it. The key stays valid at
+  Neon until you revoke it in the Neon console.
 
 ## What zcd checks
 
@@ -179,6 +205,9 @@ the project.
   <neon-project-id>`, which restores all of that.
 - `zcd audit`, rule `runtime-sa`: the production service runs as the app's own account (or
   `zcd-run` for other recipes); any other account is an error.
+- `zcd audit`, rule `neon-key-secret`: a Neon key kept in Secret Manager has no IAM binding on
+  the secret. Project-wide Secret Manager roles are not checked: review them in the console (IAM
+  page of the project) if you granted any.
 - `zcd ls` and `zcd dashboard` list the Neon projects the key sees, each with its default branch
   and the zcd apps whose secret names it.
 
@@ -194,5 +223,4 @@ console if nothing needs it.
 - One database per branch: a branch with several databases is refused.
 - Only the direct connection string; no pooled connection and no role other than the database
   owner.
-- The key lives in a local file (see above).
 - No previews (see "Previews").

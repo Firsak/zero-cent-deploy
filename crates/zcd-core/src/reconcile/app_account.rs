@@ -67,11 +67,18 @@ pub fn uses_own_account(recipe: Recipe) -> bool {
     )
 }
 
+/// `true` when the production service of `manifest`'s app runs as the app's own account: a
+/// recipe that holds data ([`uses_own_account`]), or any app with app secrets (`[secrets]`), which
+/// only that account may read.
+pub fn needs_own_account(manifest: &Manifest) -> bool {
+    uses_own_account(manifest.recipe) || !manifest.secrets.is_empty()
+}
+
 /// The runtime account ID of the production service of `manifest`'s app: its own account for
-/// `api-neon`, `api-firestore` and `api-postgres-micro` (they hold data), else the shared
-/// `zcd-run`.
+/// `api-neon`, `api-firestore` and `api-postgres-micro` (they hold data) and for an app with app
+/// secrets, else the shared `zcd-run`.
 pub fn production_account_id(manifest: &Manifest) -> String {
-    if uses_own_account(manifest.recipe) {
+    if needs_own_account(manifest) {
         app_runtime_account_id(&manifest.name)
     } else {
         SA_RUN.to_owned()
@@ -197,6 +204,15 @@ mod tests {
             );
         }
         assert_eq!(production_account_id(&manifest("static")), SA_RUN);
+        // App secrets move any app to its own account.
+        let with_secrets = Manifest::from_toml_str(
+            "schema = 1\nname = \"todo\"\nrecipe = \"static\"\n[secrets]\nnames = [\"API_KEY\"]\n",
+        )
+        .expect("manifest");
+        assert_eq!(
+            production_account_id(&with_secrets),
+            app_runtime_account_id("todo")
+        );
         assert_eq!(setup_command(Recipe::ApiFirestore), "zcd firestore init");
         assert_eq!(setup_command(Recipe::ApiPostgresMicro), "zcd postgres init");
         assert!(setup_command(Recipe::ApiNeon).starts_with("zcd neon link"));

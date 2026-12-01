@@ -3,7 +3,7 @@
 //! A sandbox HOME holds credentials whose every secret field carries a marker string: the user's
 //! ADC file (client secret, refresh token), a service-account key named by
 //! `GOOGLE_APPLICATION_CREDENTIALS`, docker's registry auth, a git remote with a token in its
-//! URL, a GitHub token on stdin, the Cloudflare, Neon and GitHub tokens in the environment, and
+//! URL, a GitHub token (or an app secret's value) on stdin, the Cloudflare, Neon and GitHub tokens in the environment, and
 //! the Neon API key `zcd neon login` keeps in the config directory.
 //! Stub `gcloud` and `gh` print marker tokens when asked for one. Each command runs offline
 //! (`ZCD_OFFLINE=1`, so it fails at its first Google request) with a cleared environment; the
@@ -336,6 +336,37 @@ fn no_command_prints_or_stores_a_credential() {
         ),
         // NEON_API_KEY is set: checked with Neon (refused offline), nothing stored.
         (args(&["neon", "login"]), None),
+        // An app secret's value on stdin: refused offline before anything is stored.
+        (
+            [
+                args(&["secret", "set", "blog", "API_KEY", "--dir"]),
+                vec![repo.clone()],
+            ]
+            .concat(),
+            Some(sandbox.token_file.as_path()),
+        ),
+        (
+            [
+                args(&[
+                    "secret",
+                    "set",
+                    "blog",
+                    "API_KEY",
+                    "--accept-cost",
+                    "--project",
+                    PROJECT,
+                    "--dir",
+                ]),
+                vec![repo.clone()],
+            ]
+            .concat(),
+            Some(sandbox.token_file.as_path()),
+        ),
+        (args(&["secret", "ls", "blog", "--project", PROJECT]), None),
+        (
+            args(&["secret", "rm", "blog", "API_KEY", "--project", PROJECT]),
+            None,
+        ),
         (
             [
                 args(&["postgres", "init", "--dir"]),

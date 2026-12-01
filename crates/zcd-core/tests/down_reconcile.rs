@@ -2274,6 +2274,40 @@ fn the_database_secret_goes_and_the_plan_says_the_neon_database_stays() {
 }
 
 #[test]
+fn the_apps_secrets_go_and_another_apps_stay() {
+    use zcd_core::reconcile::app_secrets::{app_secret, app_secret_labels};
+
+    let world = world();
+    for (app, name) in [
+        ("blog", "API_KEY"),
+        ("blog", "STRIPE_KEY"),
+        ("shop", "API_KEY"),
+    ] {
+        world.secrets.insert_secret(
+            &app_secret(&project(), app, name),
+            app_secret_labels(app),
+            Default::default(),
+            Some(zcd_core::ports::SecretValue::new("value")),
+        );
+    }
+    let store = MemoryPlanStore::new();
+    let (spec, _, _) =
+        planned(block_on(plan_down(world.ports(), &request(), &store, at(T0))).expect("plan"));
+    let deleted: Vec<&str> = spec
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            DownChange::DeleteSecret { secret, .. } => Some(secret.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(deleted.contains(&"zcd-blog-API_KEY"), "{deleted:?}");
+    assert!(deleted.contains(&"zcd-blog-STRIPE_KEY"), "{deleted:?}");
+    assert!(!deleted.contains(&"zcd-shop-API_KEY"), "{deleted:?}");
+    world.assert_read_only();
+}
+
+#[test]
 fn the_apps_own_runtime_account_is_deleted_after_its_services() {
     use zcd_core::ports::{ServiceAccount, ServiceAccountName};
     use zcd_core::reconcile::neon::{app_runtime_account, app_runtime_account_id};

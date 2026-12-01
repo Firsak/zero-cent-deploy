@@ -77,7 +77,9 @@
 //! `CreateBudget` looks for a budget of the same name first, so a repeated create adds none.
 //!
 //! **Dist binary**: CI downloads only `zcd/<version>/zcd-x86_64-unknown-linux-musl`, so the
-//! object always has that name; a zcd that is not a musl build skips the upload with a warning.
+//! object always has that name. The CLI hands in the running zcd, or on another build (macOS)
+//! the musl build `ZCD_DIST_BINARY` names; a binary of another target skips the upload with a
+//! warning.
 //! A version is published once: when its `.sha256` names another build, workflows pin that
 //! hash, so the upload is skipped with a note instead of replacing it.
 //!
@@ -365,13 +367,14 @@ pub struct InitRequest {
     pub fast_alerts: bool,
 }
 
-/// The running zcd binary, uploaded to `zcd-dist-<projnum>`. The CLI reads the bytes; the
-/// core only hashes and uploads them. `Debug` shows the size, not the bytes.
+/// The zcd binary uploaded to `zcd-dist-<projnum>`: the running zcd, or the musl build of the
+/// same version that `ZCD_DIST_BINARY` names. The CLI reads the bytes; the core only hashes and
+/// uploads them. `Debug` shows the size, not the bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DistBinary {
     /// zcd version, e.g. `0.0.1-alpha.1`.
     pub version: String,
-    /// Target triple of the running binary, e.g. `x86_64-unknown-linux-musl`.
+    /// Target triple of the binary, e.g. `x86_64-unknown-linux-musl`.
     pub target: String,
     pub bytes: Vec<u8>,
 }
@@ -1059,6 +1062,12 @@ pub enum InitError {
         planned: String,
         current: String,
     },
+    #[error(
+        "the zcd binary for CI changed since the plan was made ({planned} → {current}); run \
+         `zcd init` again to plan with this one (on macOS the plugin's zcd launcher supplies \
+         the musl build through ZCD_DIST_BINARY)"
+    )]
+    DistChanged { planned: String, current: String },
     #[error("cannot read {what}: {source}")]
     Read {
         what: String,
@@ -2819,8 +2828,11 @@ fn compute_changes(
             if there {
                 "A musl binary of this version is already there."
             } else {
-                "That object is missing: CI cannot download zcd until `zcd init` runs from the \
-                 musl release build of the same version."
+                "That object is missing: CI cannot download zcd until `zcd init` uploads the \
+                 musl build of the same version. On macOS the plugin's zcd launcher supplies \
+                 it through ZCD_DIST_BINARY; otherwise set ZCD_DIST_BINARY to a static x86_64 \
+                 musl build of this zcd version (the binary in its release archive), or run \
+                 `zcd init` from that build."
             }
         ));
     } else if let Some(published) = obs
@@ -3227,6 +3239,9 @@ pub(crate) fn template_differences(
                     EnvValue::Secret { secret, version } => {
                         format!("{}=<secret {}:{version}>", var.name, secret.secret)
                     }
+                    EnvValue::SecretByProjectNumber {
+                        secret, version, ..
+                    } => format!("{}=<secret {secret}:{version}>", var.name),
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
