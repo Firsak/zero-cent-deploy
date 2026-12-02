@@ -156,7 +156,25 @@ impl SecretsApi for SecretsRest {
             &version.secret,
             &format!("/versions/{}:destroy", version_id(&version.version)?),
         )?;
-        let wire: WireVersion = self.client.post(url, &json!({})).await?;
+        let wire: WireVersion = match self.client.post(url, &json!({})).await {
+            Ok(wire) => wire,
+            // Google refuses to destroy a version that is destroyed already (another command
+            // destroyed it at the same moment, verified live): read it, and if it is destroyed
+            // the call has done its job.
+            Err(err @ PortError::FailedPrecondition { .. }) => {
+                let url = self.secret_url(
+                    &version.secret,
+                    &format!("/versions/{}", version_id(&version.version)?),
+                )?;
+                let wire: WireVersion = self.client.get(url).await?;
+                if version_from_wire(&version.secret, wire)?.state == SecretVersionState::Destroyed
+                {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
         let destroyed = version_from_wire(&version.secret, wire)?;
         if destroyed.state != SecretVersionState::Destroyed {
             return Err(unsupported(format!(

@@ -154,7 +154,7 @@ use crate::plan::{
     StoredPlan, load_plan, sha256_hex, store_plan, verify_for_apply,
 };
 use crate::ports::{
-    AppImageBuilder, ArApi, ComputeApi, DockerImageRef, EnvVar, FirestoreApi, HttpProbe,
+    AppImageBuilder, ArApi, ComputeApi, DockerImageRef, EnvValue, EnvVar, FirestoreApi, HttpProbe,
     HttpProbeRequest, IamApi, ImageBuilder, Ingress, Labels, LocalSmoke, LocalSmokeSpec,
     NewService, PortError, Principal, ProjectId, ProjectNumber, ProjectsApi, RepositoryName,
     Revision, RevisionName, RevisionReadiness, RevisionTemplate, RunApi, SecretName, SecretValue,
@@ -1349,6 +1349,7 @@ async fn check(
                 names,
             }
         })?;
+        notes.push(ci_secrets_note(&secret_env));
     }
     // Only a person's deploy finishes the move (the secret, the old images).
     if let (Some(moving), Caller::Human) = (&target.moving, caller) {
@@ -1375,6 +1376,26 @@ async fn check(
         notes,
         secret_env,
     })
+}
+
+/// The CI log line on app secrets: CI cannot read Secret Manager, so it keeps the versions the
+/// live service uses; a value stored since then waits for a deploy from a terminal.
+fn ci_secrets_note(env: &[EnvVar]) -> String {
+    let kept: Vec<String> = env
+        .iter()
+        .filter_map(|var| match &var.value {
+            EnvValue::Secret { secret, version } => {
+                Some(format!("{} version {version}", secret.secret))
+            }
+            _ => None,
+        })
+        .collect();
+    format!(
+        "app secrets: CI cannot read Secret Manager, so this deploy keeps what the live service \
+         uses ({}). A value stored with `zcd secret set` after the last deploy from a terminal \
+         goes live only with the next `zcd deploy` from a terminal",
+        kept.join(", ")
+    )
 }
 
 /// What an older zcd left on the existing preview `service` (see [`PreviewMove`]); `None` when it

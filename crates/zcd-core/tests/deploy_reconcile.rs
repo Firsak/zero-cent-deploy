@@ -4177,7 +4177,7 @@ fn a_ci_deploy_keeps_the_versions_the_live_service_uses_and_never_reads_secret_m
         T0,
     ));
     set_secret(&world, "second");
-    deployed(run_deploy(
+    let report = deployed(run_deploy(
         &world,
         world.ports(),
         &secrets_request(Caller::Ci),
@@ -4186,6 +4186,16 @@ fn a_ci_deploy_keeps_the_versions_the_live_service_uses_and_never_reads_secret_m
     assert!(
         world.secrets.calls().is_empty(),
         "CI has no Secret Manager access"
+    );
+    // The CI log says which version it kept and that a newer value waits for a terminal deploy.
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("zcd-blog-API_KEY version 1")
+                && note.contains("goes live only with the next `zcd deploy` from a terminal")),
+        "{:?}",
+        report.notes
     );
     assert_eq!(
         candidate_templates(&world).last().expect("t").env,

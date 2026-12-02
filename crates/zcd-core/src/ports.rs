@@ -1323,7 +1323,7 @@ pub trait SecretsApi: Send + Sync {
     /// The payload of one enabled version (`:access`). zcd reads only the Neon API key this
     /// way, for the user's own Neon calls from this machine; never print or log it.
     async fn access_version(&self, version: &SecretVersionName) -> Result<SecretValue, PortError>;
-    /// Destroys an old version.
+    /// Destroys an old version; one that is destroyed already counts as done.
     async fn destroy_version(&self, version: &SecretVersionName) -> Result<(), PortError>;
     /// Deletes a secret with all versions (`zcd down`).
     async fn delete_secret(&self, name: &SecretName) -> Result<(), PortError>;

@@ -184,6 +184,61 @@ async fn versions_are_listed_and_old_ones_destroyed() {
 }
 
 #[tokio::test]
+async fn destroying_a_version_destroyed_meanwhile_is_done_and_another_refusal_stays() {
+    // Google answers 400 FAILED_PRECONDITION "SecretVersion.state is already DESTROYED." when
+    // another command destroyed the version first (seen live with two concurrent `secret set`).
+    let refusal = || {
+        ResponseTemplate::new(400).set_body_json(json!({"error": {"code": 400,
+            "status": "FAILED_PRECONDITION",
+            "message": "SecretVersion.state is already DESTROYED."}}))
+    };
+    let h = Harness::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{SECRET}/versions/2:destroy")))
+        .respond_with(refusal())
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{SECRET}/versions/2")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "projects/zcd-home-4f2a1c/secrets/blog-preview-htpasswd/versions/2",
+            "state": "DESTROYED"
+        })))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{SECRET}/versions/3:destroy")))
+        .respond_with(refusal())
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{SECRET}/versions/3")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "projects/zcd-home-4f2a1c/secrets/blog-preview-htpasswd/versions/3",
+            "state": "ENABLED"
+        })))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let api = secrets(&h);
+    let version = |number: &str| SecretVersionName {
+        secret: preview(),
+        version: number.into(),
+    };
+    api.destroy_version(&version("2"))
+        .await
+        .expect("destroyed meanwhile");
+    assert!(matches!(
+        api.destroy_version(&version("3")).await,
+        Err(PortError::FailedPrecondition { .. })
+    ));
+    h.server.verify().await;
+}
+
+#[tokio::test]
 async fn secrets_are_deleted() {
     let h = Harness::start().await;
     Mock::given(method("DELETE"))

@@ -930,6 +930,26 @@ pub enum SecretError {
         version: String,
         destroyed: bool,
     },
+    /// Separate mode: another `zcd secret set` of the same name stored a newer version meanwhile.
+    #[error(
+        "another `zcd secret set` stored version {newer} of {secret} right after version \
+         {version} from this command, so the other value is the current one{}. Run the command \
+         again if this value should win",
+        if *.destroyed {
+            format!(" and version {version} is destroyed")
+        } else {
+            format!(
+                " (version {version} stays until the other command or the next `zcd deploy` \
+                 destroys it)"
+            )
+        }
+    )]
+    Superseded {
+        secret: String,
+        version: String,
+        newer: String,
+        destroyed: bool,
+    },
     #[error("app {app} has no secret {name} in {project} (`zcd secret ls {app}` lists them)")]
     NotFound {
         project: ProjectId,
@@ -1856,6 +1876,27 @@ pub async fn store_secret_value(
         .list_versions(&check.secret)
         .await
         .map_err(|err| step("read the versions again", &done, err))?;
+    // Separate mode: a version newer than this one means another `zcd secret set` of the same
+    // name ran at the same time; its value is the current one and its cleanup destroys this
+    // version (bundle mode catches the overlap in `check_no_concurrent_change`).
+    if target.mode == SecretsMode::Separate
+        && let Some(newer) = versions
+            .iter()
+            .map(|found| &found.name.version)
+            .filter(|found| version_number(found) > version_number(&version))
+            .max_by_key(|found| version_number(found))
+    {
+        let state = versions
+            .iter()
+            .find(|found| found.name.version == version)
+            .map_or(SecretVersionState::Destroyed, |found| found.state);
+        return Err(SecretError::Superseded {
+            secret: check.secret.secret,
+            version,
+            newer: newer.clone(),
+            destroyed: state != SecretVersionState::Enabled,
+        });
+    }
     let kept_for_live = live
         .used(&check.secret)
         .keep(&versions)

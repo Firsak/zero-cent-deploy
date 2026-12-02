@@ -1201,6 +1201,89 @@ fn removing_the_last_key_deletes_a_bundle_nothing_reads() {
     );
 }
 
+/// Another `set` of the same name stores version 3 while this one (version 2) cleans up;
+/// `destroys_ours` also runs the other command's cleanup of version 2.
+fn separate_set_overtaken(destroys_ours: bool) -> (World, SecretError) {
+    let world = World::new();
+    block_on(store_secret_value(
+        world.ports(),
+        &target("API_KEY", None),
+        false,
+        &SecretValue::new(VALUE),
+    ))
+    .expect("set");
+    let secret = zcd_core::reconcile::app_secrets::app_secret(&project_id(), "todo", "API_KEY");
+    world.secrets.before_next_destroy(move |secrets| {
+        secrets.push_version(&secret, SecretValue::new("other"));
+        if destroys_ours {
+            secrets.set_state(
+                &SecretVersionName {
+                    secret: secret.clone(),
+                    version: "2".into(),
+                },
+                SecretVersionState::Destroyed,
+            );
+        }
+    });
+    let err = block_on(store_secret_value(
+        world.ports(),
+        &target("API_KEY", None),
+        false,
+        &SecretValue::new(OTHER_VALUE),
+    ))
+    .expect_err("overtaken");
+    (world, err)
+}
+
+#[test]
+fn a_separate_set_overtaken_by_another_set_does_not_claim_its_value_is_stored() {
+    for destroys_ours in [true, false] {
+        let (_, err) = separate_set_overtaken(destroys_ours);
+        let text = err.to_string();
+        assert!(
+            matches!(
+                err,
+                SecretError::Superseded { ref version, ref newer, destroyed, .. }
+                    if version == "2" && newer == "3" && destroyed == destroys_ours
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("the other value is the current one"),
+            "{text}"
+        );
+        assert!(text.contains("Run the command again"), "{text}");
+        assert!(
+            !text.contains(VALUE) && !text.contains(OTHER_VALUE),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_newer_bundle_version_after_this_set_is_not_an_overtake() {
+    // In bundle mode the later writer sees this version and backs out itself.
+    let world = World::new();
+    block_on(store_secret_value(
+        world.ports(),
+        &bundle_target("API_KEY"),
+        false,
+        &SecretValue::new(VALUE),
+    ))
+    .expect("set");
+    let bundle = zcd_core::reconcile::app_secrets::bundle_secret(&project_id(), "todo");
+    world.secrets.before_next_destroy(move |secrets| {
+        secrets.push_version(&bundle, SecretValue::new(r#"{"API_KEY":"x"}"#));
+    });
+    block_on(store_secret_value(
+        world.ports(),
+        &bundle_target("STRIPE_KEY"),
+        false,
+        &SecretValue::new(OTHER_VALUE),
+    ))
+    .expect("this set holds every key it read");
+}
+
 #[test]
 fn a_concurrent_bundle_change_fails_and_destroys_nothing() {
     let world = World::new();
