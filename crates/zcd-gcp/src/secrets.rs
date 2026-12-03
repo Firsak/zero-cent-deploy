@@ -110,7 +110,15 @@ impl SecretsApi for SecretsRest {
         let url = self.secret_url(name, ":addVersion")?;
         let body = json!({ "payload": { "data": base64_encode(value.expose()) } });
         let wire: WireVersion = self.client.post_secret(url, &body, value).await?;
-        Ok(version_from_wire(name, wire)?.name)
+        // The answer is never quoted (see `post_secret`): only a version number of this secret
+        // is taken from it.
+        added_version(name, &wire.name).ok_or_else(|| {
+            unsupported(format!(
+                "the answer to adding a version of secret {} names no version of it (not quoted: \
+                 the request carried the value; the version may have been added)",
+                name.secret
+            ))
+        })
     }
 
     async fn list_versions(&self, name: &SecretName) -> Result<Vec<SecretVersion>, PortError> {
@@ -405,6 +413,27 @@ fn secret_from_wire(project: &ProjectId, wire: WireSecret) -> Result<Secret, Por
         labels: wire.labels,
         annotations: wire.annotations,
     })
+}
+
+/// The version `addVersion` answered with: `projects/<p>/secrets/<secret>/versions/<n>` of
+/// `secret` (`n` a number), else `None`. A short value may equal that number by chance ("stored
+/// version 1" for the value `1`): that is Google's version number, not the value leaking.
+fn added_version(secret: &SecretName, name: &str) -> Option<SecretVersionName> {
+    match name.split('/').collect::<Vec<_>>().as_slice() {
+        ["projects", project, "secrets", owner, "versions", version]
+            if !project.is_empty()
+                && *owner == secret.secret
+                && !version.is_empty()
+                && version.bytes().all(|byte| byte.is_ascii_digit())
+                && version.parse::<u64>().is_ok() =>
+        {
+            Some(SecretVersionName {
+                secret: secret.clone(),
+                version: (*version).to_owned(),
+            })
+        }
+        _ => None,
+    }
 }
 
 fn version_from_wire(secret: &SecretName, wire: WireVersion) -> Result<SecretVersion, PortError> {

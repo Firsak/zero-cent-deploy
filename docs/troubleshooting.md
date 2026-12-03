@@ -23,12 +23,9 @@ that with `env -u GOOGLE_APPLICATION_CREDENTIALS` too.
 ## The ADC quota project names another project
 
 `gcloud auth application-default login` records your current gcloud project. zcd ignores it and sends its
-own project as quota project on every call; `zcd doctor --project <id>` shows both. Aligning them is
-optional:
-
-```sh
-gcloud auth application-default set-quota-project <id>
-```
+own project as quota project on every call; `zcd doctor --project <id>` shows both. Nothing to change:
+`gcloud auth application-default set-quota-project` would move the quota of your other tools that use
+ADC onto the zcd project.
 
 ## "docker has no credential helper or login for `<region>`-docker.pkg.dev"
 

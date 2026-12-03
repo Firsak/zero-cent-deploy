@@ -8,8 +8,7 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.1.1, a fix release of the first version.** Linux x86_64; macOS builds start with 0.2.0. Expect
-> breaking changes before 1.0.
+> **Status: 0.2.0.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)
@@ -101,7 +100,7 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 
 | You need | What for |
 |---|---|
-| **Linux x86_64, or macOS** on Apple Silicon or Intel | Release builds exist for these (for macOS from 0.2.0). On Windows, use WSL2 with the Linux build (not checked yet); other platforms need a source build, which is untested |
+| **Linux x86_64, or macOS** on Apple Silicon or Intel | Release builds exist for these. On Windows, use WSL2 with the Linux build (not checked yet); other platforms need a source build, which is untested |
 | **Google Cloud CLI** (`gcloud`), signed in twice | zcd uses Application Default Credentials and falls back to gcloud's login. It never uses service-account keys |
 | **Docker with buildx** | zcd builds images locally (`linux/amd64`) and pushes them to Artifact Registry. On Apple Silicon these builds run under emulation, see below |
 | **GitHub CLI** (`gh`), only for `zcd ci` | Deploying, routing and the rest do not use it (details below) |
@@ -157,6 +156,16 @@ The plugin puts a `zcd` shim on the PATH of Claude Code's Bash tool. On first us
 pinned zcd release from GitHub Releases and checks it against the sha256 pinned in the shim; on a mismatch
 it stops and runs nothing. The download needs no GitHub login.
 
+A few commands you run yourself in your own terminal, so that a value stays out of the chat (`zcd secret
+set`, the Neon and GitHub keys). Claude Code puts the shim on the PATH of its Bash tool only, and the
+plugin's folder changes with each version. To use `zcd` in your own terminal, ask the agent to install the
+launcher, or run `zcd-launcher install` through it: it writes `~/.local/bin/zcd`, which runs the plugin's
+shim (the one Claude Code ran last, so it follows plugin updates), and when that folder is not on your PATH
+it adds one marked line that appends it to PATH in your shell's startup file (`.zshrc`; `~/.bashrc`, or on
+macOS the login file bash reads; `--no-profile` only prints the line). It never replaces a `zcd` that is
+not the launcher (except a link to a plugin shim, which would break on the next update), and says so when another `zcd` comes first on your PATH. `zcd-launcher uninstall` removes
+the launcher and that line. Without the launcher, the agent gives you each command with the shim's full path.
+
 <details>
 <summary>Where the shim caches zcd, and how it checks the cache</summary>
 
@@ -189,8 +198,8 @@ PATH:
 | Platform | Archive |
 |---|---|
 | Linux x86_64 | `zcd-cli-x86_64-unknown-linux-musl.tar.xz` |
-| macOS, Apple Silicon (from 0.2.0) | `zcd-cli-aarch64-apple-darwin.tar.xz` |
-| macOS, Intel (from 0.2.0) | `zcd-cli-x86_64-apple-darwin.tar.xz` |
+| macOS, Apple Silicon | `zcd-cli-aarch64-apple-darwin.tar.xz` |
+| macOS, Intel | `zcd-cli-x86_64-apple-darwin.tar.xz` |
 
 ```sh
 sha256sum -c --ignore-missing sha256.sum                                  # Linux

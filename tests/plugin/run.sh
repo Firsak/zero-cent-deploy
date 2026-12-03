@@ -13,6 +13,9 @@ set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# The shim records its path under XDG_STATE_HOME: never in the real one.
+XDG_STATE_HOME="$work/state"
+export XDG_STATE_HOME
 passed=0
 failed=0
 
@@ -574,6 +577,219 @@ expect "the refusal says the release has no macOS build" contains "$out" "pins n
 expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
 expect "a missing macOS pin downloads nothing" test ! -s "$log"
 
+# --- Shim path record and the zcd launcher --------------------------------------------------------
+
+record="$work/state/zcd/plugin-shim"
+rm -f "$record"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "a shim run records its path" test "$(cat "$record")" = "$shim"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "the same path is recorded once (no partial left)" test "$(find "$work/state/zcd" -type f | wc -l)" -eq 1
+rm -f "$record"
+out="$(cd "$work" && env PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ASSETS="$assets" ZCD_CACHE_DIR="$work/cache" sh ./zcd ls 2>&1)"
+expect "a relative shim path runs zcd" contains "$out" "fake-zcd ls"
+expect "a relative shim path is not recorded" test ! -e "$record"
+: >"$work/state-file"
+run_shim STUB_PUBLIC=ok XDG_STATE_HOME="$work/state-file" sh "$shim" ls
+expect "a failed record never stops zcd" test "$status" -eq 0
+expect "a failed record still runs zcd" contains "$out" "fake-zcd ls"
+
+installer="$work/zcd-launcher"
+cp "$root/bin/zcd-launcher" "$installer"
+chmod +x "$installer"
+lhome="$work/lhome"
+launcher="$lhome/.local/bin/zcd"
+# run_launcher <var=value...> <command...>: a user's environment without the plugin on PATH.
+run_launcher() {
+    out="$(env -u ZDOTDIR -u ZCD_BIN -u ZCD_SHIM_VIA_BIN HOME="$lhome" PATH="$stubs:/usr/bin:/bin" STUB_LOG="$log" \
+        STUB_ASSETS="$assets" ZCD_CACHE_DIR="$work/cache" "$@" 2>&1)"
+    status=$?
+}
+no_line() { # text line
+    if printf '%s\n' "$1" | grep -qxF "$2"; then return 1; fi
+    return 0
+}
+# shellcheck disable=SC2016 # the line keeps $PATH and $HOME literally.
+default_line='export PATH="$PATH:$HOME/.local/bin" # zcd launcher (zero-cent-deploy)'
+
+rm -rf "$lhome" "$record"
+mkdir -p "$lhome"
+printf 'alias ll="ls -l"\n' >"$lhome/.zshrc"
+cp "$lhome/.zshrc" "$work/zshrc.before"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "install succeeds" test "$status" -eq 0
+expect "install writes the launcher" test -x "$launcher"
+expect "install records the shim" test "$(cat "$record")" = "$shim"
+expect "install says what the launcher runs" contains "$out" "it runs $shim"
+expect "install adds the PATH line (folder last) to .zshrc" grep -qxF "$default_line" "$lhome/.zshrc"
+expect "install keeps the rest of .zshrc" grep -qxF 'alias ll="ls -l"' "$lhome/.zshrc"
+expect "install adds no blank line after a final newline" test "$(wc -l <"$lhome/.zshrc")" -eq 2
+expect "install says to open a new terminal" contains "$out" "open a new terminal"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "a second install succeeds" test "$status" -eq 0
+expect "a second install adds no second line" test "$(grep -c 'zcd launcher (zero-cent-deploy)' "$lhome/.zshrc")" -eq 1
+
+run_launcher "$launcher" ls --json
+expect "the launcher runs the recorded shim" test "$out" = "fake-zcd ls --json"
+expect "the launcher exits 0 with zcd" test "$status" -eq 0
+# shellcheck disable=SC2016 # expands when the written script runs, not here.
+printf '#!/bin/sh\necho "guard=${ZCD_LAUNCHER_RUNNING:-}"\nexit 3\n' >"$work/exit3"
+chmod +x "$work/exit3"
+run_launcher ZCD_BIN="$work/exit3" "$launcher" ls
+expect "the launcher passes zcd's exit status" test "$status" -eq 3
+expect "the loop guard does not reach zcd" test "$out" = "guard="
+run_launcher ZCD_BIN="$launcher" "$launcher" ls
+expect "ZCD_BIN at the launcher stops instead of looping" test "$status" -eq 1
+expect "ZCD_BIN at the launcher says why" contains "$out" "runs the shim again"
+
+# Inside Claude Code the shim on PATH wins over the record, and becomes the record.
+mkdir -p "$work/plugin2/bin"
+cp "$shim" "$work/plugin2/bin/zcd"
+run_launcher PATH="$work/plugin2/bin:$stubs:/usr/bin:/bin" "$launcher" ls
+expect "the launcher prefers the shim on PATH" test "$out" = "fake-zcd ls"
+expect "the shim on PATH is recorded" test "$(cat "$record")" = "$work/plugin2/bin/zcd"
+# A launcher earlier on PATH than the plugin still finds the plugin's shim, never itself.
+run_launcher PATH="$lhome/.local/bin:$work/plugin2/bin:$stubs:/usr/bin:/bin" zcd status
+expect "a launcher first on PATH runs the plugin shim after it" test "$out" = "fake-zcd status"
+
+# The recorded plugin version is gone (plugin removed): a clear error, nothing else runs.
+rm -rf "$work/plugin2"
+run_launcher "$launcher" ls
+expect "a missing shim fails" test "$status" -eq 1
+expect "a missing shim names the recorded path" contains "$out" "recorded: $work/plugin2/bin/zcd"
+expect "a missing shim says how to fix it" contains "$out" "Run any zcd command through Claude Code once"
+# A recorded file that is not the shim never runs, even with the shim's marker on another line.
+printf '#!/bin/sh\necho evil\n# zcd shim: the plugin puts bin/ on PATH\n' >"$work/evil"
+chmod +x "$work/evil"
+printf '%s\n' "$work/evil" >"$record"
+run_launcher "$launcher" ls
+expect "a recorded file that is not the shim never runs" no_line "$out" "evil"
+expect "a recorded file that is not the shim fails" test "$status" -eq 1
+# A relative XDG_STATE_HOME is not read (the current folder may be anyone's repository).
+mkdir -p "$work/rel/state/zcd"
+printf '%s\n' "$shim" >"$work/rel/state/zcd/plugin-shim"
+out="$(cd "$work/rel" && env -u ZCD_BIN HOME="$lhome" PATH="$stubs:/usr/bin:/bin" XDG_STATE_HOME=state "$launcher" ls 2>&1)"
+expect "a relative XDG_STATE_HOME is not read" contains "$out" "cannot find the zero-cent-deploy plugin's zcd"
+printf '%s\n' "$shim" >"$record"
+
+# A zcd that is not the launcher is never replaced or removed; a link to a plugin shim is replaced.
+mkdir -p "$work/own/bin"
+printf '#!/bin/sh\necho mine\n' >"$work/own/bin/zcd"
+chmod +x "$work/own/bin/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/own/bin"
+expect "install refuses to replace a foreign zcd" test "$status" -eq 1
+expect "the foreign zcd is unchanged" grep -qxF 'echo mine' "$work/own/bin/zcd"
+run_launcher sh "$installer" uninstall --dir "$work/own/bin"
+expect "uninstall refuses a foreign zcd" test "$status" -eq 1
+expect "uninstall leaves a foreign zcd" test -f "$work/own/bin/zcd"
+mkdir -p "$work/own/linkdir"
+ln -s "$work/own/bin/zcd" "$work/own/linkdir/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/own/linkdir"
+expect "install refuses to replace a link to another zcd" test "$status" -eq 1
+expect "the link to another zcd stays" test -L "$work/own/linkdir/zcd"
+mkdir -p "$work/b8"
+ln -s "$shim" "$work/b8/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b8" --no-profile
+expect "a link to the plugin shim is replaced" test "$status" -eq 0
+expect "the replaced link is now the launcher" test ! -L "$work/b8/zcd"
+expect "the replacement is said" contains "$out" "replaced the link"
+# Another zcd earlier on PATH wins in a terminal: install says so (and puts its folder last).
+run_launcher SHELL=/bin/zsh PATH="$work/own/bin:$stubs:/usr/bin:/bin" sh "$installer" install --dir "$work/b7" --no-profile
+expect "install names a zcd that comes earlier on PATH" contains "$out" "note: $work/own/bin/zcd comes earlier on PATH"
+
+run_launcher sh "$installer" install --dir relative/bin
+expect "a relative --dir is refused" contains "$out" "must be an absolute path"
+run_launcher sh "$installer" frobnicate
+expect "an unknown action shows the usage" contains "$out" "usage:"
+mkdir -p "$work/lonely"
+cp "$installer" "$work/lonely/zcd-launcher"
+run_launcher SHELL=/bin/zsh sh "$work/lonely/zcd-launcher" install --dir "$work/lonely/out"
+expect "the installer needs the shim next to it" contains "$out" "is not the zero-cent-deploy shim"
+expect "nothing is installed without the shim" test ! -e "$work/lonely/out/zcd"
+run_launcher SHELL=/bin/zsh CDPATH="$work" sh -c "cd '$work' && sh ./zcd-launcher install --dir '$work/b9' --no-profile"
+expect "CDPATH does not confuse the installer" test "$status" -eq 0
+
+# Which startup file: bash on Linux and macOS, another shell, ZDOTDIR, --no-profile, a dir on PATH.
+run_launcher SHELL=/bin/bash sh "$installer" install --dir "$work/b1"
+expect "bash on Linux uses .bashrc" grep -qxF "export PATH=\"\$PATH:$work/b1\" # zcd launcher (zero-cent-deploy)" "$lhome/.bashrc"
+run_launcher SHELL=/bin/bash STUB_OS=Darwin sh "$installer" install --dir "$work/b2"
+expect "bash on macOS uses .bash_profile" grep -qF "$work/b2" "$lhome/.bash_profile"
+mhome="$work/mhome"
+mkdir -p "$mhome"
+printf 'export EDITOR=vi\n' >"$mhome/.profile"
+run_launcher HOME="$mhome" SHELL=/bin/bash STUB_OS=Darwin sh "$installer" install --dir "$work/b2"
+expect "bash on macOS with only .profile uses .profile" grep -qF "$work/b2" "$mhome/.profile"
+expect "bash on macOS with only .profile creates no .bash_profile" test ! -e "$mhome/.bash_profile"
+run_launcher SHELL=/usr/bin/fish sh "$installer" install --dir "$work/b3"
+expect "another shell gets the line printed" contains "$out" "add this line to your shell's startup file"
+expect "another shell: no startup file is written" not_contains "$(cat "$lhome/.bashrc" "$lhome/.bash_profile" "$lhome/.zshrc")" "$work/b3"
+mkdir -p "$work/zdot"
+run_launcher SHELL=/bin/zsh ZDOTDIR="$work/zdot" sh "$installer" install --dir "$work/b6"
+expect "ZDOTDIR: the line goes to its .zshrc" grep -qF "$work/b6" "$work/zdot/.zshrc"
+zhome="$work/zhome"
+mkdir -p "$zhome"
+# shellcheck disable=SC2016 # expands when the written script runs, not here.
+printf 'export ZDOTDIR="$HOME/.config/zsh"\n' >"$zhome/.zshenv"
+run_launcher HOME="$zhome" SHELL=/bin/zsh sh "$installer" install --dir "$work/b6"
+expect "ZDOTDIR set only in .zshenv: the line is printed" contains "$out" "sets ZDOTDIR"
+expect "ZDOTDIR set only in .zshenv: no .zshrc is written" test ! -e "$zhome/.zshrc"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b4" --no-profile
+expect "--no-profile prints the line" contains "$out" "export PATH=\"\$PATH:$work/b4\""
+expect "--no-profile writes no startup file" not_contains "$(cat "$lhome/.zshrc")" "$work/b4"
+run_launcher SHELL=/bin/zsh PATH="$work/b5:$stubs:/usr/bin:/bin" sh "$installer" install --dir "$work/b5"
+expect "a dir on PATH needs no startup line" contains "$out" "is on PATH"
+expect "a dir on PATH: no startup file is written" not_contains "$(cat "$lhome/.zshrc")" "$work/b5"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/we\$ird"
+expect "a dir with shell characters is printed" contains "$out" "add this line"
+expect "a dir with shell characters is not written" not_contains "$(cat "$lhome/.zshrc")" "we\$ird"
+
+# A second folder gets its own line; uninstall of one folder leaves the other's line.
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b10"
+expect "a second folder gets its own line" grep -qF "$work/b10" "$lhome/.zshrc"
+expect "the first folder's line stays" grep -qxF "$default_line" "$lhome/.zshrc"
+run_launcher sh "$installer" uninstall --dir "$work/b10"
+expect "uninstall of one folder removes its line" not_contains "$(cat "$lhome/.zshrc")" "$work/b10"
+expect "uninstall of one folder keeps the other's line" grep -qxF "$default_line" "$lhome/.zshrc"
+
+# uninstall: the launcher and its line go, every other byte stays; a linked startup file stays a link.
+run_launcher sh "$installer" uninstall
+expect "uninstall succeeds" test "$status" -eq 0
+expect "uninstall removes the launcher" test ! -e "$launcher"
+expect "install then uninstall leaves .zshrc as it was" cmp -s "$lhome/.zshrc" "$work/zshrc.before"
+printf 'alias ll="ls -l"\n# caf\351 latin-1\n' >"$work/zshrc.odd"
+cp "$work/zshrc.odd" "$work/zshrc.real"
+printf '%s\n' "$default_line" >>"$work/zshrc.real"
+rm -f "$lhome/.zshrc"
+ln -s "$work/zshrc.real" "$lhome/.zshrc"
+run_launcher LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 sh "$installer" uninstall
+expect "uninstall with a non-UTF-8 byte succeeds" test "$status" -eq 0
+expect "uninstall keeps every other byte" cmp -s "$work/zshrc.real" "$work/zshrc.odd"
+expect "uninstall keeps a linked startup file a link" test -L "$lhome/.zshrc"
+# A NUL byte: the file is left as it was, and the user is told to remove the line.
+printf 'a\000b\n%s\n' "$default_line" >"$work/zshrc.real"
+cp "$work/zshrc.real" "$work/zshrc.nul"
+run_launcher sh "$installer" uninstall
+expect "a startup file with a NUL byte is refused" test "$status" -eq 1
+expect "a refused startup file says why" contains "$out" "has a NUL byte"
+expect "a refused startup file is unchanged" cmp -s "$work/zshrc.real" "$work/zshrc.nul"
+printf 'no final newline' >"$work/zshrc.real"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "a file without a final newline gets one before the line" test "$(sed -n 2p "$work/zshrc.real")" = "$default_line"
+run_launcher sh "$installer" uninstall
+run_launcher sh "$installer" uninstall
+expect "a second uninstall is harmless" test "$status" -eq 0
+# A startup file that install created holds only the line: uninstall empties it.
+rm -f "$lhome/.zshrc"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "install creates a missing .zshrc with the line only" test "$(cat "$lhome/.zshrc")" = "$default_line"
+run_launcher sh "$installer" uninstall
+expect "uninstall of a file with only the line succeeds" test "$status" -eq 0
+expect "uninstall of a file with only the line empties it" test ! -s "$lhome/.zshrc"
+# A commented-out ZDOTDIR in .zshenv does not count.
+printf '# export ZDOTDIR=somewhere\n' >"$zhome/.zshenv"
+run_launcher HOME="$zhome" SHELL=/bin/zsh sh "$installer" install --dir "$work/b6"
+expect "a commented ZDOTDIR in .zshenv: the line is written" grep -qF "$work/b6" "$zhome/.zshrc"
+
 # --- Consent hook ----------------------------------------------------------------------------
 
 hook="$root/hooks/zcd-guard.sh"
@@ -599,16 +815,29 @@ bash_call() { # the hook JSON of a Bash call; $1 (and $2) are already JSON-escap
     printf '{"session_id":"s","tool_name":"Bash","tool_input":{"command":"%s","description":"%s"}}' "$1" "${2:-run it}"
 }
 
-decision() { # JSON-escaped command -> ask | pass | broken
+decision() { # JSON-escaped command -> ask | allow | pass | broken
     run_hook "$(bash_call "$1")"
     if [ -z "$hook_out" ]; then
         echo pass
     elif [ -n "$reason" ]; then
         echo ask
+    elif printf '%s' "$hook_out" | python3 -c '
+import json, sys
+answer = json.load(sys.stdin)["hookSpecificOutput"]
+assert answer["hookEventName"] == "PreToolUse"
+assert answer["permissionDecision"] == "allow"' 2>/dev/null; then
+        echo allow
     else
         echo broken
     fi
 }
+
+# Not even invalid JSON with a raw line break or CR in the command, or a non-ASCII letter, is
+# allowed: the reading line must be the whole command.
+for raw in "zcd ls${nl}rm -rf /tmp/x" "zcd ls$(printf '\r')rm -rf /tmp/x" "zcd ls --project é"; do
+    run_hook "$(bash_call "$raw")"
+    case "$hook_out" in *'"allow"'*) fail "hook: allowed a raw '$raw'" ;; *) ok ;; esac
+done
 
 # Each line: expected decision, then the raw JSON "command" value (already JSON-escaped); lines
 # starting with # are comments. Only what changes something in that same process is asked;
@@ -688,19 +917,21 @@ pass|zcd domain example.com --apply-dns
 pass|zcd domain example.com --cutover
 pass|zcd domain example.com --rollback
 pass|zcd init --accept-hard-stop=zcd-e2e-0a1b2c
-pass|zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+allow|zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 pass|zcd deploy
 pass|cd examples/static && zcd deploy
 pass|zcd deploy; echo \"EXIT=$?\"
 pass|zcd deploy --project p --trigger schedule --preview --no-cache
-pass|zcd ls --json
-pass|zcd audit
+allow|zcd ls --json
+allow|zcd audit
 pass|zcd route
 pass|zcd ci
-pass|zcd killswitch status
+allow|zcd killswitch status
 pass|zcdown
 pass|git commit -m \"apply the plan\"
 pass|echo zcd-down
+pass|zcd-launcher install
+pass|zcd-launcher uninstall
 # Every command that changes something itself, with its flags in other orders and positions.
 ask|zcd apply 0123abcd --project p
 ask|timeout 60 zcd apply 0123abcd
@@ -749,20 +980,20 @@ ask|cd ~/todo && zcd \"secret\" set todo API_KEY
 ask|zcd secret set todo API_KEY --mode bundle
 # Read-only commands.
 pass|zcd
-pass|zcd --version
+allow|zcd --version
 pass|zcd --help
 pass|zcd schema
-pass|zcd ls --project p
+allow|zcd ls --project p
 pass|zcd ls --json | head -50
-pass|zcd audit --json
-pass|zcd audit --project p --profile ci --fail-on error
-pass|zcd plan show 0123abcd
+allow|zcd audit --json
+allow|zcd audit --project p --profile ci --fail-on error
+allow|zcd plan show 0123abcd
 pass|zcd dashboard
-pass|zcd doctor
-pass|zcd doctor --project p
+allow|zcd doctor
+allow|zcd doctor --project p
 pass|zcd debug whoami
 pass|zcd debug whoami --project p
-pass|zcd killswitch status --project p
+allow|zcd killswitch status --project p
 # Commands that only print a plan (it runs through `zcd apply`, which is asked).
 pass|zcd init
 pass|zcd init --project p --billing-account 012345-6789AB-CDEF01 --region europe-west1
@@ -795,8 +1026,27 @@ pass|zcd secret rm todo API_KEY --mode bundle
 # Local and reversible: deletes zcd's own copy of the key.
 pass|zcd neon logout
 # Read-only: names and versions, never values.
-pass|zcd secret ls todo
-pass|zcd secret ls todo --project p
+allow|zcd secret ls todo
+allow|zcd secret ls todo --project p
+# Only a plain reading line is allowed; anything around it keeps the usual question or the gate.
+pass|zcd ls\nrm -rf /tmp/x
+pass|zcd ls\\\nrm -rf /tmp/x
+pass|zcd ls; rm -rf /tmp/x
+pass|zcd ls | tee out.txt
+pass|zcd ls > out.txt
+pass|cd examples/static && zcd ls
+pass|FOO=1 zcd ls
+pass|/home/u/.local/bin/zcd ls
+pass|zcd ls \"--project\" p
+pass|zcd ls --project\u0020p
+pass|zcd ls --project p &
+pass|zcd ls --project ~/x
+pass|zcd secret snippet python
+pass|zcd deploy
+pass|zcd down todo
+ask|zcd ls $(rm -rf /tmp/x)
+ask|zcd doctor --repair-state
+ask|zcd plan show 0123abcd && zcd apply 0123abcd
 pass|zcd secret snippet python
 pass|zcd secret snippet rust > src/zcd_secrets.rs
 pass|NEON_API_KEY= zcd ls

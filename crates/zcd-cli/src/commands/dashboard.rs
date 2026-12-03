@@ -152,8 +152,8 @@ pub async fn run(network: NetworkPolicy) -> Result<(), String> {
     let mut stdout = io::stdout();
     let _ = writeln!(
         stdout,
-        "zcd dashboard: {} (read-only; open this URL, it carries this run's token; Ctrl-C \
-         stops it)",
+        "zcd dashboard: {} (read-only; a page served by this zcd on this computer: open the URL \
+         in a browser here, it carries this run's token; Ctrl-C stops it)",
         zcd_dashboard::url(port, &token)
     );
     let _ = stdout.flush();

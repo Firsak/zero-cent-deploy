@@ -517,17 +517,15 @@ fn adc_quota_check(local: &LocalAuth, project: Option<&ProjectId>) -> Check {
         (Some(quota), Some(project)) if quota == project.as_str() => {
             Check::ok(NAME, format!("{quota}, the zcd project"))
         }
-        (Some(quota), Some(project)) => Check::warn(
+        // Not a warning, and no fix: zcd never uses it, and changing it would move the quota of
+        // the user's other ADC tools onto the zcd project.
+        (Some(quota), Some(project)) => Check::ok(
             NAME,
             format!(
-                "the ADC file names {quota}, not the zcd project {project}; zcd ignores it and \
-                 sends {QUOTA_PROJECT_HEADER}: {project}, other ADC tools keep using \
-                 {quota}; aligning it is optional"
+                "the ADC file names {quota}; zcd ignores it and sends \
+                 {QUOTA_PROJECT_HEADER}: {project}, nothing to change"
             ),
-        )
-        .fix(format!(
-            "gcloud auth application-default set-quota-project {project}"
-        )),
+        ),
         (Some(quota), None) => Check::skipped(
             NAME,
             Skip::Blocked,
@@ -943,10 +941,10 @@ mod tests {
             "fix: env -u GOOGLE_APPLICATION_CREDENTIALS zcd doctor --project zcd-spike-1a2b3c"
         ));
         assert_eq!(level_of(&report, "credentials env"), Level::Warn);
-        assert_eq!(level_of(&report, "ADC quota project"), Level::Warn);
+        assert_eq!(level_of(&report, "ADC quota project"), Level::Ok);
         assert!(
             !report.has_errors(),
-            "the credentials and quota-project findings are warnings only"
+            "the credentials finding is a warning only"
         );
         // Credentials variable: no token, no API call, and the variable's file is never opened.
         assert_eq!(fakes.connects.load(Ordering::SeqCst), 0);

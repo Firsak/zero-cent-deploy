@@ -13,6 +13,7 @@ set -u
 
 nl='
 '
+cr="$(printf '\r')"
 generic='this zcd command is destructive or irreversible. Read the plan above and approve only if it is what you want.'
 
 input="$(cat)"
@@ -337,7 +338,35 @@ if has '--set-github-token'; then
     add "\`zcd ci --set-github-token\` stores a GitHub token for scheduled rebuilds in Secret Manager and destroys the older one. Run it yourself in your own terminal, where the input is hidden: the token must never pass through this chat."
 fi
 
+# A zcd command that only reads is allowed without a question, so the person is asked only about
+# changes. Only a plain line qualifies: `zcd` first, one of the reading commands, words of
+# letters, digits and . _ / = - only (no quote, backslash, $, glob, ;, &, |, redirection, newline),
+# and the command as sent must equal its decoded form (no JSON escape, so no hidden newline).
+raw_cmd="$(printf '%s' "$input" | awk '
+    { text = text sep $0; sep = "\n" }
+    END {
+        start = index(text, "\"tool_input\"")
+        if (start == 0) exit 1
+        rest = substr(text, start)
+        if (!match(rest, /"command"[ \t\r\n]*:[ \t\r\n]*"/)) exit 1
+        rest = substr(rest, RSTART + RLENGTH)
+        match(rest, /^([^"\\]|\\.)*/)
+        if (substr(rest, RLENGTH + 1, 1) != "\"") exit 1
+        printf "%s", substr(rest, 1, RLENGTH)
+    }')" || raw_cmd=""
+only_reads() {
+    [ -n "$raw_cmd" ] && [ "$raw_cmd" = "$cmd" ] || return 1
+    # A raw line break (invalid JSON, but grep -x would match the first line alone) or CR.
+    case "$raw_cmd" in *"$nl"* | *"$cr"* | *--repair-state*) return 1 ;; esac
+    arg='( [A-Za-z0-9._/=-]+)*'
+    # LC_ALL=C: ranges are ASCII only (GNU grep matches é for [A-Za-z] in a UTF-8 locale).
+    printf '%s\n' "$raw_cmd" | LC_ALL=C grep -Exq -e "zcd (--version|ls$arg|audit$arg|doctor$arg|killswitch status$arg|secret ls$arg|plan show [0-9a-f]{8,64}$arg)"
+}
+
 if [ -z "$parts" ] && [ "$apply_unsummarized" -eq 0 ]; then
+    if [ "$built" -eq 0 ] && [ "$password_file" -eq 0 ] && only_reads; then
+        printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"zero-cent-deploy: this zcd command only reads"}}\n'
+    fi
     exit 0
 fi
 

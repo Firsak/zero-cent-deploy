@@ -190,4 +190,7 @@ zcd never changes your Dockerfile or entrypoint. In bundle mode your app loads `
   `--adopt`, `--repair-state`, `zcd ci --set-github-token`, `zcd neon login`, any command line with a
   literal `NEON_API_KEY=` value) and before every `zcd down --delete-data`, and shows the plan's summary in
   that dialog.
+  A plain line that only reads (`zcd ls`, `zcd audit`, `zcd doctor`, `zcd killswitch status`,
+  `zcd secret ls`, `zcd plan show <id>`, `zcd --version`, with plain arguments and nothing else on the line)
+  runs without a question. Everything else goes through Claude Code's usual permission check.
 - **Deploys of an existing service run without a plan.**

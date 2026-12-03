@@ -408,7 +408,7 @@ fn not_searched(reason: String) -> (Option<NeonKey>, Vec<String>) {
         None,
         vec![format!(
             "Neon is not listed: Secret Manager was not fully searched for the Neon API key \
-             ({reason})"
+             ({reason}); only Neon is missing, the next run searches again"
         )],
     )
 }
@@ -1474,7 +1474,7 @@ mod tests {
                     None,
                     vec![format!(
                         "Neon is not listed: Secret Manager was not fully searched for the Neon \
-                         API key ({reason})"
+                         API key ({reason}); only Neon is missing, the next run searches again"
                     )]
                 )
             );

@@ -45,7 +45,8 @@ The site directory is the first of `.`, `public`, `dist`, `build`, `out`, `_site
 `docs` that has an `index.html`. A repository with `package.json`, `go.mod`, `pyproject.toml`,
 `requirements.txt`, `Pipfile` or `setup.py` is not treated as static.
 
-Only committed files are served. A site that needs a build step (Astro, Hugo, Vite and so on)
+`zcd deploy` builds the image from the working directory as it is, uncommitted files included (minus
+what `.dockerignore` keeps out); a deploy from CI builds only what is committed. A site that needs a build step (Astro, Hugo, Vite and so on)
 needs its own Dockerfile that builds it; zcd has no build template for that yet.
 
 ## Path prefix

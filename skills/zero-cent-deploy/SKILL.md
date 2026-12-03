@@ -6,7 +6,12 @@ description: Deploy the current repository to Google Cloud for about 0 EUR with 
 # Zero Cent Deploy
 
 `zcd` is on PATH: the plugin's shim downloads the pinned zcd release on first use and checks its
-sha256. zcd keeps the bill at about 0 EUR with cheap defaults, a budget kill switch and an audit.
+sha256. Only your Bash tool has it on PATH, not the user's own terminal. The first time the user must
+run a zcd command themselves (a secret, a key, a token), or when they ask for `zcd` in their terminal,
+offer the launcher once: with their yes run `zcd-launcher install` (it writes `~/.local/bin/zcd` and,
+when that folder is not on PATH, one marked line in their shell startup file; relay what it printed,
+including "open a new terminal"). Until then, or if they decline, run `command -v zcd` and give them the
+command with that full path, quoted (`'/Users/.../bin/zcd' secret set app NAME`). zcd keeps the bill at about 0 EUR with cheap defaults, a budget kill switch and an audit.
 Users may write in any language; match the intent, not the exact words. Reply in the language of
 the user's messages for the whole conversation, including after zcd's English output, plan
 summaries and the questions before `zcd apply`; quote zcd's commands and output unchanged.

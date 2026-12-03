@@ -39,6 +39,30 @@ die() {
     exit 1
 }
 
+# The zcd launcher sets this against running itself in a loop; it must not reach zcd.
+unset ZCD_LAUNCHER_RUNNING
+
+# The zcd launcher (`zcd-launcher install`) runs zcd in the user's own terminal, where the plugin's
+# bin/ is not on PATH. It runs the shim recorded here: the one Claude Code ran last, so it follows
+# plugin updates. Best effort: a failure here never stops zcd.
+record_shim() {
+    nl='
+'
+    case "$0" in
+        *"$nl"*) return 0 ;;
+        /*/zcd) ;;
+        *) return 0 ;;
+    esac
+    record="${XDG_STATE_HOME:-$HOME/.local/state}/zcd/plugin-shim"
+    case "$record" in
+        /*) ;;
+        *) return 0 ;;
+    esac
+    [ "$(cat "$record" 2>/dev/null)" != "$0" ] || return 0
+    mkdir -p "${record%/*}" && printf '%s\n' "$0" >"$record.partial.$$" && mv -f "$record.partial.$$" "$record"
+}
+(record_shim) 2>/dev/null || :
+
 if [ -n "${ZCD_BIN:-}" ]; then
     # Guard against ZCD_BIN pointing back at this shim (endless exec loop).
     [ -z "${ZCD_SHIM_VIA_BIN:-}" ] || die "ZCD_BIN=$ZCD_BIN runs the shim again; point it at a zcd binary"

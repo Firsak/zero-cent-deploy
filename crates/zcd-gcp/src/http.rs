@@ -561,7 +561,11 @@ impl GcpClient {
 
     /// `POST` a JSON body that carries `secret` (Secret Manager `addVersion`) and decode the JSON
     /// answer. An error answer that quotes the secret back, in any of its [`secret_forms`], is
-    /// redacted like an echoed bearer token; a 2xx answer that holds it is not used at all.
+    /// redacted like an echoed bearer token. A 2xx answer is only decoded into `T` and never
+    /// quoted, not even when it cannot be decoded: the caller must not quote the fields it reads
+    /// either. It is not searched for the secret: a short value turns up in an ordinary answer by
+    /// chance (`123` in the secret `zcd-app-KEY_123`), and refusing such an answer reported a
+    /// stored value as a failure.
     pub async fn post_secret<B, T>(
         &self,
         url: Url,
@@ -574,7 +578,16 @@ impl GcpClient {
     {
         let mut body = encode_body(body)?;
         body.secrets = secret_forms(secret.expose());
-        self.call(Method::POST, url, Some(body)).await
+        let resource = resource_of(&url);
+        let (_, bytes) = self
+            .execute(Method::POST, url, Some(body), &resource)
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|_| PortError::Unsupported {
+            message: format!(
+                "cannot decode the response for {resource} (not quoted: the request carried a \
+                 secret; the request may have taken effect)"
+            ),
+        })
     }
 
     /// `PATCH` a JSON body and decode the JSON answer.
@@ -718,25 +731,13 @@ impl GcpClient {
                                 "{method} {resource}: reading the response failed: {err}"
                             ),
                         })?;
-                    // A 2xx answer is redacted as well: an operation's `error.message` or name,
-                    // and decode errors (serde quotes a string it did not expect), become error
-                    // messages too.
+                    // A 2xx answer loses the bearer token too: an operation's `error.message`
+                    // or name, and decode errors (serde quotes a string it did not expect),
+                    // become error messages. It is not rewritten for the secrets of the
+                    // request: rewritten, an answer could read as another result (a version
+                    // named like a one-digit secret); `post_secret` never quotes it instead.
                     if status.is_success() {
                         let body = without_token(&bytes, token.secret().as_bytes()).into_owned();
-                        // Rewritten, such an answer could read as another result (a version
-                        // named like a one-digit secret), so it is refused without a quote.
-                        if secrets
-                            .iter()
-                            .any(|secret| matches!(without_token(&body, secret), Cow::Owned(_)))
-                        {
-                            return Err(PortError::Unsupported {
-                                message: format!(
-                                    "{method} {resource}: the answer repeats the secret the \
-                                     request sent, so zcd does not use it (the request may have \
-                                     taken effect)"
-                                ),
-                            });
-                        }
                         return Ok((response_headers, body));
                     }
                     if !is_retryable(&retry_as, Failure::Status(status)) || attempt >= max_attempts
@@ -803,8 +804,7 @@ struct Body {
     bytes: Vec<u8>,
     content_type: HeaderValue,
     /// The [`secret_forms`] of a secret in `bytes` ([`GcpClient::post_secret`]): an error answer
-    /// that quotes one is redacted like an echoed bearer token, a 2xx answer that holds one is
-    /// refused.
+    /// that quotes one is redacted like an echoed bearer token.
     secrets: Vec<Vec<u8>>,
     /// The request only reads ([`GcpClient::post_read`]): retried like a GET.
     read_only: bool,

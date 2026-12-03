@@ -618,9 +618,15 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
         .and_then(|service| service.labels.get(LABEL_KS_DEGRADED).cloned());
     match &state {
         Some(state) => {
+            // At level 0 the time is of an earlier trip, already revived.
+            let when = if state.trip_level.as_u8() == 0 {
+                "not tripped now; last tripped"
+            } else {
+                "tripped"
+            };
             let tripped = match (&state.tripped_at, &state.trip_interval) {
-                (Some(at), Some(interval)) => format!(" (tripped {at}, interval {interval})"),
-                (Some(at), None) => format!(" (tripped {at})"),
+                (Some(at), Some(interval)) => format!(" ({when} {at}, interval {interval})"),
+                (Some(at), None) => format!(" ({when} {at})"),
                 _ => String::new(),
             };
             let object = state_object(project.number);
@@ -1305,6 +1311,21 @@ mod tests {
             .set_request_count(&killswitch_service(&project_id()), 0);
         let out = block_on(status(world.ports(), None)).expect("status");
         insta::assert_snapshot!("killswitch_status_silent_27h", out);
+    }
+
+    #[test]
+    fn status_after_a_revive_does_not_read_as_tripped() {
+        let world = test_world();
+        let mut state = tripped_state(TripLevel::L50);
+        state.trip_level = TripLevel::L0;
+        state.intent = None;
+        world.put_state(&state);
+        world.set_mirror("0");
+        let out = block_on(status(world.ports(), None)).expect("status");
+        assert!(
+            out.contains("level: 0 (not tripped now; last tripped 2026-11-10T08:40:00Z"),
+            "{out}"
+        );
     }
 
     #[test]
