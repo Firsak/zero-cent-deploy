@@ -15,8 +15,8 @@ run every recipe at 0 € for 30 days in a row.
 | Stage | Focus | Status |
 |---|---|---|
 | [v0.1](#v01-google-cloud) | Google Cloud: Cloud Run behind Firebase Hosting, the budget kill switch, `audit`, the local dashboard, four recipes | ✅ Released (0.1.0, 2026-11-29) |
-| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, app secrets | 🔜 Next |
-| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; Windows through WSL2 | 📋 Planned |
+| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, app secrets | ✅ Released (0.2.0, 2026-12-04) |
+| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; Windows through WSL2 | 🔜 Next |
 | [v0.4](#v04-code-hosting-and-ci-beyond-github) | Code hosting and CI beyond GitHub | 📋 Planned |
 | [v0.5](#v05-a-provider-neutral-core) | A provider-neutral core (refactor, no new features) | 📋 Planned |
 | [v0.6](#v06-aws) | AWS | 📋 Planned |
@@ -26,7 +26,7 @@ run every recipe at 0 € for 30 days in a row.
 flowchart LR
   subgraph gc["Google Cloud"]
     direction TB
-    v01["✅ v0.1: Google Cloud"]:::done --> v02["v0.2: Hardening"] --> v03["v0.3: Growing past 0 €"]
+    v01["✅ v0.1: Google Cloud"]:::done --> v02["✅ v0.2: Hardening"]:::done --> v03["v0.3: Growing past 0 €"]
   end
   subgraph next["After that"]
     direction TB
@@ -68,17 +68,19 @@ After this release, the maintainer's two blogs move from Coolify to zcd.
 
 ### v0.2: Google Cloud hardening
 
-- [ ] **State in Google Cloud:** DNS backups move to the state bucket, and a local copy stays so a rollback
+**Released** as 0.2.0 on 2026-12-04, checked live on test projects and by a person on a Mac:
+
+- [x] **State in Google Cloud:** DNS backups move to the state bucket, and a local copy stays so a rollback
   works while billing is unlinked. The Neon token can optionally be stored in Secret Manager.
-- [ ] **A raised budget stays raised** until you run `zcd init`, which returns it to 1. `zcd audit`,
+- [x] **A raised budget stays raised** until you run `zcd init`, which returns it to 1. `zcd audit`,
   `zcd killswitch status`, `zcd ls`, the dashboard and `zcd deploy` remind you of it.
-- [ ] **macOS** (Intel and Apple Silicon): release builds and a shim that picks the right one; on a Mac the
+- [x] **macOS** (Intel and Apple Silicon): release builds and a shim that picks the right one; on a Mac the
   shim also fetches the verified Linux build that `zcd init` uploads for CI. CI tests them on GitHub's macOS
   runners, which have no Docker, so a full deploy on a Mac is checked by a person with a Mac.
-- [ ] **App secrets.** Users store their own deploy secrets (API keys, tokens) for an app.
+- [x] **App secrets.** Users store their own deploy secrets (API keys, tokens) for an app.
 
 <details>
-<summary>App secrets: how they work (planned for 0.2.0)</summary>
+<summary>App secrets: how they work</summary>
 
 - `zcd secret set <app> <NAME>` reads the value from a hidden prompt in the terminal or from stdin, never
   from arguments, chat or `zcd.toml`, so it never passes through the agent or shell history. The skill

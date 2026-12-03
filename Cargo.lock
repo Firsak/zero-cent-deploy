@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "clap",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-dashboard"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-ext"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-gcp"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "google-cloud-auth",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "zcd-testkit"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
