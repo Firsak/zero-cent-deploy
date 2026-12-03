@@ -3,7 +3,7 @@
 #     -o requirements-dev.txt
 -r requirements.in
 coverage==7.17.5
-hypothesis==6.170.17
+hypothesis==6.170.23
 jsonschema==4.26.0
 pytest==9.2.0
 pytest-cov==7.1.0
