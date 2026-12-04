@@ -6,7 +6,7 @@ zcd killswitch status: project zcd-ks-test-5e6f70 (test project)
 level: 0  [gs://zcd-state-123456789012/killswitch/state.json]
 mirror zcd-ks-level: 0
 heartbeat: 0 requests answered 2xx in the last 26 h
-billing: linked to 000000-000000-000000 (enabled)
+billing: linked to …-0000 (enabled)
 hard stop: off
 budget: 1 EUR (zcd budget zcd-ks-test-5e6f70)
 traffic tripwire: 10 % of the budget per hour (trips at 0.1 or more per hour); fast alerts off

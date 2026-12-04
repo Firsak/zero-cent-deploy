@@ -786,40 +786,73 @@ async fn a_secret_payload_echoed_back_is_redacted() {
 }
 
 #[tokio::test]
-async fn a_2xx_answer_that_holds_the_secret_is_refused_unquoted() {
+async fn a_2xx_answer_is_used_for_its_version_and_never_quoted() {
     use zcd_core::ports::{SecretValue, SecretsApi};
-    // Rewritten, `versions/1` of a secret `1` would read as version `<redacted>`, and a caller
-    // that destroys every other version would destroy them all. The answer is not used.
+    // A short value turns up in an ordinary answer by chance: `1` as the version, `123` in the
+    // secret's name. Such an answer is used as it is, never rewritten: rewritten, `versions/1`
+    // of a value `1` would read as version `<redacted>`.
+    for (secret_id, value, answered) in [
+        ("blog-preview-htpasswd", "1", "1"),
+        ("zcd-app-TEST_MAC_123", "123", "1"),
+        ("blog-preview-htpasswd", "htpasswd", "7"),
+    ] {
+        let secret = zcd_core::ports::SecretName {
+            secret: secret_id.into(),
+            ..preview_secret()
+        };
+        let h = Harness::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/v1/projects/zcd-spike-1a2b3c/secrets/{secret_id}:addVersion"
+            )))
+            .respond_with(json(
+                200,
+                json!({"name": format!("projects/123456789012/secrets/{secret_id}/versions/{answered}"),
+                       "createTime": "2026-12-03T14:55:01.123456Z",
+                       "state": "ENABLED"}),
+            ))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+        let version = zcd_gcp::SecretsRest::new(h.client.clone())
+            .add_version(&secret, &SecretValue::new(value))
+            .await
+            .unwrap_or_else(|err| panic!("{value}: {err:?}"));
+        assert_eq!(version.version, answered, "{value}");
+        assert_eq!(version.secret, secret, "{value}");
+        h.server.verify().await;
+    }
+
+    // An answer that also echoes the request body: only the version is taken from it.
     let h = Harness::start().await;
     Mock::given(method("POST"))
         .and(path(ADD_VERSION))
-        .respond_with(json(
-            200,
-            json!({"name": "projects/123456789012/secrets/blog-preview-htpasswd/versions/1",
-                   "state": "ENABLED"}),
-        ))
-        .expect(1)
+        .respond_with(|request: &Request| {
+            json(
+                200,
+                json!({"name": "projects/1/secrets/blog-preview-htpasswd/versions/2",
+                       "echo": body_of(request)}),
+            )
+        })
         .mount(&h.server)
         .await;
-    let err = zcd_gcp::SecretsRest::new(h.client.clone())
-        .add_version(&preview_secret(), &SecretValue::new("1"))
+    let version = zcd_gcp::SecretsRest::new(h.client.clone())
+        .add_version(&preview_secret(), &SecretValue::new(PAYLOAD))
         .await
-        .expect_err("answer holds the secret");
-    let PortError::Unsupported { message } = &err else {
-        panic!("expected Unsupported, got {err:?}");
-    };
-    assert!(message.contains("repeats the secret"), "{message}");
-    assert!(
-        !message.contains("versions/"),
-        "quotes the answer: {message}"
-    );
-    assert!(!message.contains(REDACTED), "quotes the answer: {message}");
-    h.server.verify().await;
+        .expect("the version is taken, the echo is not read");
+    assert_eq!(version.version, "2");
 
-    // An answer that echoes the request body, or a body serde cannot decode.
+    // Answers zcd cannot use are refused without a quote: one serde cannot decode, a name that
+    // is not a version of this secret (or holds the secret), a version that is not a number.
     for answer in [
-        |body: &str| json!({"name": "projects/1/secrets/s/versions/2", "echo": body}),
         |body: &str| json!(format!("request was {body}")),
+        |body: &str| json!({"name": format!("projects/1/secrets/s/versions/{body}")}),
+        |body: &str| json!({"name": format!("projects/1/secrets/blog-preview-htpasswd/versions/{body}")}),
+        |body: &str| json!({"name": body}),
+        |_: &str| json!({"name": "projects//secrets/blog-preview-htpasswd/versions/2"}),
+        |_: &str| json!({"name": "projects/1/secrets/blog-preview-htpasswd/versions/2/extra"}),
+        |_: &str| json!({"name": "projects/1/secrets/blog-preview-htpasswd/versions/123456789012345678901234"}),
+        |body: &str| json!({"state": "ENABLED", "echo": body}),
     ] {
         let h = Harness::start().await;
         Mock::given(method("POST"))
@@ -830,12 +863,16 @@ async fn a_2xx_answer_that_holds_the_secret_is_refused_unquoted() {
         let err = zcd_gcp::SecretsRest::new(h.client.clone())
             .add_version(&preview_secret(), &SecretValue::new(PAYLOAD))
             .await
-            .expect_err("answer holds the secret");
+            .expect_err("unusable answer");
+        let PortError::Unsupported { message } = &err else {
+            panic!("expected Unsupported, got {err:?}");
+        };
+        assert!(message.contains("not quoted"), "{message}");
         assert!(
-            matches!(&err, PortError::Unsupported { message } if message.contains("repeats the secret")),
-            "{err:?}"
+            !message.contains("projects/1"),
+            "quotes the answer: {message}"
         );
-        assert_no_payload(&err, "2xx echo");
+        assert_no_payload(&err, "unusable 2xx");
     }
 
     // An ordinary answer is used as before.

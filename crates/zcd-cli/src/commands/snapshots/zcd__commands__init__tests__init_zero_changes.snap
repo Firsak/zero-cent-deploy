@@ -1,13 +1,12 @@
 ---
 source: crates/zcd-cli/src/commands/init.rs
-assertion_line: 464
 expression: again
 ---
-zcd init: project zcd-home-4f2a1c (existing), services region europe-west1, billing account 000000-000000-000000 (EUR)
+zcd init: project zcd-home-4f2a1c (existing), services region europe-west1, billing account …-0000 (EUR)
 kill-switch image: us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739
 zcd binary for CI: zcd 0.0.1-alpha.1 x86_64-unknown-linux-musl (sha256 929b649480e9)
 
-hard stop: ON for zcd-home-4f2a1c (consent by owner@example.com at 2026-11-07T10:00:00Z). At 100 % of the budget, after the reversible stops, the kill switch unlinks billing: every service of the project stops and data (Firestore, VM disks) may be deleted for good.
+hard stop: ON for zcd-home-4f2a1c (consent by ow…@example.com at 2026-11-07T10:00:00Z). At 100 % of the budget, after the reversible stops, the kill switch unlinks billing: every service of the project stops and data (Firestore, VM disks) may be deleted for good.
 
 traffic tripwire: on at 10 % of the budget per hour (a spend rate of 0.1 or more per hour; never below 0.05). On every budget message (about every 20 minutes) the kill switch reads the last hour of Cloud Monitoring metrics (Hosting and Cloud Run egress, instance time, requests; free within the 1 million series a billing account may read each month) and closes the project at 50 % when the estimate reaches it. `--tripwire <1-100|off>` changes it.
 

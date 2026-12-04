@@ -7,17 +7,101 @@ fn zcd() -> Command {
 }
 
 #[test]
-fn version_prints_crate_version() {
+fn version_prints_crate_version_and_build() {
+    // --version names the build (e.g. `zcd 0.1.1 (x86_64-unknown-linux-musl)`), -V only the
+    // version.
     let out = zcd().arg("--version").output().expect("run zcd --version");
+    assert!(out.status.success(), "exit status: {:?}", out.status);
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    assert_eq!(
+        stdout.trim(),
+        format!("zcd {} ({})", env!("CARGO_PKG_VERSION"), env!("ZCD_TARGET"))
+    );
+    let out = zcd().arg("-V").output().expect("run zcd -V");
     assert!(out.status.success(), "exit status: {:?}", out.status);
     let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
     assert_eq!(stdout.trim(), format!("zcd {}", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]
+fn the_binary_keeps_its_version_string_in_one_piece() {
+    // `zcd init` on macOS recognises the musl build of its own version by this string.
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_zcd")).expect("read zcd");
+    let marker = format!("zcd {} ({})", env!("CARGO_PKG_VERSION"), env!("ZCD_TARGET"));
+    assert!(
+        bytes
+            .windows(marker.len())
+            .any(|window| window == marker.as_bytes()),
+        "{marker} not found in the binary"
+    );
+}
+
+#[test]
 fn unknown_argument_is_rejected() {
     let out = zcd().arg("--no-such-flag").output().expect("run zcd");
     assert_eq!(out.status.code(), Some(2), "clap usage errors exit with 2");
+}
+
+/// The fixtures' account data: zcd never prints it in full, not even when the user typed it.
+const ACCOUNT_DATA: [&str; 3] = [
+    "dev@example.com",
+    "000000-000000-000000",
+    "01ab23-45cd67-89ef01",
+];
+
+#[test]
+fn a_usage_error_masks_the_argument_it_echoes_and_help_still_works() {
+    for colour in ["1", ""] {
+        let out = zcd()
+            .args(["init", "000000-000000-000000", "dev@example.com"])
+            .env("NO_COLOR", colour)
+            .env("CLICOLOR_FORCE", if colour.is_empty() { "1" } else { "0" })
+            .output()
+            .expect("run zcd");
+        assert_eq!(out.status.code(), Some(2), "clap usage errors exit with 2");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("…-0000"), "{stderr}");
+        for full in ACCOUNT_DATA {
+            assert!(!stderr.contains(full), "{stderr}");
+        }
+        assert_eq!(stderr.contains('\x1b'), colour.is_empty(), "{stderr:?}");
+    }
+    // Typed in lower case: masked as well.
+    let out = zcd()
+        .args(["revive", "01ab23-45cd67-89ef01"])
+        .output()
+        .expect("run zcd");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("…-ef01"), "{stderr}");
+    for full in ACCOUNT_DATA {
+        assert!(!stderr.contains(full), "{stderr}");
+    }
+    for flag in ["--help", "--version"] {
+        let out = zcd().arg(flag).output().expect("run zcd");
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        assert!(!out.stdout.is_empty(), "{flag} prints to stdout");
+    }
+}
+
+#[test]
+fn an_error_that_echoes_the_users_input_is_masked() {
+    let home = tempfile::tempdir().expect("tempdir");
+    for confirm in ["dev@example.com", "000000-000000-000000"] {
+        let out = zcd()
+            .args(["down", "blog", &format!("--confirm={confirm}")])
+            .env("ZCD_OFFLINE", "1")
+            .env("HOME", home.path())
+            .output()
+            .expect("run zcd down");
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.starts_with("zcd: --confirm="), "{stderr}");
+        assert!(stderr.contains("does not repeat the app name"), "{stderr}");
+        for full in ACCOUNT_DATA {
+            assert!(!stderr.contains(full), "{stderr}");
+        }
+    }
 }
 
 #[test]

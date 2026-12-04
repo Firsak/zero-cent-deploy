@@ -3,7 +3,7 @@
 //! A sandbox HOME holds credentials whose every secret field carries a marker string: the user's
 //! ADC file (client secret, refresh token), a service-account key named by
 //! `GOOGLE_APPLICATION_CREDENTIALS`, docker's registry auth, a git remote with a token in its
-//! URL, a GitHub token on stdin, the Cloudflare, Neon and GitHub tokens in the environment, and
+//! URL, a GitHub token (or an app secret's value) on stdin, the Cloudflare, Neon and GitHub tokens in the environment, and
 //! the Neon API key `zcd neon login` keeps in the config directory.
 //! Stub `gcloud` and `gh` print marker tokens when asked for one. Each command runs offline
 //! (`ZCD_OFFLINE=1`, so it fails at its first Google request) with a cleared environment; the
@@ -17,6 +17,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const MARKER: &str = "LEAKMARKER7f3a";
+/// The person's account in the planted ADC file and the billing account `init` is given: zcd
+/// prints both masked only.
+const ACCOUNT_EMAIL: &str = "dev@example.com";
+const BILLING_ACCOUNT: &str = "000000-000000-000000";
+
+/// Whether `text` shows the account's e-mail or the billing account ID in full.
+fn shows_account(text: &str) -> bool {
+    text.contains(ACCOUNT_EMAIL) || text.contains(BILLING_ACCOUNT)
+}
 const PROJECT: &str = "zcd-home-4f2a1c";
 
 /// `git` from the test's own PATH: zcd reads the repository through it (local commands only).
@@ -67,7 +76,7 @@ impl Sandbox {
                 "client_secret": format!("{MARKER}-client-secret"),
                 "refresh_token": format!("1//{MARKER}-refresh-token"),
                 "quota_project_id": "zcd-other-123456",
-                "account": "dev@example.com",
+                "account": ACCOUNT_EMAIL,
             })
             .to_string(),
         );
@@ -336,6 +345,37 @@ fn no_command_prints_or_stores_a_credential() {
         ),
         // NEON_API_KEY is set: checked with Neon (refused offline), nothing stored.
         (args(&["neon", "login"]), None),
+        // An app secret's value on stdin: refused offline before anything is stored.
+        (
+            [
+                args(&["secret", "set", "blog", "API_KEY", "--dir"]),
+                vec![repo.clone()],
+            ]
+            .concat(),
+            Some(sandbox.token_file.as_path()),
+        ),
+        (
+            [
+                args(&[
+                    "secret",
+                    "set",
+                    "blog",
+                    "API_KEY",
+                    "--accept-cost",
+                    "--project",
+                    PROJECT,
+                    "--dir",
+                ]),
+                vec![repo.clone()],
+            ]
+            .concat(),
+            Some(sandbox.token_file.as_path()),
+        ),
+        (args(&["secret", "ls", "blog", "--project", PROJECT]), None),
+        (
+            args(&["secret", "rm", "blog", "API_KEY", "--project", PROJECT]),
+            None,
+        ),
         (
             [
                 args(&["postgres", "init", "--dir"]),
@@ -372,7 +412,7 @@ fn no_command_prints_or_stores_a_credential() {
         "--project",
         PROJECT,
         "--billing-account",
-        "000000-000000-000000",
+        BILLING_ACCOUNT,
     ]);
     let runs_of = environments
         .iter()
@@ -394,6 +434,10 @@ fn no_command_prints_or_stores_a_credential() {
         assert!(
             !stdout.contains(MARKER) && !stderr.contains(MARKER),
             "{command:?} {env:?} printed a credential:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !shows_account(&stdout) && !shows_account(&stderr),
+            "{command:?} {env:?} printed the account unmasked:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
         runs += 1;
     }
@@ -430,6 +474,10 @@ fn no_command_prints_or_stores_a_credential() {
             !stdout.contains(MARKER) && !stderr.contains(MARKER),
             "{command:?} printed the stored key:\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
+        assert!(
+            !shows_account(&stdout) && !shows_account(&stderr),
+            "{command:?} printed the account unmasked:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
     // Not vacuous: `zcd ls` did find the stored key (Neon is asked, and refused offline).
     let ls = sandbox.zcd(&args(&["ls"]), &no_env_key, None);
@@ -447,11 +495,11 @@ fn no_command_prints_or_stores_a_credential() {
     assert!(text.contains("no Neon API key"), "{text}");
     assert!(!login.status.success());
 
-    // Not vacuous: zcd did read the planted files.
+    // Not vacuous: zcd did read the planted files, and shows the account masked.
     let whoami = sandbox.zcd(&args(&["debug", "whoami", "--project", PROJECT]), &[], None);
     let text = String::from_utf8_lossy(&whoami.stdout);
     assert!(
-        text.contains("dev@example.com"),
+        text.contains("de…@example.com") && !shows_account(&text),
         "ADC file not read:\n{text}"
     );
     let doctor = sandbox.zcd(&args(&["doctor", "--project", PROJECT]), &[], None);

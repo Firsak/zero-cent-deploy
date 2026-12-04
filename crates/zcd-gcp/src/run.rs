@@ -428,6 +428,16 @@ fn revision_from_wire(service: &ServiceName, wire: WireRevision) -> Result<Revis
         }
         _ => RevisionReadiness::Pending,
     };
+    let mut containers = wire.containers.into_iter();
+    let first = containers.next();
+    let env = match &first {
+        Some(container) => container
+            .env
+            .iter()
+            .map(|var| env_from_wire(service, var))
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
     Ok(Revision {
         name: RevisionName {
             service: service.clone(),
@@ -435,12 +445,10 @@ fn revision_from_wire(service: &ServiceName, wire: WireRevision) -> Result<Revis
         },
         readiness,
         labels: wire.labels,
-        image: wire
-            .containers
-            .into_iter()
-            .next()
+        image: first
             .and_then(|container| container.image)
             .filter(|image| !image.is_empty()),
+        env,
         created_at: wire
             .create_time
             .as_deref()
@@ -592,7 +600,24 @@ fn env_from_wire(service: &ServiceName, var: &WireEnv) -> Result<EnvVar, PortErr
         (_, Some(source)) => {
             let reference = &source.secret_key_ref;
             // Either `projects/<p>/secrets/<s>` or a bare name in the service's project.
+            let version = reference
+                .version
+                .clone()
+                .unwrap_or_else(|| "latest".to_owned());
             let secret = match reference.secret.split('/').collect::<Vec<_>>().as_slice() {
+                // The project number form (`gcloud` may write it): kept as such, not resolved.
+                ["projects", number, "secrets", secret]
+                    if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    return Ok(EnvVar {
+                        name: var.name.clone(),
+                        value: EnvValue::SecretByProjectNumber {
+                            project_number: (*number).to_owned(),
+                            secret: (*secret).to_owned(),
+                            version,
+                        },
+                    });
+                }
                 ["projects", project, "secrets", secret] => SecretName {
                     project: ProjectId::parse(project)
                         .map_err(|err| unsupported(err.to_string()))?,
@@ -609,13 +634,7 @@ fn env_from_wire(service: &ServiceName, var: &WireEnv) -> Result<EnvVar, PortErr
                     )));
                 }
             };
-            EnvValue::Secret {
-                secret,
-                version: reference
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| "latest".to_owned()),
-            }
+            EnvValue::Secret { secret, version }
         }
         (value, None) => EnvValue::Literal(value.clone().unwrap_or_default()),
     };
@@ -693,6 +712,8 @@ struct WireTemplate {
 struct WireContainer {
     #[serde(default)]
     image: Option<String>,
+    #[serde(default)]
+    env: Vec<WireEnv>,
 }
 
 #[derive(Deserialize)]
@@ -886,6 +907,17 @@ fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
                 "name": var.name,
                 "valueSource": { "secretKeyRef": {
                     "secret": format!("projects/{}/secrets/{}", secret.project, secret.secret),
+                    "version": version,
+                }},
+            }),
+            EnvValue::SecretByProjectNumber {
+                project_number,
+                secret,
+                version,
+            } => json!({
+                "name": var.name,
+                "valueSource": { "secretKeyRef": {
+                    "secret": format!("projects/{project_number}/secrets/{secret}"),
                     "version": version,
                 }},
             }),

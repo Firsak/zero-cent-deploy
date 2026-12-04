@@ -21,7 +21,8 @@ Install gcloud and docker with buildx, and run the three `gcloud auth` commands 
 ## 2. Create a billing account
 
 Create one with a payment method in the Google Cloud console. If you have several open accounts, pass
-`zcd init --billing-account <id>`.
+`zcd init --billing-account <id>`: the full ID, or its last four characters as zcd prints it (zcd shows
+billing account IDs masked, as `…-3C4D`).
 
 ## 3. Mind the project-link quota
 
@@ -92,9 +93,24 @@ What else to know about custom domains:
   `--cutover`) reports 0 changes once it has published that new Hosting version after `HOST_ACTIVE`: zcd
   writes the domain into that release's message and looks for it. Until it finds one, and whenever it
   changes DNS, it plans the new version again. Only a run that changes DNS backs up the records. The
-  message also names the local DNS backups (`--rollback` takes one too), so a version published before a
-  later DNS change made by zcd on this machine no longer counts; changes made by hand or from another
-  machine are not seen.
+  message also names the DNS backups (`--rollback` takes one too), so a version published before a later
+  DNS change made by zcd no longer counts; changes made by hand are not seen.
+- **Where the DNS backups are.** Every run that changes DNS first saves the records it may touch, twice
+  under the same name: in the project's state bucket (`dns-backups/<domain>/`) and on this machine
+  (`$XDG_STATE_HOME/zcd/dns-backups/<domain>/`, by default under `~/.local/state`). For `--apply-dns` and
+  `--cutover` both must work before any record is written. The local copy stays because `--rollback` must
+  work while the kill switch has unlinked billing and the bucket cannot be read: a rollback then uses the
+  backups on this machine and keeps its own backup there only. A rollback waits for the project and the
+  bucket for at most 10 seconds, and counts the bucket as unread after that. On another machine,
+  `--apply-dns`, `--cutover` and `--rollback` copy the bucket's backups to that machine, into
+  `<domain>/from-bucket/` (the rollback plan already does, so its apply works without the bucket), and
+  their plans copy backups that only this machine took to the bucket. One name with different contents
+  in both places is an error, except for `--rollback`, which takes the local copy and says so.
+- **Backups from the bucket are checked.** The kill switch's account can write the state bucket too. A
+  backup from the bucket counts only when it is a backup of the domain, its file name matches the time
+  inside, and that time is not in the future (5 minutes of clock difference are allowed); any other is
+  left out, and the plan says which and why. A rollback plan says where the backup it restores comes
+  from, and warns when it came from the bucket rather than from a run on this machine.
 - **A domain removed in the console.** A custom domain removed in the Firebase console is kept as deleted
   until Firebase purges it (30 days later in one live check) and serves nothing; `zcd domain <domain>`
   creates it anew.

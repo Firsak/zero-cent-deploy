@@ -19,6 +19,7 @@
 //! * [`ks_guard`]: deploy guard (exit 20/21) and `zcd doctor --repair-state`;
 //! * [`ks_state`]: the kill-switch state object shared with the Python kill switch;
 //! * [`reconcile`]: reconcilers that turn observed state into plans (`zcd init`);
+//! * [`redact`]: masking of e-mails and billing account IDs in everything zcd shows;
 //! * [`routes`]: route merge for a shared Hosting site;
 //! * [`domain`]: DNS records, backups and changes of `zcd domain`.
 //! * [`preview`]: preview service behind basic auth, overlay image and password rotation;
@@ -39,6 +40,7 @@ pub mod plan;
 pub mod ports;
 pub mod preview;
 pub mod reconcile;
+pub mod redact;
 pub mod routes;
 pub mod store;
 pub mod workflow;

@@ -15,8 +15,8 @@ run every recipe at 0 € for 30 days in a row.
 | Stage | Focus | Status |
 |---|---|---|
 | [v0.1](#v01-google-cloud) | Google Cloud: Cloud Run behind Firebase Hosting, the budget kill switch, `audit`, the local dashboard, four recipes | ✅ Released (0.1.0, 2026-11-29) |
-| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, budget reset, macOS, Windows, app secrets | 🔜 Next |
-| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier | 📋 Planned |
+| [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, app secrets | ✅ Released (0.2.0, 2026-12-04) |
+| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; Windows through WSL2 | 🔜 Next |
 | [v0.4](#v04-code-hosting-and-ci-beyond-github) | Code hosting and CI beyond GitHub | 📋 Planned |
 | [v0.5](#v05-a-provider-neutral-core) | A provider-neutral core (refactor, no new features) | 📋 Planned |
 | [v0.6](#v06-aws) | AWS | 📋 Planned |
@@ -26,7 +26,7 @@ run every recipe at 0 € for 30 days in a row.
 flowchart LR
   subgraph gc["Google Cloud"]
     direction TB
-    v01["✅ v0.1: Google Cloud"]:::done --> v02["v0.2: Hardening"] --> v03["v0.3: Growing past 0 €"]
+    v01["✅ v0.1: Google Cloud"]:::done --> v02["✅ v0.2: Hardening"]:::done --> v03["v0.3: Growing past 0 €"]
   end
   subgraph next["After that"]
     direction TB
@@ -68,31 +68,40 @@ After this release, the maintainer's two blogs move from Coolify to zcd.
 
 ### v0.2: Google Cloud hardening
 
-- [ ] **Local-only state moves to Google Cloud:** the DNS backup goes to the state bucket and the Neon
-  token to Secret Manager.
-- [ ] **A raised budget resets automatically** at month rollover.
-- [ ] **macOS** (Intel and Apple Silicon): release builds and a shim that picks the right one. CI builds and
-  tests them on GitHub's macOS runners, which have no Docker, so a full deploy on a Mac is checked by a
-  person with a Mac.
-- [ ] **Windows:** first through WSL2 with the Linux build, checked in a Windows virtual machine; a native
-  Windows build (shim, consent hook, file permissions) after that.
-- [ ] **App secrets.** Users store their own deploy secrets (API keys, tokens) for an app.
+**Released** as 0.2.0 on 2026-12-04, checked live on test projects and by a person on a Mac:
+
+- [x] **State in Google Cloud:** DNS backups move to the state bucket, and a local copy stays so a rollback
+  works while billing is unlinked. The Neon token can optionally be stored in Secret Manager.
+- [x] **A raised budget stays raised** until you run `zcd init`, which returns it to 1. `zcd audit`,
+  `zcd killswitch status`, `zcd ls`, the dashboard and `zcd deploy` remind you of it.
+- [x] **macOS** (Intel and Apple Silicon): release builds and a shim that picks the right one; on a Mac the
+  shim also fetches the verified Linux build that `zcd init` uploads for CI. CI tests them on GitHub's macOS
+  runners, which have no Docker, so a full deploy on a Mac is checked by a person with a Mac.
+- [x] **App secrets.** Users store their own deploy secrets (API keys, tokens) for an app.
 
 <details>
-<summary>App secrets: candidate design, to be confirmed</summary>
+<summary>App secrets: how they work</summary>
 
-- `zcd secret set <app> <NAME>` reads the value from the terminal or stdin, never from arguments, chat or
-  `zcd.toml`, so it never passes through the agent or shell history. The skill asks the user to run it
-  themselves.
-- Values live in Secret Manager as `zcd-<app>-<name>`, labelled with the app. Only the app's runtime service
-  account can read that one secret. One active version is kept and older ones are destroyed.
-- `[secrets]` in `zcd.toml` lists names only; `zcd deploy` passes them to Cloud Run as environment variables
-  resolved at instance start. `zcd secret ls` shows names and versions, never values; `zcd down` deletes them.
-- CI never gets Secret Manager access: a CI deploy reuses the secrets already attached.
-- `audit` counts active versions against the free tier (6 per billing account, shared with preview passwords),
-  flags public secrets and values that look like keys in `zcd.toml`, env files or the repository.
+- `zcd secret set <app> <NAME>` reads the value from a hidden prompt in the terminal or from stdin, never
+  from arguments, chat or `zcd.toml`, so it never passes through the agent or shell history. The skill
+  asks the user to run it themselves, and the plugin asks before an agent runs it.
+- Values live in Secret Manager as `zcd-<app>-<NAME>`, labelled with the app. Only the app's own runtime
+  account can read that one secret; an app with secrets runs as that account. Older versions are
+  destroyed, except the one the live service still uses until the next deploy.
+- `[secrets]` in `zcd.toml` lists names only; `zcd deploy` passes them to Cloud Run as environment
+  variables resolved at instance start, pinned to a version number. `zcd secret ls` shows names and
+  versions, never values; `zcd secret rm` plans deleting one; `zcd down` deletes them.
+- CI never gets Secret Manager access: a CI deploy keeps the versions the live service already uses.
+- Bundle mode (`mode = "bundle"`): all secrets of an app in one secret, one active version, passed as
+  the JSON variable `ZCD_SECRETS` that the app loads at startup with a small loader (`zcd secret snippet`
+  prints one for Python, Node.js, TypeScript, Go, Rust, Ruby, PHP and Java).
+- The free tier (6 active versions per billing account, shared with preview passwords and database
+  secrets): `zcd secret set` refuses a new secret beyond it unless `--accept-cost`, and suggests bundle
+  mode. `audit` flags
+  secrets readable by anyone but the app's account, extra versions and names without a secret.
 - Open: build-time secrets (`docker buildx --secret`) and a GitHub Actions secrets mode for apps that need
-  them during the build.
+  them during the build; flagging values that look like keys in `zcd.toml`, env files or the repository;
+  an automatic switch between the two modes.
 
 </details>
 
@@ -135,6 +144,11 @@ so and shows what graduating would cost at the current traffic.
 - How to move a Cloud Run service and its data to a new project with no downtime.
 - The real monthly cost of each paid option at a few traffic levels.
 - How to redirect from the shared site without losing search ranking.
+
+**Also in v0.3: Windows.** First through WSL2 with the Linux build, checked by a person on a Windows PC; a
+native Windows build (shim, consent hook, file permissions) after that. It moved here from v0.2: WSL2 could
+not be checked in a Windows virtual machine, because Windows' own hypervisor, which WSL2 needs, would not
+start inside one.
 
 ### v0.4: Code hosting and CI beyond GitHub
 

@@ -105,6 +105,7 @@ use crate::ports::{
 };
 use crate::reconcile::init::{QUOTA_INCREASE_URL, QuotaScope, budget_display_name, scaling_text};
 use crate::reconcile::{Pause, billing_gated};
+use crate::redact;
 
 mod apply;
 pub mod history;
@@ -239,6 +240,16 @@ fn ingress_text(ingress: Ingress) -> &'static str {
         Ingress::Internal => "INGRESS_TRAFFIC_INTERNAL_ONLY",
         Ingress::InternalAndCloudLoadBalancing => "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER",
     }
+}
+
+/// What every place that shows a raised budget says about it (`zcd audit` and the audit inside
+/// `zcd deploy`, `zcd killswitch status`, `zcd ls`, the dashboard): zcd never lowers it by
+/// itself.
+pub fn raised_budget_stays(project: &str) -> String {
+    format!(
+        "it stays raised until you run `zcd init --project {project}`, which returns it to 1; zcd \
+         never lowers it by itself"
+    )
 }
 
 /// Money for people: at least two decimals (`2.10`, `3.00`, `0.125`).
@@ -599,7 +610,8 @@ impl ReviveSpec {
         let bucket = state_bucket(ProjectNumber(self.project_number));
         match change {
             ReviveChange::LinkBilling { account } => format!(
-                "link billing account {account} to project {} (step 1)",
+                "link billing account {} to project {} (step 1)",
+                redact::billing_account(account),
                 self.project
             ),
             ReviveChange::ReadStateAfterLink => format!(
@@ -859,21 +871,28 @@ pub enum ReviveError {
     #[error("no open billing account is visible to you; pass --billing-account")]
     NoBillingAccount,
     #[error(
-        "several open billing accounts: {}; pass --billing-account{}",
-        .accounts.join(", "),
+        "several open billing accounts: {}; pass --billing-account <the last 4 characters>{}",
+        redact::billing_accounts(.accounts),
         .recorded.as_ref().map_or_else(String::new, |a| format!(
-            " (the kill switch recorded {a} before unlinking)"
+            " (the kill switch recorded {} before unlinking)",
+            redact::billing_account(a)
         ))
     )]
     SeveralBillingAccounts {
         accounts: Vec<String>,
         recorded: Option<String>,
     },
-    #[error("billing account {0} is not an open account visible to you")]
-    UnknownBillingAccount(String),
     #[error(
-        "billing account {account} has no free project link left ({message}). Ask Google to raise \
-         the limit: {QUOTA_INCREASE_URL}"
+        "billing account {} is not an open account visible to you",
+        redact::billing_account(.0)
+    )]
+    UnknownBillingAccount(String),
+    #[error("{0}")]
+    BillingAccountPick(#[from] redact::AccountPickError),
+    #[error(
+        "billing account {} has no free project link left ({message}). Ask Google to raise \
+         the limit: {QUOTA_INCREASE_URL}",
+        redact::billing_account(.account)
     )]
     BillingQuota { account: String, message: String },
     #[error(
@@ -902,7 +921,10 @@ pub enum ReviveError {
         money_text(*.earlier)
     )]
     RaiseBelowEarlierRaise { amount: Amount, earlier: Amount },
-    #[error("no budget named `{name}` on billing account {account}; run `zcd init` first")]
+    #[error(
+        "no budget named `{name}` on billing account {}; run `zcd init` first",
+        redact::billing_account(.account)
+    )]
     BudgetMissing { name: String, account: String },
     #[error("several budgets are named `{name}`: {}; delete the extra ones", .budgets.join(", "))]
     SeveralBudgets { name: String, budgets: Vec<String> },
@@ -957,10 +979,11 @@ pub enum ReviveError {
         source: Box<ReviveError>,
     },
     #[error(
-        "{source}\n{}Billing account {account} is now linked to {project}, but the kill switch is \
+        "{source}\n{}Billing account {} is now linked to {project}, but the kill switch is \
          not re-armed yet: no ack was written and nothing was restored. Fix the cause above, then \
          run `zcd revive` again: it continues from here, with billing linked.",
-        done_lines(.done)
+        done_lines(.done),
+        redact::billing_account(.account)
     )]
     LinkedThenFailed {
         account: String,
@@ -1052,8 +1075,12 @@ struct Observed {
     number: u64,
     /// Account the project is linked to with billing enabled.
     billing: Option<String>,
-    /// Open accounts (only read while billing is unlinked).
+    /// Accounts as (ID, open) (only read while billing is unlinked).
     accounts: Vec<(String, bool)>,
+    /// The account list was read (without the right to list it, `accounts` is empty). Only
+    /// how a short `--billing-account` is matched; not part of the digest.
+    #[serde(skip)]
+    accounts_listed: bool,
     state: StateObs,
     /// History object → generation (`None` = missing).
     history: BTreeMap<String, Option<i64>>,
@@ -1198,12 +1225,15 @@ async fn observe(ports: RevivePorts<'_>, project: &ProjectId) -> Result<Observed
         ..Observed::default()
     };
     if obs.billing.is_none() {
-        obs.accounts = match ports.billing.list_billing_accounts().await {
-            Ok(accounts) => accounts.into_iter().map(|a| (a.id.0, a.open)).collect(),
+        match ports.billing.list_billing_accounts().await {
+            Ok(accounts) => {
+                obs.accounts_listed = true;
+                obs.accounts = accounts.into_iter().map(|a| (a.id.0, a.open)).collect();
+            }
             // Without the right to list accounts, --billing-account still works.
-            Err(PortError::PermissionDenied { .. }) => Vec::new(),
+            Err(PortError::PermissionDenied { .. }) => {}
             Err(err) => return Err(read("billing accounts")(err)),
-        };
+        }
     }
     let object = state_object(number);
     match ports.objects.read(&object).await {
@@ -1472,8 +1502,15 @@ fn resolve_link(
         .map(|(id, _)| id)
         .collect();
     if let Some(requested) = &request.billing_account {
-        let requested = account_id(&requested.0);
-        // An empty list means "not allowed to list": trust the flag, the link call decides.
+        // The full ID, or the end of it as zcd prints it (`…-3C4D`): of an open account, or,
+        // when the list cannot be read, of the account the kill switch recorded.
+        let recorded = recorded.map(account_id);
+        let requested = if obs.accounts_listed {
+            redact::pick_billing_account(&requested.0, open.iter().map(|id| id.as_str()), true)?
+        } else {
+            redact::pick_billing_account(&requested.0, recorded.as_deref(), false)?
+        };
+        // Not allowed to list, or an empty list: trust a full ID, the link call decides.
         if !obs.accounts.is_empty() && !open.contains(&&requested) {
             return Err(ReviveError::UnknownBillingAccount(requested));
         }
@@ -1508,8 +1545,10 @@ pub(crate) fn account_mismatch(recorded: Option<&str>, linked: &str) -> Option<S
     let recorded = recorded.map(account_id)?;
     (recorded != linked).then(|| {
         format!(
-            "warning: billing account {linked} is not the one the kill switch recorded before \
-             unlinking ({recorded}); check that this is the account you mean to pay with"
+            "warning: billing account {} is not the one the kill switch recorded before \
+             unlinking ({}); check that this is the account you mean to pay with",
+            redact::billing_account(linked),
+            redact::billing_account(&recorded)
         )
     })
 }
@@ -1707,12 +1746,12 @@ pub async fn plan_revive(
                         currency: None,
                     }),
                 }
-                notes.push(
+                notes.push(format!(
                     "raise_budget: thresholds are computed from scratch against the new amount; \
-                     it stays raised until a repeated `zcd init` resets it to 1, and \
-                     `audit` / `zcd killswitch status` show budget-raised meanwhile."
-                        .to_owned(),
-                );
+                     {}. `zcd audit`, `zcd killswitch status`, `zcd ls`, the dashboard and `zcd \
+                     deploy` remind you of it meanwhile.",
+                    raised_budget_stays(request.project.as_str())
+                ));
             } else {
                 notes.push(rearm_note(&state, &costs.costs));
             }

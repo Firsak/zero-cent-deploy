@@ -296,10 +296,10 @@ impl AppImageBuilder for DockerAppBuilder {
             .tempdir()
             .map_err(|err| local("cannot create a temporary directory", err))?;
         let metadata = temp.path().join("metadata.json");
-        eprintln!(
-            "zcd: building {} with docker buildx (linux/amd64)",
+        crate::note(format!(
+            "building {} with docker buildx (linux/amd64)",
             build.image
-        );
+        ));
         let mut command = tokio::process::Command::new(&self.program);
         command
             .args(app_build_args(build, &paths, &metadata))
@@ -524,7 +524,7 @@ async fn sample_memory(program: OsString, id: String, peak: Arc<AtomicU64>, stop
 #[async_trait]
 impl LocalSmoke for DockerSmoke {
     async fn smoke(&self, spec: &LocalSmokeSpec) -> Result<LocalSmokeResult, PortError> {
-        eprintln!("zcd: running {} locally to measure it", spec.image);
+        crate::note(format!("running {} locally to measure it", spec.image));
         let started = Instant::now();
         let id = self.docker(&run_args(spec)).await?;
         if id.is_empty() {
@@ -538,7 +538,7 @@ impl LocalSmoke for DockerSmoke {
             .docker(&["rm".into(), "--force".into(), id.clone().into()])
             .await;
         if let Err(err) = removed {
-            eprintln!("zcd: could not remove the smoke container {id}: {err}");
+            crate::note(format!("could not remove the smoke container {id}: {err}"));
         }
         result
     }

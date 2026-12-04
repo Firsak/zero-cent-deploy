@@ -23,18 +23,32 @@ that with `env -u GOOGLE_APPLICATION_CREDENTIALS` too.
 ## The ADC quota project names another project
 
 `gcloud auth application-default login` records your current gcloud project. zcd ignores it and sends its
-own project as quota project on every call; `zcd doctor --project <id>` shows both. Aligning them is
-optional:
-
-```sh
-gcloud auth application-default set-quota-project <id>
-```
+own project as quota project on every call; `zcd doctor --project <id>` shows both. Nothing to change:
+`gcloud auth application-default set-quota-project` would move the quota of your other tools that use
+ADC onto the zcd project.
 
 ## "docker has no credential helper or login for `<region>`-docker.pkg.dev"
 
 `zcd deploy` checks this before the build. Run `gcloud auth configure-docker <region>-docker.pkg.dev`
 (`us-central1` too, for `zcd init`). If your client keeps its logins elsewhere (podman and the like), set
 `ZCD_SKIP_REGISTRY_CHECK=1`.
+
+## On a Mac
+
+- **"this shim pins no zcd … build for aarch64-apple-darwin"** (or `x86_64-apple-darwin`): the plugin pins a
+  release from before the macOS builds. Update the plugin (`claude plugin marketplace update zero-cent-deploy`, then
+  `claude plugin update zero-cent-deploy@zero-cent-deploy` and a restart of Claude Code),
+  or build zcd yourself and set `ZCD_BIN` ([Development](development.md#plugin-shim-and-local-builds)).
+- **The `zcd init` plan warns that the upload of the zcd binary for CI is skipped:** zcd had no Linux musl
+  build to upload. Through the plugin the shim downloads it; it says so when that failed, and the next run
+  tries again. Without the plugin, set `ZCD_DIST_BINARY`
+  ([zcd for CI](development.md#zcd-for-ci-dist-bucket)).
+- **"ZCD_DIST_BINARY=… must name the x86_64-unknown-linux-musl build of zcd …":** the file is not the musl
+  build of this zcd version, or it changed after the shim installed it (the error says which). For the
+  shim's own copy, remove the folder that holds the file the error names (in the shim's cache,
+  `…/zcd/<version>/x86_64-unknown-linux-musl/`); the next run downloads and verifies it again.
+- **Image builds take long on Apple Silicon:** Cloud Run needs `linux/amd64` images, which Docker builds
+  under emulation there. Docker Desktop's Rosetta option speeds it up.
 
 ## A CI deploy is refused after upgrading zcd
 

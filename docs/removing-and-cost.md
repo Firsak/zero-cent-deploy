@@ -14,7 +14,7 @@ How to remove one app or everything zcd created, and where to see what it cost.
 
 - the app's Cloud Run services (the app and `<name>-preview`), their images and the Hosting rewrites
   to them;
-- its secrets with all versions (for example an `api-neon` connection string or the GitHub token of
+- its secrets with all versions (for example its app secrets, an `api-neon` connection string or the GitHub token of
   scheduled rebuilds) and the preview password file on this machine;
 - the app's own runtime account (`api-neon`, `api-firestore`, `api-postgres-micro`);
 - its CI access and its GitHub OIDC provider `gh-<name>` (Google keeps a deleted provider for 30 days;
@@ -56,7 +56,8 @@ In this order:
    Firebase and the project still exists. Remove the custom domain in Firebase only after that.
    - On Cloudflare, `zcd domain <domain> --rollback` (then `zcd apply <plan-id>`) puts the A, AAAA and
      CNAME records back as they were before Firebase, or removes them for a domain that had none; it needs
-     the backup that `--apply-dns` saved on that machine and leaves TXT records, so delete those yourself.
+     the backup that `--apply-dns` saved, on this machine or in the project's state bucket (readable only
+     while billing is linked), and leaves TXT records, so delete those yourself.
    - With another DNS provider, delete them all by hand.
    - Once the setup is complete, `zcd domain <domain>` lists no records any more, so go by this list:
      - the address record: the CNAME to `<site>.web.app` of a subdomain, or the A record
@@ -67,7 +68,9 @@ In this order:
 3. **The GitHub token of scheduled rebuilds:** revoke it at GitHub (Settings, Developer settings,
    Fine-grained tokens). `zcd down` deletes only zcd's copy in Secret Manager.
 4. **A Neon database:** `zcd down` never touches Neon; delete the Neon project in the Neon console if
-   nothing else needs it, and `zcd neon logout` deletes the stored Neon key.
+   nothing else needs it, and `zcd neon logout` deletes the stored Neon key file. A key kept with
+   `--store secret-manager` goes with its project, or `gcloud secrets delete zcd-neon-api-key --project
+   <project-id>` deletes it.
 5. **The project:** `gcloud projects delete <project-id>` (for `zcd init --isolated` projects too). That
    also removes the kill switch, and it unlinks billing from the project, which frees one of the billing
    account's project links. Google keeps a deleted project for 30 days (`gcloud projects undelete` brings

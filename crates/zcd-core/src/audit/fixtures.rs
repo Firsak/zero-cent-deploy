@@ -123,6 +123,7 @@ pub fn clean() -> Snapshot {
             }],
             zcd_version: VERSION.into(),
             zcd_sha256: None,
+            zcd_dist_error: None,
             credentials_env: None,
             github_actions: false,
         },
@@ -324,6 +325,7 @@ pub fn clean() -> Snapshot {
         dispatch_tokens: Observed::Ok(BTreeMap::new()),
         dispatch_log: Observed::Ok(None),
         database_secrets: Observed::Ok(Vec::new()),
+        app_secrets: Observed::Ok(Vec::new()),
         own_accounts: Observed::Ok(Vec::new()),
         firestore: Observed::Ok(super::snapshot::FirestoreView {
             databases: Vec::new(),

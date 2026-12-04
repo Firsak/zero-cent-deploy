@@ -1,0 +1,317 @@
+#!/bin/sh
+# zcd-launcher: puts `zcd` on the PATH of your own terminal. Claude Code puts the plugin's bin/ on
+# the PATH of its Bash tool only, and the plugin's folder changes with each version, so a link to
+# the shim would break on the next plugin update.
+#
+#   zcd-launcher install [--dir DIR] [--no-profile]
+#   zcd-launcher uninstall [--dir DIR]
+#
+# install writes a small launcher, DIR/zcd (default ~/.local/bin/zcd). It runs the plugin's shim:
+# inside Claude Code the one on PATH, elsewhere the one Claude Code ran last (each shim run records
+# its path in ${XDG_STATE_HOME:-~/.local/state}/zcd/plugin-shim). When DIR is not on PATH, install
+# appends one marked line that adds DIR at the end of PATH to your shell's startup file (zsh:
+# ${ZDOTDIR:-~}/.zshrc; bash: ~/.bashrc, on macOS the login file bash reads); --no-profile prints
+# the line instead. An existing DIR/zcd is never replaced, except a link to the plugin's shim.
+# uninstall removes the launcher and that exact line, nothing else.
+set -eu
+
+marker="# zcd launcher (zero-cent-deploy)"
+launcher_tag="# zcd launcher: installed by zero-cent-deploy"
+shim_tag="# zcd shim: the plugin puts bin/"
+
+die() {
+    echo "zcd-launcher: $*" >&2
+    exit 1
+}
+
+usage() {
+    die "usage: zcd-launcher install [--dir DIR] [--no-profile] | zcd-launcher uninstall [--dir DIR]"
+}
+
+[ "$#" -ge 1 ] || usage
+action="$1"
+shift
+case "$action" in
+    install | uninstall) ;;
+    *) usage ;;
+esac
+case "${HOME:-}" in
+    /*) ;;
+    *) die "HOME is not an absolute path" ;;
+esac
+dir="$HOME/.local/bin"
+profile=1
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dir)
+            [ "$#" -ge 2 ] || usage
+            dir="$2"
+            shift 2
+            ;;
+        --dir=*)
+            dir="${1#--dir=}"
+            shift
+            ;;
+        --no-profile)
+            profile=0
+            shift
+            ;;
+        *) usage ;;
+    esac
+done
+case "$dir" in
+    /*) ;;
+    *) die "--dir must be an absolute path: $dir" ;;
+esac
+dir="${dir%/}"
+target="$dir/zcd"
+
+# The second line of a file identifies the shim and the launcher.
+second_line() { # file
+    sed -n 2p "$1" 2>/dev/null
+}
+is_launcher() { # file
+    [ -f "$1" ] || return 1
+    case "$(second_line "$1")" in
+        "$launcher_tag"*) return 0 ;;
+    esac
+    return 1
+}
+is_shim() { # file
+    [ -f "$1" ] && [ -x "$1" ] || return 1
+    case "$(second_line "$1")" in
+        "$shim_tag"*) return 0 ;;
+    esac
+    return 1
+}
+
+# The PATH line for DIR: DIR goes at the end, so it never hides another zcd.
+case "$dir" in
+    "$HOME"/*) shown="\$HOME/${dir#"$HOME"/}" ;;
+    *) shown="$dir" ;;
+esac
+line="export PATH=\"\$PATH:$shown\" $marker"
+
+# Sets $file, the startup file install writes to; empty, with $why, when it cannot tell.
+why=""
+file=""
+pick_startup_file() {
+    case "${SHELL:-}" in
+        */zsh)
+            if [ -z "${ZDOTDIR:-}" ] && [ -f "$HOME/.zshenv" ] && grep -q '^[^#]*ZDOTDIR' "$HOME/.zshenv" 2>/dev/null; then
+                why="$HOME/.zshenv sets ZDOTDIR, so $HOME/.zshrc may not be the file zsh reads"
+            else
+                file="${ZDOTDIR:-$HOME}/.zshrc"
+            fi
+            ;;
+        */bash)
+            if [ "$(uname -s)" != Darwin ]; then
+                file="$HOME/.bashrc"
+                return 0
+            fi
+            # Terminal on macOS starts login shells, and bash reads only the first of these.
+            for login in .bash_profile .bash_login .profile; do
+                if [ -f "$HOME/$login" ]; then
+                    file="$HOME/$login"
+                    return 0
+                fi
+            done
+            file="$HOME/.bash_profile"
+            ;;
+        *) why="zcd-launcher writes only zsh and bash startup files" ;;
+    esac
+}
+
+# Removes every line equal to $line from file $1, in place (a link or a file mode stays as is).
+# Byte-safe: a NUL or a byte that is not UTF-8 never makes grep drop lines.
+remove_line() { # file
+    found="$(LC_ALL=C grep -a -c -xF "$line" "$1" 2>/dev/null)" || found=0
+    [ "$found" -gt 0 ] || return 0
+    # A NUL byte: some greps (busybox) turn it into a newline; such a file is left to the user.
+    if [ "$(LC_ALL=C tr -d '\000' <"$1" | LC_ALL=C wc -c)" -ne "$(LC_ALL=C wc -c <"$1")" ]; then
+        die "$1 has a NUL byte, so zcd-launcher does not rewrite it; remove this line by hand: $line"
+    fi
+    total="$(LC_ALL=C grep -a -c '' "$1")" || die "cannot read $1; left unchanged"
+    tmp="$(mktemp)" || die "cannot create a temporary file; $1 left unchanged"
+    status=0
+    LC_ALL=C grep -a -vxF "$line" "$1" >"$tmp" || status=$?
+    if [ "$status" -gt 1 ]; then
+        rm -f "$tmp"
+        die "cannot filter $1; left unchanged"
+    fi
+    # grep -c exits 1 when it counts 0 lines; only an empty answer is an error.
+    kept="$(LC_ALL=C grep -a -c '' "$tmp")" || [ -n "$kept" ] || kept=-1
+    # And by bytes: a grep that cuts a line at a NUL byte (busybox) keeps the count of lines.
+    size="$(LC_ALL=C wc -c <"$1")" || size=-1
+    new_size="$(LC_ALL=C wc -c <"$tmp")" || new_size=-2
+    line_size="$(printf '%s\n' "$line" | LC_ALL=C wc -c)"
+    want_size=$((size - found * line_size))
+    if [ "$new_size" -ne "$want_size" ] && [ "$new_size" -ne "$((want_size + 1))" ]; then
+        kept=-1
+    fi
+    if [ "$((kept + found))" -ne "$total" ]; then
+        rm -f "$tmp"
+        die "removing the PATH line from $1 would lose other lines; left unchanged, remove this line by hand: $line"
+    fi
+    if ! cat "$tmp" >"$1"; then
+        rm -f "$tmp"
+        die "cannot rewrite $1"
+    fi
+    rm -f "$tmp"
+    echo "removed the PATH line from $1"
+}
+
+if [ "$action" = uninstall ]; then
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        if [ -L "$target" ] || ! is_launcher "$target"; then
+            die "$target is not the zcd launcher; left as is"
+        fi
+        rm -f "$target"
+        echo "removed $target"
+    else
+        echo "no launcher at $target"
+    fi
+    for file in "$HOME/.zshrc" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" \
+        "$HOME/.bash_login" "$HOME/.profile"; do
+        if [ -f "$file" ]; then
+            remove_line "$file"
+        fi
+    done
+    exit 0
+fi
+
+# install
+here="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)" || die "cannot find the plugin's bin/"
+shim="$here/zcd"
+is_shim "$shim" || die "$shim is not the zero-cent-deploy shim; run zcd-launcher from the plugin's bin/"
+replaced=""
+if [ -L "$target" ] && is_shim "$target"; then
+    # A link to a plugin shim, as earlier instructions suggested: it breaks on the next plugin update.
+    replaced=1
+elif [ -e "$target" ] || [ -L "$target" ]; then
+    if [ -L "$target" ] || ! is_launcher "$target"; then
+        die "$target already exists and is not the zcd launcher; nothing was changed (remove it, or pass --dir)"
+    fi
+fi
+mkdir -p "$dir" || die "cannot create $dir"
+cat >"$target.partial.$$" <<'EOF' || die "cannot write $target"
+#!/bin/sh
+# zcd launcher: installed by zero-cent-deploy (`zcd-launcher install`); remove it with
+# `zcd-launcher uninstall`, or delete this file and the PATH line marked "zcd launcher".
+# It runs the zero-cent-deploy plugin's zcd shim: inside Claude Code the one on PATH (the current
+# plugin version), elsewhere the one Claude Code ran last, recorded in
+# ${XDG_STATE_HOME:-~/.local/state}/zcd/plugin-shim. The shim verifies and runs zcd.
+set -eu
+# A guard against running itself in a loop; the shim clears it.
+if [ -n "${ZCD_LAUNCHER_RUNNING:-}" ]; then
+    echo "zcd launcher: the zcd it found runs this launcher again; reinstall the plugin" >&2
+    exit 1
+fi
+ZCD_LAUNCHER_RUNNING=1
+export ZCD_LAUNCHER_RUNNING
+is_shim() {
+    case "$1" in /*) ;; *) return 1 ;; esac
+    [ -f "$1" ] && [ -x "$1" ] || return 1
+    case "$(sed -n 2p "$1" 2>/dev/null)" in
+        "# zcd shim: the plugin puts bin/"*) return 0 ;;
+    esac
+    return 1
+}
+set -f
+old_ifs="$IFS"
+IFS=:
+for entry in $PATH; do
+    if is_shim "$entry/zcd"; then
+        IFS="$old_ifs"
+        exec "$entry/zcd" "$@"
+    fi
+done
+IFS="$old_ifs"
+set +f
+record="${XDG_STATE_HOME:-$HOME/.local/state}/zcd/plugin-shim"
+shim=""
+case "$record" in
+    /*) shim="$(cat "$record" 2>/dev/null)" || shim="" ;;
+esac
+if is_shim "$shim"; then
+    exec "$shim" "$@"
+fi
+echo "zcd launcher: cannot find the zero-cent-deploy plugin's zcd${shim:+ (recorded: $shim)}. Run any zcd command through Claude Code once (it records the current plugin), or reinstall the plugin; to remove this launcher: rm \"$0\"" >&2
+exit 1
+EOF
+if ! chmod 0755 "$target.partial.$$" || ! mv -f "$target.partial.$$" "$target"; then
+    rm -f "$target.partial.$$"
+    die "cannot install $target"
+fi
+[ -z "$replaced" ] || echo "replaced the link $target to a plugin shim (it would break on the next plugin update)"
+# Record this shim now (as the shim does on each run), so the launcher works at once.
+record="${XDG_STATE_HOME:-$HOME/.local/state}/zcd/plugin-shim"
+recorded=""
+case "$record" in
+    /*)
+        if mkdir -p "${record%/*}" && printf '%s\n' "$shim" >"$record.partial.$$" && mv -f "$record.partial.$$" "$record"; then
+            recorded=1
+        else
+            rm -f "$record.partial.$$"
+        fi
+        ;;
+esac
+if [ -n "$recorded" ]; then
+    echo "installed $target: it runs $shim, and later plugin versions once Claude Code has run them"
+else
+    echo "installed $target; it could not record the shim in $record, so it finds the plugin after the next zcd command in Claude Code"
+fi
+
+# Which zcd a terminal would run: the first on PATH that is not a plugin shim (a terminal has none).
+on_path=""
+winner=""
+set -f
+old_ifs="$IFS"
+IFS=:
+for entry in $PATH; do
+    entry="${entry%/}"
+    if [ "$entry" = "$dir" ]; then
+        on_path=1
+        break
+    fi
+    case "$entry" in /*) ;; *) continue ;; esac
+    if [ -x "$entry/zcd" ] && [ ! -d "$entry/zcd" ] && ! is_shim "$entry/zcd" && ! is_launcher "$entry/zcd"; then
+        winner="$entry/zcd"
+        break
+    fi
+done
+IFS="$old_ifs"
+set +f
+if [ -n "$winner" ]; then
+    echo "note: $winner comes earlier on PATH, so your terminal runs it, not the launcher (run the launcher as $target, or remove that zcd)"
+fi
+if [ -n "$on_path" ]; then
+    echo "$dir is on PATH: run zcd in a new terminal"
+    exit 0
+fi
+# A line cannot carry these characters safely.
+case "$dir" in
+    *[\"\\\`\$]*)
+        profile=0
+        why="the folder name has a quote, backslash, backtick or dollar sign"
+        ;;
+esac
+[ "$profile" -eq 0 ] || pick_startup_file
+if [ -z "$file" ]; then
+    echo "$dir is not on PATH${why:+ ($why)}: add this line to your shell's startup file, then open a new terminal:"
+    echo "  $line"
+    exit 0
+fi
+if [ -f "$file" ] && LC_ALL=C grep -a -qxF "$line" "$file"; then
+    echo "$file already has the PATH line: open a new terminal"
+    exit 0
+fi
+# A blank line first only when the file does not end with a newline.
+lead=""
+if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+    lead='\n'
+fi
+# shellcheck disable=SC2059 # $lead is either empty or the escape \n on purpose.
+printf "$lead%s\n" "$line" >>"$file" || die "cannot append to $file; add this line yourself: $line"
+echo "added to $file: $line"
+echo "open a new terminal (or run: . \"$file\") to use zcd"

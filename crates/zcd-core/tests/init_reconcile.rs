@@ -972,7 +972,11 @@ fn apply_refuses_drift_and_changed_inputs() {
         at(T0 + 121),
     ))
     .expect_err("binary changed");
-    assert!(matches!(err, InitError::InputsChanged { .. }), "{err:?}");
+    assert!(matches!(err, InitError::DistChanged { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("run `zcd init` again"), "{text}");
+    assert!(text.contains("ZCD_DIST_BINARY"), "{text}");
+    assert!(text.contains("x86_64-unknown-linux-musl"), "{text}");
 
     // Another target project.
     let other_project = ProjectId::parse("zcd-other-123456").expect("id");
@@ -1180,6 +1184,113 @@ fn billing_account_choice() {
         none.plan(&request(), at(T0)),
         Err(InitError::NoBillingAccount)
     ));
+}
+
+#[test]
+fn without_the_account_list_init_says_it_needs_it_for_the_currency() {
+    let world = World::with_billing(FakeBilling::new().with_account(account(ACCOUNT, true)));
+    for flag in [None, Some(ACCOUNT), Some("…-0000")] {
+        world.billing.fail_next(
+            |call| matches!(call, BillingCall::ListBillingAccounts),
+            PortError::PermissionDenied {
+                message: "billing.accounts.list".into(),
+            },
+        );
+        let request = InitRequest {
+            billing_account: flag.map(|id| BillingAccountId(id.into())),
+            ..request()
+        };
+        let err = world.plan(&request, at(T0)).expect_err("needs the list");
+        assert!(
+            matches!(err, InitError::BillingAccountsUnreadable),
+            "{flag:?}: {err}"
+        );
+        assert!(err.to_string().contains("roles/billing.viewer"), "{err}");
+    }
+}
+
+#[test]
+fn a_full_id_typed_in_lower_case_names_the_account() {
+    let world =
+        World::with_billing(FakeBilling::new().with_account(account("01AB23-45CD67-89EF01", true)));
+    let lower = InitRequest {
+        billing_account: Some(BillingAccountId("01ab23-45cd67-89ef01".into())),
+        ..request()
+    };
+    let plan = world.plan(&lower, at(T0)).expect("plan");
+    assert_eq!(plan.spec.billing_account, "01AB23-45CD67-89EF01");
+}
+
+#[test]
+fn billing_accounts_are_listed_masked_and_picked_by_their_end() {
+    let two = World::with_billing(
+        FakeBilling::new()
+            .with_account(account(ACCOUNT, true))
+            .with_account(account("111111-222222-333333", true))
+            .with_account(account("222222-222222-222222", false)),
+    );
+    let text = two
+        .plan(&request(), at(T0))
+        .expect_err("ambiguous")
+        .to_string();
+    assert!(text.contains("…-0000, …-3333"), "{text}");
+    assert!(
+        text.contains("--billing-account <the last 4 characters>"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(ACCOUNT) && !text.contains("111111"),
+        "{text}"
+    );
+    // The end as zcd printed it picks that open account.
+    for short in ["…-3333", "3333", "-3333"] {
+        let chosen = InitRequest {
+            billing_account: Some(BillingAccountId(short.into())),
+            ..request()
+        };
+        let plan = two.plan(&chosen, at(T0)).expect("plan");
+        assert_eq!(plan.spec.billing_account, "111111-222222-333333", "{short}");
+        // The plan names the account it picked masked; never its display name, the user's own
+        // text that may name a person.
+        let link = plan
+            .spec
+            .changes
+            .iter()
+            .find(|change| matches!(change, InitChange::LinkBilling { .. }))
+            .expect("link step");
+        assert_eq!(
+            plan.spec.describe(link),
+            "link billing account …-3333 (EUR)"
+        );
+    }
+    // A closed account's end, or one no account has, picks nothing.
+    for short in ["…-2222", "…-9999"] {
+        let unknown = InitRequest {
+            billing_account: Some(BillingAccountId(short.into())),
+            ..request()
+        };
+        assert!(
+            matches!(
+                two.plan(&unknown, at(T0)),
+                Err(InitError::BillingAccountPick(_))
+            ),
+            "{short}"
+        );
+    }
+    let same_end = World::with_billing(
+        FakeBilling::new()
+            .with_account(account("012345-6789AB-CDEF01", true))
+            .with_account(account("01AB23-45CD67-89EF01", true)),
+    );
+    let ambiguous = InitRequest {
+        billing_account: Some(BillingAccountId("EF01".into())),
+        ..request()
+    };
+    let text = same_end
+        .plan(&ambiguous, at(T0))
+        .expect_err("ambiguous end")
+        .to_string();
+    assert!(text.contains("ends several billing accounts"), "{text}");
 }
 
 #[test]
@@ -1899,9 +2010,8 @@ fn an_unreadable_billing_info_is_unknown_not_unlinked() {
     );
     let line = plan.spec.describe(link);
     assert!(
-        line.starts_with(&format!(
-            "billing state unknown → link billing account {ACCOUNT}"
-        )) && line.contains("idempotent"),
+        line.starts_with("billing state unknown → link billing account …-0000 (")
+            && line.contains("idempotent"),
         "{line}"
     );
     assert!(
@@ -2458,6 +2568,8 @@ fn a_zcd_that_is_not_the_musl_build_skips_the_dist_upload_with_a_warning() {
         "{warning}"
     );
     assert!(warning.contains("missing"), "{warning}");
+    // It names the way out on macOS: the musl build through ZCD_DIST_BINARY.
+    assert!(warning.contains("ZCD_DIST_BINARY"), "{warning}");
     let stored = plan.stored.as_ref().expect("stored");
     block_on(apply_init(
         world.ports(),

@@ -164,6 +164,24 @@ pub struct DatabaseSecret {
     pub account: Option<AppAccount>,
 }
 
+/// An app secret (`zcd secret set`) as the audit saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppSecretView {
+    /// The app it belongs to (its `zcd-project` label).
+    pub app: String,
+    /// The env var name.
+    pub env: String,
+    pub name: SecretName,
+    /// Versions that are not destroyed (enabled or disabled: both are billed).
+    pub active: usize,
+    pub policy: IamPolicy,
+    /// The bundle secret of the app (bundle mode); `env` is then `ZCD_SECRETS`.
+    pub bundle: bool,
+    /// Bundle mode: the key names its newest version records (never values); `None` when not
+    /// recorded.
+    pub keys: Option<Vec<String>>,
+}
+
 /// The own runtime account of an `api-neon` or `api-firestore` app, as the audit reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppAccount {
@@ -273,6 +291,8 @@ pub struct Snapshot {
     pub dispatch_log: Observed<Option<DispatchView>>,
     /// The apps' database secrets (`zcd-<app>-database-url` labelled for `<app>`).
     pub database_secrets: Observed<Vec<DatabaseSecret>>,
+    /// The apps' app secrets (`zcd-<app>-<NAME>` labelled `zcd-purpose=app-secret`).
+    pub app_secrets: Observed<Vec<AppSecretView>>,
     /// The own accounts that production services run as (each app whose service runs as its own
     /// `zcd-run-<hash>`), with or without a database secret.
     pub own_accounts: Observed<Vec<OwnAccount>>,

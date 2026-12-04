@@ -16,7 +16,9 @@
 //! * [`postgres`]: `zcd postgres init`, the database VM of an `api-postgres-micro` app, its
 //!   network, address, firewall rule, image copy and secrets.
 //! * [`app_account`]: the own runtime account of an app that holds data (`api-neon`,
-//!   `api-firestore`, `api-postgres-micro`).
+//!   `api-firestore`, `api-postgres-micro`) or has app secrets.
+//! * [`app_secrets`]: `zcd secret set|ls|rm`, the app secrets in Secret Manager, and how a
+//!   deploy attaches them.
 
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ use async_trait::async_trait;
 use crate::ports::PortError;
 
 pub mod app_account;
+pub mod app_secrets;
 pub mod ci;
 pub mod deploy;
 pub mod domain;
@@ -32,6 +35,7 @@ pub mod down;
 pub mod firestore;
 pub mod init;
 pub mod neon;
+pub mod neon_key;
 pub mod postgres;
 pub mod revive;
 pub mod route;
@@ -57,12 +61,17 @@ pub(crate) fn billing_gated(err: &PortError) -> bool {
     )
 }
 
-/// Waiting between retries. zcd-core has no runtime and does no I/O, so the CLI passes
-/// `tokio::time::sleep` (and prints `reason` on stderr) and tests pass [`NoPause`].
+/// Waiting between retries, and the clock of time limits. zcd-core has no runtime and does no
+/// I/O, so the CLI passes `tokio::time::sleep` (and prints `reason` on stderr) and tests pass
+/// [`NoPause`].
 #[async_trait]
 pub trait Pause: Send + Sync {
     /// Waits for `duration`; `reason` is a one-line progress note on what zcd waits for.
     async fn pause(&self, duration: Duration, reason: &str);
+    /// Waits for `duration` without a note: the end of a time limit on other calls
+    /// ([`within`]). Test pauses return at once, so a limit cuts only a fake that never
+    /// answers (the fakes answer on the first poll).
+    async fn time_limit(&self, duration: Duration);
 }
 
 /// Returns at once (tests, fakes).
@@ -72,4 +81,20 @@ pub struct NoPause;
 #[async_trait]
 impl Pause for NoPause {
     async fn pause(&self, _duration: Duration, _reason: &str) {}
+    async fn time_limit(&self, _duration: Duration) {}
+}
+
+/// The output of `future`, or `None` when [`Pause::time_limit`] of `limit` ends first. A
+/// future that is ready on its first poll always wins.
+pub async fn within<T>(
+    pause: &dyn Pause,
+    limit: Duration,
+    future: impl Future<Output = T>,
+) -> Option<T> {
+    let future = std::pin::pin!(future);
+    let timer = pause.time_limit(limit);
+    match futures_util::future::select(future, timer).await {
+        futures_util::future::Either::Left((output, _)) => Some(output),
+        futures_util::future::Either::Right(_) => None,
+    }
 }

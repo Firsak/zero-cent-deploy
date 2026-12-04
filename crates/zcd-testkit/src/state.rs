@@ -19,6 +19,10 @@ pub enum StateCall {
         bytes: Vec<u8>,
         precondition: WritePrecondition,
     },
+    List {
+        bucket: String,
+        prefix: String,
+    },
 }
 
 #[derive(Default)]
@@ -104,5 +108,19 @@ impl StateStore for FakeStateStore {
             });
         }
         Ok(objects.store(object, bytes))
+    }
+
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        self.recorder.enter(StateCall::List {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        })?;
+        // BTreeMap order: sorted by bucket, then name.
+        Ok(lock(&self.objects)
+            .objects
+            .keys()
+            .filter(|name| name.bucket == bucket && name.object.starts_with(prefix))
+            .cloned()
+            .collect())
     }
 }

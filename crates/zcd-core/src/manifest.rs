@@ -35,6 +35,15 @@ pub const MEMORY_PATTERN: &str = "^[1-9][0-9]*(Mi|Gi)$";
 pub const ENV_NAME_PATTERN: &str = "^[A-Z_][A-Z0-9_]*$";
 /// `[db].env` when zcd.toml names none (also without a `[db]` table).
 pub const DEFAULT_DB_ENV: &str = "DATABASE_URL";
+/// Pattern for the names in `[secrets].names`: environment variable names the app reads.
+pub const SECRET_NAME_PATTERN: &str = "^[A-Z_][A-Z0-9_]*$";
+/// Longest name in `[secrets].names`: the secret ID `zcd-<app>-<NAME>` stays far below Secret
+/// Manager's 255 characters.
+pub const MAX_SECRET_NAME_CHARS: usize = 100;
+/// Env var names Cloud Run sets or keeps for itself: an app secret never takes them.
+pub const RESERVED_ENV_NAMES: [&str; 1] = ["PORT"];
+/// Env var prefixes that belong to Cloud Run, Google or zcd itself (`ZCD_PREVIEW_HTPASSWD`).
+pub const RESERVED_ENV_PREFIXES: [&str; 4] = ["K_", "CLOUD_RUN_", "X_GOOGLE_", "ZCD_"];
 /// The only build platform Cloud Run can run.
 pub const CLOUD_RUN_PLATFORM: &str = "linux/amd64";
 /// Cloud Run CPU counts accepted in `run.cpu`.
@@ -98,6 +107,68 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Db")]
     pub db: Option<Db>,
+    /// App secrets: the names of the environment variables the production service gets from
+    /// Secret Manager. Values never go into zcd.toml: `zcd secret set <app> <NAME>` reads them
+    /// in your terminal.
+    #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+    pub secrets: Secrets,
+}
+
+/// `[secrets]`: names of the app secrets (`zcd secret set` stores the values) and how they are
+/// stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Secrets {
+    /// Environment variable names, such as `API_KEY`. In `separate` mode each one is the secret
+    /// `zcd-<app name>-<NAME>` in Secret Manager; in `bundle` mode all are keys of the one secret
+    /// `zcd-<app name>-bundle`. `zcd deploy` attaches the current version.
+    #[schemars(inner(pattern(SECRET_NAME_PATTERN), length(min = 1, max = 100)))]
+    pub names: Vec<String>,
+    /// `separate` (default): one secret and one environment variable per name, so any app works
+    /// unchanged; each takes one of the 6 free active secret versions of the billing account.
+    /// `bundle`: all values in one secret, passed as the JSON object `ZCD_SECRETS` that the app
+    /// loads at startup (`zcd secret snippet <language>` prints a loader); one version per app.
+    #[serde(skip_serializing_if = "SecretsMode::is_default")]
+    #[schemars(extend("default" = "separate"))]
+    pub mode: SecretsMode,
+}
+
+/// How the app secrets are stored in Secret Manager.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretsMode {
+    /// One secret per name, each passed as its own environment variable.
+    #[default]
+    Separate,
+    /// One secret per app holding a JSON object, passed as `ZCD_SECRETS`.
+    Bundle,
+}
+
+impl SecretsMode {
+    /// The name used in `zcd.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Separate => "separate",
+            Self::Bundle => "bundle",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for SecretsMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Secrets {
+    /// `true` without any name.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
 }
 
 /// Deployment recipe (`recipes/*.md`).
@@ -496,6 +567,10 @@ pub enum ManifestIssue {
     },
     #[error("db.env: `{name}` is not an environment variable name (^[A-Z_][A-Z0-9_]*$)")]
     InvalidEnvName { name: String },
+    #[error("secrets.names: `{name}` {reason}")]
+    InvalidSecretName { name: String, reason: String },
+    #[error("secrets.names: `{name}` is listed more than once")]
+    DuplicateSecretName { name: String },
 }
 
 impl Manifest {
@@ -554,6 +629,7 @@ impl Manifest {
             }
         }
         self.validate_db(&mut issues);
+        self.validate_secrets(&mut issues);
 
         if issues.is_empty() {
             Ok(())
@@ -719,6 +795,78 @@ impl Manifest {
             });
         }
     }
+}
+
+impl Manifest {
+    /// The env vars zcd itself sets on this app's production service: `[db].env` of an
+    /// `api-neon` or `api-postgres-micro` app, `GOOGLE_CLOUD_PROJECT` and `FIRESTORE_DATABASE`
+    /// of an `api-firestore` app. An app secret never takes one of them.
+    pub fn zcd_env_names(&self) -> Vec<&str> {
+        match self.recipe {
+            Recipe::ApiNeon | Recipe::ApiPostgresMicro => vec![
+                self.db
+                    .as_ref()
+                    .map_or(DEFAULT_DB_ENV, |db| db.env.as_str()),
+            ],
+            Recipe::ApiFirestore => vec![
+                crate::reconcile::firestore::ENV_PROJECT,
+                crate::reconcile::firestore::ENV_DATABASE,
+            ],
+            Recipe::Static => Vec::new(),
+        }
+    }
+
+    /// Why `name` cannot be an app secret of this app ([`secret_name_problem`], or an env var
+    /// zcd sets itself, [`Manifest::zcd_env_names`]); `None` when it can.
+    pub fn secret_name_problem(&self, name: &str) -> Option<String> {
+        if let Some(problem) = secret_name_problem(name) {
+            return Some(problem);
+        }
+        self.zcd_env_names().contains(&name).then(|| {
+            format!(
+                "is an environment variable zcd sets itself for recipe `{}`",
+                self.recipe
+            )
+        })
+    }
+
+    fn validate_secrets(&self, issues: &mut Vec<ManifestIssue>) {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in &self.secrets.names {
+            if let Some(reason) = self.secret_name_problem(name) {
+                issues.push(ManifestIssue::InvalidSecretName {
+                    name: name.clone(),
+                    reason,
+                });
+            } else if !seen.insert(name.as_str()) {
+                issues.push(ManifestIssue::DuplicateSecretName { name: name.clone() });
+            }
+        }
+    }
+}
+
+/// Why `name` cannot be the name of an app secret, whatever the app: not an env var name of
+/// [`SECRET_NAME_PATTERN`], longer than [`MAX_SECRET_NAME_CHARS`], or a name Cloud Run, Google or
+/// zcd keeps for itself (`PORT`, `K_*`, `CLOUD_RUN_*`, `X_GOOGLE_*`, `ZCD_*`). `None` when it can.
+pub fn secret_name_problem(name: &str) -> Option<String> {
+    if !is_valid_env_name(name) {
+        return Some(format!(
+            "is not an environment variable name ({SECRET_NAME_PATTERN}: upper-case letters, \
+             digits and '_', not starting with a digit)"
+        ));
+    }
+    if name.len() > MAX_SECRET_NAME_CHARS {
+        return Some(format!("is longer than {MAX_SECRET_NAME_CHARS} characters"));
+    }
+    if RESERVED_ENV_NAMES.contains(&name) {
+        return Some("is set by Cloud Run itself".to_owned());
+    }
+    RESERVED_ENV_PREFIXES
+        .iter()
+        .find(|prefix| name.starts_with(*prefix))
+        .map(|prefix| {
+            format!("starts with `{prefix}`, which Cloud Run, Google or zcd keep for themselves")
+        })
 }
 
 /// JSON Schema (draft 2020-12) of `zcd.toml`, printed by `zcd schema`.

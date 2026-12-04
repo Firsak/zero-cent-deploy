@@ -245,8 +245,8 @@ pub struct CiTarget {
     #[serde(default)]
     pub scheduler: Scheduler,
     /// The production service runs as the app's own account (`api-neon`: only that account
-    /// reads the database secret; `api-firestore`: only that account holds the Firestore role),
-    /// not as the shared `zcd-run`.
+    /// reads the database secret; `api-firestore`: only that account holds the Firestore role;
+    /// an app with app secrets: only that account reads them), not as the shared `zcd-run`.
     #[serde(default)]
     pub own_runtime_account: bool,
 }
@@ -1891,14 +1891,15 @@ fn require(target: &CiTarget, observed: &Observed) -> Result<DistPin, CiError> {
         return missing(
             format!(
                 "the service account {} in {} (the app's own runtime account: an api-neon, \
-                 api-firestore or api-postgres-micro app runs as it, and only it reads the \
-                 database secret or holds the Firestore role)",
+                 api-firestore or api-postgres-micro app, or an app with [secrets], runs as it, \
+                 and only it reads the database secret or the app secrets or holds the \
+                 Firestore role)",
                 target.production_account_id(),
                 target.project
             ),
             "run `zcd neon link <neon-project-id>` (api-neon), `zcd firestore init` \
-             (api-firestore) or `zcd postgres init` (api-postgres-micro) first: it creates the \
-             account",
+             (api-firestore), `zcd postgres init` (api-postgres-micro) or `zcd secret set <app> \
+             <NAME>` (an app with [secrets]) first: it creates the account",
         );
     }
     if !observed.runtime_sa {
@@ -2379,7 +2380,7 @@ async fn resolve_target(ports: CiPorts<'_>, request: &CiRequest) -> Result<CiTar
         zcd_version: request.zcd_version.clone(),
         default_branch: request.default_branch.clone(),
         scheduler: manifest.deploy.scheduler,
-        own_runtime_account: super::app_account::uses_own_account(manifest.recipe),
+        own_runtime_account: super::app_account::needs_own_account(manifest),
     };
     target.check()?;
     if target.preview_branch.as_deref() == Some(target.deploy_branch.as_str()) {

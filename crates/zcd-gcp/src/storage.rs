@@ -9,7 +9,8 @@
 //! * objects: names are percent-encoded as one path segment (`killswitch%2Fstate.json`); reads
 //!   use `alt=media` and take the generation from `x-goog-generation`; writes are media uploads
 //!   to `upload/storage/v1/b/{b}/o?uploadType=media&name=...` with `ifGenerationMatch`
-//!   (0 = create only); a failed precondition answers 412 → `Conflict`.
+//!   (0 = create only); a failed precondition answers 412 → `Conflict`; listings are
+//!   `GET storage/v1/b/{b}/o?prefix=...` (paginated, names only).
 
 use std::sync::Arc;
 
@@ -213,6 +214,51 @@ impl StateStore for StorageRest {
         self.upload(object, bytes, STATE_CONTENT_TYPE, Some(precondition))
             .await
     }
+
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectName>, PortError> {
+        let mut url = self.url(&format!("b/{}/o", bucket_segment(bucket)?))?;
+        url.query_pairs_mut().append_pair("prefix", prefix);
+        let mut names = Vec::new();
+        self.client
+            .get_all_pages(url, |page: WireObjectsPage| {
+                for item in page.items {
+                    // A listing never answers names outside the prefix; one that did is not
+                    // trusted.
+                    if !item.name.starts_with(prefix) {
+                        return Err(PortError::Unsupported {
+                            message: format!(
+                                "the listing of gs://{bucket}/{prefix} returned {}",
+                                item.name
+                            ),
+                        });
+                    }
+                    names.push(ObjectName {
+                        bucket: bucket.to_owned(),
+                        object: item.name,
+                    });
+                }
+                Ok(page.next_page_token)
+            })
+            .await?;
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+/// One page of `objects.list` (`items` is left out when there are none).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireObjectsPage {
+    #[serde(default)]
+    items: Vec<WireListedObject>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireListedObject {
+    name: String,
 }
 
 #[derive(Deserialize)]

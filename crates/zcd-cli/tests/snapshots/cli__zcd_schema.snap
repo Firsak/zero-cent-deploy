@@ -254,6 +254,44 @@ expression: stdout
           "type": "string"
         }
       ]
+    },
+    "Secrets": {
+      "additionalProperties": false,
+      "description": "`[secrets]`: names of the app secrets (`zcd secret set` stores the values) and how they are\nstored.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SecretsMode",
+          "default": "separate",
+          "description": "`separate` (default): one secret and one environment variable per name, so any app works\nunchanged; each takes one of the 6 free active secret versions of the billing account.\n`bundle`: all values in one secret, passed as the JSON object `ZCD_SECRETS` that the app\nloads at startup (`zcd secret snippet <language>` prints a loader); one version per app."
+        },
+        "names": {
+          "default": [],
+          "description": "Environment variable names, such as `API_KEY`. In `separate` mode each one is the secret\n`zcd-<app name>-<NAME>` in Secret Manager; in `bundle` mode all are keys of the one secret\n`zcd-<app name>-bundle`. `zcd deploy` attaches the current version.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SecretsMode": {
+      "description": "How the app secrets are stored in Secret Manager.",
+      "oneOf": [
+        {
+          "const": "separate",
+          "description": "One secret per name, each passed as its own environment variable.",
+          "type": "string"
+        },
+        {
+          "const": "bundle",
+          "description": "One secret per app holding a JSON object, passed as `ZCD_SECRETS`.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -327,6 +365,10 @@ expression: stdout
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "secrets": {
+      "$ref": "#/$defs/Secrets",
+      "description": "App secrets: the names of the environment variables the production service gets from\nSecret Manager. Values never go into zcd.toml: `zcd secret set <app> <NAME>` reads them\nin your terminal."
     }
   },
   "required": [

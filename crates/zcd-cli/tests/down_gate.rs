@@ -157,14 +157,31 @@ fn planning_and_harmless_commands_pass_without_a_decision() {
         "/home/me/.local/bin/zcd down blog",
         "sh -c 'zcd down blog'",
         "cd ~/blog && zcd down blog",
-        "zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "zcd deploy",
-        "zcd ls",
         "zcd schema",
         "zcdown blog",
         "git commit -m \"apply the down migration\"",
         "echo down",
         "cargo test -p zcd-core down",
+    ] {
+        assert_eq!(decision(command), None, "{command}");
+    }
+}
+
+#[test]
+fn plain_reading_lines_are_allowed() {
+    for command in [
+        "zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "zcd ls",
+        "zcd audit --project zcd-home-4f2a1c",
+    ] {
+        assert_eq!(decision(command).as_deref(), Some("allow"), "{command}");
+    }
+    // Anything more on the line is not.
+    for command in [
+        "zcd ls\nrm -rf /tmp/x",
+        "cd ~/blog && zcd ls",
+        "zcd ls > out.txt",
     ] {
         assert_eq!(decision(command), None, "{command}");
     }

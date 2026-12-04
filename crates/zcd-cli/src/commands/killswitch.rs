@@ -39,6 +39,7 @@ use zcd_core::reconcile::init::{
     BUDGET_TOPIC, HOST_SHARED, LABEL_HOST, LABEL_PURPOSE, QuotaScope, budget_display_name,
 };
 use zcd_core::reconcile::revive::{billing_info_own_quota, history};
+use zcd_core::redact;
 use zcd_gcp::{
     BillingRest, BudgetsRest, MonitoringRest, NetworkPolicy, ProjectsRest, PubSubRest, RunRest,
     StorageRest,
@@ -618,9 +619,15 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
         .and_then(|service| service.labels.get(LABEL_KS_DEGRADED).cloned());
     match &state {
         Some(state) => {
+            // At level 0 the time is of an earlier trip, already revived.
+            let when = if state.trip_level.as_u8() == 0 {
+                "not tripped now; last tripped"
+            } else {
+                "tripped"
+            };
             let tripped = match (&state.tripped_at, &state.trip_interval) {
-                (Some(at), Some(interval)) => format!(" (tripped {at}, interval {interval})"),
-                (Some(at), None) => format!(" (tripped {at})"),
+                (Some(at), Some(interval)) => format!(" ({when} {at}, interval {interval})"),
+                (Some(at), None) => format!(" ({when} {at})"),
                 _ => String::new(),
             };
             let object = state_object(project.number);
@@ -733,7 +740,11 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
     let info = info.map_err(|err| format!("cannot read the billing of {id}: {err}"))?;
     let account = match (&info.account, info.enabled) {
         (Some(account), true) => {
-            let _ = writeln!(out, "billing: linked to {} (enabled)", account.0);
+            let _ = writeln!(
+                out,
+                "billing: linked to {} (enabled)",
+                redact::billing_account(&account.0)
+            );
             Some(account.clone())
         }
         (account, _) => {
@@ -742,7 +753,7 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
                 "billing: NOT linked{}",
                 account
                     .as_ref()
-                    .map(|a| format!(" (account {}, disabled)", a.0))
+                    .map(|a| format!(" (account {}, disabled)", redact::billing_account(&a.0)))
                     .unwrap_or_default()
             );
             warnings.push(format!(
@@ -756,7 +767,7 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
     // Hard stop (the state object is the authority).
     if let Some(state) = &state {
         let consent = match (&state.hard_stop.consented_by, &state.hard_stop.consented_at) {
-            (Some(by), Some(at)) => format!(" (consent by {by} at {at})"),
+            (Some(by), Some(at)) => format!(" (consent by {} at {at})", redact::email(by)),
             _ => String::new(),
         };
         let _ = writeln!(out, "hard stop: {}{consent}", state.hard_stop.mode.label());
@@ -857,8 +868,8 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
             .map_or("unknown", Timestamp::as_str);
         let _ = writeln!(out, "budget-raised: amount {shown}, raised_at {raised_at}");
         warnings.push(format!(
-            "budget-raised: the budget is {shown} instead of 1 (raised_at {raised_at}); `zcd \
-             init` brings it back to 1"
+            "budget-raised: the budget is {shown} instead of 1 (raised_at {raised_at}); {}",
+            zcd_core::reconcile::revive::raised_budget_stays(id.as_str())
         ));
     }
     if let Some(state) = &state {
@@ -1305,6 +1316,21 @@ mod tests {
             .set_request_count(&killswitch_service(&project_id()), 0);
         let out = block_on(status(world.ports(), None)).expect("status");
         insta::assert_snapshot!("killswitch_status_silent_27h", out);
+    }
+
+    #[test]
+    fn status_after_a_revive_does_not_read_as_tripped() {
+        let world = test_world();
+        let mut state = tripped_state(TripLevel::L50);
+        state.trip_level = TripLevel::L0;
+        state.intent = None;
+        world.put_state(&state);
+        world.set_mirror("0");
+        let out = block_on(status(world.ports(), None)).expect("status");
+        assert!(
+            out.contains("level: 0 (not tripped now; last tripped 2026-11-10T08:40:00Z"),
+            "{out}"
+        );
     }
 
     #[test]

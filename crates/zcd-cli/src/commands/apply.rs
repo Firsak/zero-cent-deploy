@@ -20,7 +20,9 @@ use zcd_core::ports::ProjectId;
 use zcd_core::store::DirRepo;
 use zcd_gcp::NetworkPolicy;
 
-use crate::commands::{ci, deploy, domain, down, firestore, init, neon, postgres, revive, route};
+use crate::commands::{
+    ci, deploy, domain, down, firestore, init, neon, postgres, revive, route, secret,
+};
 
 /// A refused or failed apply: the process exit code and the message for stderr. Deploy, route and
 /// domain plans keep their kill-switch codes (20 tripped, 21 state not trusted), as their
@@ -49,7 +51,8 @@ pub async fn run(
     match plan.body.kind() {
         "init" => {
             let sources = KillswitchSources::embedded().map_err(|err| err.to_string())?;
-            let dist = init::running_binary()?;
+            // The same binary `zcd init` planned with; apply refuses a different one.
+            let dist = init::local_dist()?.binary;
             let apis = init::google_apis(network).map_err(|err| err.to_string())?;
             init::apply(
                 &apis,
@@ -104,7 +107,7 @@ pub async fn run(
                 .map_err(|err| err.to_string().into())
         }
         "neon-link" => {
-            let apis = neon::link_apis(network, &plan.project)?;
+            let apis = neon::link_apis(network, &plan.project).await?;
             neon::apply(apis.ports(), store, &id, target, SystemTime::now())
                 .await
                 .map_err(|err| err.to_string().into())
@@ -112,6 +115,12 @@ pub async fn run(
         "firestore-init" => {
             let apis = firestore::google_apis(network, &plan.project)?;
             firestore::apply(apis.ports(), store, &id, target, SystemTime::now())
+                .await
+                .map_err(|err| err.to_string().into())
+        }
+        "secret-rm" => {
+            let apis = secret::google_apis(network, &plan.project)?;
+            secret::apply(apis.ports(), store, &id, target, SystemTime::now())
                 .await
                 .map_err(|err| err.to_string().into())
         }

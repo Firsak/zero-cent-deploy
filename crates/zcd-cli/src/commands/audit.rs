@@ -28,7 +28,7 @@ use zcd_core::audit::{
 };
 use zcd_core::manifest::{Manifest, Recipe};
 use zcd_core::ports::{PortError, ProjectId, ProjectState, ProjectsApi};
-use zcd_core::reconcile::init::{DIST_TARGET, HOST_SHARED, LABEL_HOST, QuotaScope};
+use zcd_core::reconcile::init::{HOST_SHARED, LABEL_HOST, QuotaScope};
 use zcd_ext::ReqwestProbe;
 use zcd_gcp::auth::{CREDENTIALS_ENV, GITHUB_ACTIONS_ENV};
 use zcd_gcp::{
@@ -37,7 +37,7 @@ use zcd_gcp::{
     ServiceUsageRest, StorageRest, WifRest,
 };
 
-use crate::commands::init::{ClientQuota, bootstrap_client, running_binary, target_triple};
+use crate::commands::init::{ClientQuota, bootstrap_client, local_dist_sha256};
 
 /// Largest local file the audit reads (configs are small; anything bigger is not one).
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -185,14 +185,6 @@ fn nginx_configs(root: &Path, dir: &Path, depth: usize, out: &mut Vec<SourceFile
     }
 }
 
-/// The running zcd's sha256 when it is the musl build CI downloads.
-pub(crate) fn running_sha256() -> Option<String> {
-    if target_triple() != DIST_TARGET {
-        return None;
-    }
-    running_binary().ok().map(|binary| binary.info().sha256)
-}
-
 /// Reads the local facts of the app repository at `root` (the working directory).
 pub fn local_facts(root: &Path) -> Result<LocalFacts, String> {
     let manifest = match read_small(&root.join("zcd.toml"))? {
@@ -201,9 +193,11 @@ pub fn local_facts(root: &Path) -> Result<LocalFacts, String> {
         }
         None => None,
     };
+    let dist = local_dist_sha256();
     let mut facts = LocalFacts {
         zcd_version: env!("CARGO_PKG_VERSION").to_owned(),
-        zcd_sha256: running_sha256(),
+        zcd_sha256: dist.clone().ok().flatten(),
+        zcd_dist_error: dist.err(),
         credentials_env: std::env::var_os(CREDENTIALS_ENV)
             .map(|value| value.to_string_lossy().into_owned()),
         github_actions: std::env::var_os(GITHUB_ACTIONS_ENV).is_some_and(|value| value == "true"),
@@ -383,14 +377,22 @@ pub async fn audit(
     let mut input = AuditInput::new(project, args.profile(), now);
     input.local = local;
     let report = run_audit(ports, &input).await;
-    let fails = report.fails(args.fail_on());
+    output(&report, args)
+}
+
+/// The report as `zcd audit` prints it (table or JSON). Findings quote IAM members
+/// (`user:<e-mail>`) and Google errors: masked in the table, and string by string in JSON.
+fn output(report: &AuditReport, args: &AuditArgs) -> Result<AuditOutput, String> {
+    let encode = |err: serde_json::Error| format!("cannot encode the report: {err}");
     let text = if args.json {
-        serde_json::to_string_pretty(&report)
-            .map_err(|err| format!("cannot encode the report: {err}"))?
+        zcd_core::redact::json_text(&serde_json::to_string_pretty(report).map_err(encode)?)
     } else {
-        render(&report, args.fail_on())
+        zcd_core::redact::text(&render(report, args.fail_on()))
     };
-    Ok(AuditOutput { text, fails })
+    Ok(AuditOutput {
+        text,
+        fails: report.fails(args.fail_on()),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -606,6 +608,44 @@ mod tests {
             project: project_id(),
             profile: Profile::Ci,
             results,
+        }
+    }
+
+    #[test]
+    fn a_persons_member_and_a_billing_account_are_masked_in_the_table_and_json() {
+        let report = report(vec![RuleResult {
+            rule: RuleId::NeonKeySecret,
+            severity: Severity::Error,
+            outcome: Outcome::Findings {
+                findings: vec![Finding::new(
+                    RuleId::NeonKeySecret,
+                    "secret zcd-neon-api-key",
+                    "user:dev@example.com has roles/secretmanager.secretAccessor\n\
+                     ab@example.com, budget of billingAccounts/000000-000000-000000",
+                    "remove it",
+                )],
+            },
+        }]);
+        for json in [false, true] {
+            let output =
+                output(&report, &args(ProfileArg::Ci, FailOnArg::Error, json)).expect("output");
+            for full in ["dev@example.com", "ab@example.com", "000000-000000-000000"] {
+                assert!(!output.text.contains(full), "{full}:\n{}", output.text);
+            }
+            assert!(
+                output.text.contains("user:de…@example.com has"),
+                "{}",
+                output.text
+            );
+            if json {
+                let value: serde_json::Value =
+                    serde_json::from_str(&output.text).expect("valid JSON");
+                assert!(
+                    value
+                        .to_string()
+                        .contains("\\n…@example.com, budget of billingAccounts/…-0000")
+                );
+            }
         }
     }
 

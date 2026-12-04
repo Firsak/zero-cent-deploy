@@ -32,6 +32,39 @@
             "containerPort": 80
           }
         ],
+        "env": [
+          {
+            "name": "MODE",
+            "value": "prod"
+          },
+          {
+            "name": "API_KEY",
+            "valueSource": {
+              "secretKeyRef": {
+                "secret": "projects/zcd-home-4f2a1c/secrets/zcd-blog-API_KEY",
+                "version": "3"
+              }
+            }
+          },
+          {
+            "name": "DATABASE_URL",
+            "valueSource": {
+              "secretKeyRef": {
+                "secret": "projects/zcd-home-4f2a1c/secrets/zcd-blog-database-url",
+                "version": "latest"
+              }
+            }
+          },
+          {
+            "name": "OTHER_KEY",
+            "valueSource": {
+              "secretKeyRef": {
+                "secret": "projects/123456789012/secrets/zcd-blog-OTHER_KEY",
+                "version": "2"
+              }
+            }
+          }
+        ],
         "resources": {
           "limits": {
             "cpu": "1",

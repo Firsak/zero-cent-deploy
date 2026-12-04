@@ -321,12 +321,13 @@ pub fn kill_switch(
                     .to_owned();
                     let raised = match &state.ack {
                         Some(ack) if ack.mode == AckMode::RaiseBudget => format!(
-                            "yes: budget {} since {}",
+                            "yes: budget {} since {}; {}",
                             ack.budget_amount
                                 .map_or_else(|| "above 1".to_owned(), |a| a.to_string()),
                             ack.raised_at
                                 .as_ref()
-                                .map_or("an unknown time", |at| at.as_str())
+                                .map_or("an unknown time", |at| at.as_str()),
+                            zcd_core::reconcile::revive::raised_budget_stays(&row.project)
                         ),
                         _ => "no".to_owned(),
                     };

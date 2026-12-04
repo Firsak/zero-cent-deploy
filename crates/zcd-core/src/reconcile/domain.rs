@@ -29,7 +29,8 @@
 //! * **`--cutover`**: `--apply-dns` that may replace the foreign address records.
 //! * **`--rollback`**: puts the domain's address records back as the newest backup
 //!   taken before the domain pointed at Firebase. It reads neither the kill-switch state nor
-//!   Google Cloud: it is the way back when the kill switch tripped and billing may be gone.
+//!   Hosting, and the state bucket only when it can: it is the way back when the kill switch
+//!   tripped and billing may be gone, so the backups on this machine are enough.
 //!
 //! Step order of `--apply-dns` and `--cutover`:
 //! 1. first run, only when the custom domain does not exist (or is deleted):
@@ -38,8 +39,10 @@
 //!    SOA minimum; possibly longer elsewhere) can delay the certificate by as much
 //!    ([`CERT_DELAY`]; seen live). The apply re-reads the new domain for a short while until
 //!    Firebase lists that record, as missing or as already in DNS;
-//! 2. every later run with a DNS change: backup of every record of the names the plan touches
-//!    (local file, before any write);
+//! 2. every later run with a DNS change: backup of every record of the names the plan touches,
+//!    before any write ([`DomainStep::Backup`]): to the state bucket first, then to this
+//!    machine, both required. Backups only this machine has go to the bucket first
+//!    ([`DomainStep::UploadBackups`]);
 //! 3. TXT records (ownership, `_acme-challenge` for the certificate) and CAA completions, before
 //!    any address record;
 //! 4. address records (A or CNAME; AAAA removed), DNS only; held back while the certificate is
@@ -59,6 +62,34 @@
 //! Like `zcd route`, the modes that read Google Cloud refuse while the kill switch is tripped
 //! (exit 20) or its state is missing, corrupt or rebuilt (exit 21).
 //!
+//! **DNS backups** are kept twice, with the same file names and bytes: in the project's state
+//! bucket (`gs://zcd-state-<projnum>/dns-backups/<domain>/<taken_at>[-n].json`, written create
+//! only, a taken name moves on to the next suffix) and on this machine ([`DnsBackups`]). The
+//! local copy is what a rollback needs while billing is unlinked: the bucket then answers 403.
+//! * Every mode but the default reads both and merges them by name ([`BackupSet`]). One name
+//!   with different bytes in both places is an error that names both (`--rollback` uses the
+//!   local one instead, and says so): zcd never picks one silently.
+//! * `--apply-dns` and `--cutover` write each new backup to the bucket, then to this machine, and
+//!   write no DNS record unless both worked. `--rollback` needs the local copy; the bucket copy
+//!   is best effort ("kept locally only").
+//! * `--rollback` gives the project and the bucket [`ROLLBACK_BUCKET_LIMIT`] for its reads, and
+//!   again for the write of its own backup: past it, the bucket counts as unread. It reads only
+//!   the objects whose names this machine lacks (its local files count anyway), several at once
+//!   ([`BACKUP_READS_AT_ONCE`]). A backup taken here and a copy of the bucket's under one name
+//!   with other bytes are an error, except for `--rollback`, which uses the one taken here and
+//!   says so.
+//! * The backups only the bucket has are copied to this machine, kept apart as copies
+//!   ([`BackupOrigin::StateBucket`]): by every apply of these modes, and already by the rollback
+//!   plan, so its apply works without the bucket. A write to disk, no plan step.
+//! * The plans of `--apply-dns` and `--cutover` upload the backups only this machine has and
+//!   made itself ([`DomainStep::UploadBackups`], not a backup step: a plan of it alone is still a
+//!   plan).
+//! * The bucket is shared with the kill switch, whose account may write it. A backup from the
+//!   bucket counts only when it is a backup of the domain, its name matches its time, and that
+//!   time is not in the future (beyond [`crate::domain::BACKUP_CLOCK_SKEW`]); any other is left
+//!   out with a note, its name still taken. A rollback plan says which backup it restores, from
+//!   where, warns when it came from the bucket, and lists the record changes.
+//!
 //! **`--preview`** binds the domain (by default `[preview].domain`) to the preview site that
 //! `zcd route --preview` created, with the same modes and steps; it never falls back to the
 //! project's default site ([`SiteRole::Preview`]). Once bound, the domain finds its site by
@@ -67,31 +98,36 @@
 //! A site's own default domain (`<site>.web.app`, `<site>.firebaseapp.com`) is refused: it
 //! serves the site already, and there is no custom domain to bind.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    BACKUP_SCHEMA, DnsBackup, DnsBackups, DnsChange, DnsPlan, ExistingRecord, RecordData,
-    address_changes, address_records_after, caa_candidates, caa_changes, is_address, kind_text,
-    normalize_name, points_to_firebase, pre_firebase_backup, rollback_changes, txt_changes,
+    BACKUP_CLOCK_SKEW, BACKUP_SCHEMA, BackupFile, BackupOrigin, DnsBackup, DnsBackups, DnsChange,
+    DnsPlan, ExistingRecord, RecordData, address_changes, address_records_after, backup_file_name,
+    backup_name_matches, backup_object, backup_prefix, caa_candidates, caa_changes,
+    check_backup_domain, is_address, is_backup_file_name, kind_text, normalize_name,
+    points_to_firebase, pre_firebase_backup, rollback_changes, txt_changes,
 };
 use crate::ks_guard::Verdict;
+use crate::ks_state::state_bucket;
 use crate::plan::{
     ApplyError, CurrentState, PlanBody, PlanError, PlanId, PlanStore, StateError, StateSnapshot,
     StoredPlan, load_plan, store_plan, verify_for_apply,
 };
 use crate::ports::{
-    CustomDomain, DnsApi, DnsRecordKind, HostingApi, PortError, ProjectId, ProjectsApi,
-    RequiredDnsRecord, RunApi, SiteId, StateStore, ZoneId,
+    CustomDomain, DnsApi, DnsRecordKind, HostingApi, PortError, ProjectId, ProjectNumber,
+    ProjectsApi, RequiredDnsRecord, RunApi, SiteId, StateStore, WritePrecondition, ZoneId,
 };
-use crate::reconcile::Pause;
 use crate::reconcile::route::{
     RouteError, SiteChoice, SiteRole, default_domain_site, guarded_state, read_project, republish,
     resolve_site,
 };
+use crate::reconcile::{Pause, within};
 
 /// Polls of the custom domain while waiting for `HOST_ACTIVE` (6.5 min were measured after
 /// the CNAME; the wait is cut short so the command fits a tool call, the report says how to
@@ -107,6 +143,12 @@ pub const HOST_ACTIVE: &str = "HOST_ACTIVE";
 pub const CERT_PREPARING_POLLS: u32 = 6;
 /// Pause before each of those reads: at most 30 s in all.
 pub const CERT_PREPARING_PAUSE: Duration = Duration::from_secs(5);
+/// Names taken in the state bucket (412) that a new backup moves past before it gives up.
+pub const BACKUP_NAME_CONFLICTS: u32 = 100;
+/// How long a rollback waits for the project and the state bucket, for its reads and again for
+/// the write of its own backup: past it, the bucket counts as unread and the backups on this
+/// machine are enough (billing may be gone, and every call would be retried for minutes).
+pub const ROLLBACK_BUCKET_LIMIT: Duration = Duration::from_secs(10);
 /// Certificate states in which Firebase no longer waits for the `_acme-challenge` record.
 pub const CERT_ISSUED: [&str; 2] = ["CERT_ACTIVE", "CERT_PROPAGATING"];
 
@@ -138,9 +180,10 @@ pub fn certificate_record_listed(domain: &str, found: &CustomDomain) -> bool {
             .any(|r| r.kind == DnsRecordKind::Txt && normalize_name(&r.name) == acme)
 }
 
-/// The local DNS backups of a domain ([`DnsBackups::list`]), as far as the refresh after
-/// `HOST_ACTIVE` needs them. Every run that writes DNS takes a backup first, `--rollback` too,
-/// so these change with every DNS write zcd makes for the domain from this machine.
+/// The DNS backups of a domain, on this machine and in the state bucket merged by name
+/// ([`BackupSet`]), as far as the refresh after `HOST_ACTIVE` needs them. Every run that writes
+/// DNS takes a backup first, `--rollback` too, so these change with every DNS write zcd makes
+/// for the domain. Copying a backup from one place to the other does not change them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LocalBackups {
     /// How many there are.
@@ -219,9 +262,11 @@ pub fn refresh_message(
 /// compared, never clocks. A site with no release to republish never gets the message, and
 /// every run plans the refresh.
 ///
-/// Assumed: DNS changes not made by zcd from this machine (by hand, or by zcd on another
-/// machine, whose backups are not here) are not seen; without any local backup the message
-/// names the domain and its `updateTime` only. Local backups are not deleted by hand.
+/// Assumed: DNS changes not made by zcd (by hand) are not seen, and neither are those zcd made
+/// from another machine while its backups could not reach the state bucket; without any backup
+/// the message names the domain and its `updateTime` only. Backups are not deleted by hand. The
+/// message says "local DNS backup(s)" since before the backups went to the bucket too; its text
+/// is kept, so a release made then still counts.
 async fn refreshed_after_host_active(
     hosting: &dyn HostingApi,
     site: &SiteId,
@@ -304,8 +349,12 @@ pub struct DomainRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "kebab-case")]
 pub enum DomainStep {
-    /// Store every record of `names` locally before the first write.
+    /// Store every record of `names` before the first write: in the state bucket and on this
+    /// machine (`--rollback`: on this machine, and in the bucket when it can).
     Backup { names: Vec<String> },
+    /// Copy the backups of the domain that only this machine has (file `names`) to the state
+    /// bucket. Not a [`DomainStep::Backup`]: a plan of it alone still has something to do.
+    UploadBackups { names: Vec<String> },
     /// One record operation through Cloudflare.
     Dns { change: DnsChange },
     /// `customDomains.create`. Never in the same plan as a DNS write: the records are known only
@@ -349,8 +398,21 @@ impl DomainSpec {
     pub fn describe(&self, step: &DomainStep) -> String {
         let site = self.site.as_deref().unwrap_or("<none>");
         match step {
+            DomainStep::Backup { names } if self.action == DomainAction::Rollback => format!(
+                "back up every DNS record of {} (local file, and the state bucket when it can \
+                 be read, before any write)",
+                names.join(", ")
+            ),
             DomainStep::Backup { names } => format!(
-                "back up every DNS record of {} (local file, before any write)",
+                "back up every DNS record of {} (state bucket and local file, before any write)",
+                names.join(", ")
+            ),
+            DomainStep::UploadBackups { names } => format!(
+                "copy {} DNS backup(s) of {} that only this machine has to the state bucket \
+                 ({}: {}; nothing else changes)",
+                names.len(),
+                self.domain,
+                backup_prefix(&self.domain),
                 names.join(", ")
             ),
             DomainStep::Dns { change } => change.describe(),
@@ -437,6 +499,8 @@ pub struct DomainApplied {
     pub pending: Vec<String>,
     /// Where the backup went.
     pub backup: Option<String>,
+    /// The apply was a `--rollback`: the report then says how to go forward again.
+    pub rolled_back: bool,
     /// The custom domain this apply created, as Hosting read it right after: the records it
     /// asks for, for the report. `None` as well when Firebase had not listed the certificate's
     /// TXT record within the short wait: the report then says to look again in a minute.
@@ -470,12 +534,32 @@ pub enum DomainError {
     )]
     DefaultDomain { domain: String, site: String },
     #[error(
-        "no backup of {domain} from before it pointed at Firebase (zone {zone}); restore its \
-         address records by hand"
+        "no backup of {domain} from before it pointed at Firebase (zone {zone}){}",
+        match .unread {
+            Some(why) => format!(
+                " on this machine, and the state bucket could not be read ({why}). Once billing \
+                 is linked again (`zcd revive`), run this command again: it then uses the \
+                 backups kept in the bucket. Or restore the address records by hand"
+            ),
+            None => "; restore its address records by hand".to_owned(),
+        }
     )]
-    NoBackup { domain: String, zone: String },
+    NoBackup {
+        domain: String,
+        zone: String,
+        /// Why the state bucket was not read, when it was not.
+        unread: Option<String>,
+    },
     #[error("DNS backups: {0}")]
     Backups(#[source] std::io::Error),
+    #[error(
+        "the DNS backup {local} and its copy {bucket} have the same name but differ: zcd does not \
+         pick one. Compare them, keep the right one and delete the other, then run the command \
+         again"
+    )]
+    BackupConflict { local: String, bucket: String },
+    #[error("cannot write the DNS backup {object}: {source}")]
+    BackupWrite { object: String, source: PortError },
     #[error(
         "step `{step}` failed: {source}{}{}",
         done_text(.done),
@@ -535,8 +619,433 @@ fn read(what: impl Into<String>) -> impl FnOnce(PortError) -> DomainError {
 // Observation
 // ---------------------------------------------------------------------------------------------
 
+/// One DNS backup of the domain and where it is kept: on this machine, in the state bucket, or
+/// both (the same name and bytes).
+#[derive(Debug, Clone)]
+struct KeptBackup {
+    file: BackupFile,
+    backup: DnsBackup,
+    /// The local file.
+    local: Option<String>,
+    /// The local file is a copy of the state bucket's ([`BackupOrigin::StateBucket`]).
+    copied: bool,
+    /// `gs://<bucket>/dns-backups/<domain>/<name>`.
+    bucket: Option<String>,
+    /// A rollback: the bucket's object of that name was listed, not read (the local file counts
+    /// anyway), so it is not known to hold the same bytes.
+    bucket_unread: bool,
+}
+
+impl KeptBackup {
+    /// Where it comes from, for the rollback plan; `bucket_read` tells whether the state bucket
+    /// was read at all.
+    fn source(&self, bucket_read: bool) -> String {
+        match (&self.local, &self.bucket) {
+            (Some(local), Some(_)) if self.copied && self.bucket_unread => format!(
+                "{local}, copied from the state bucket, which still has an object of that name"
+            ),
+            (Some(local), Some(_)) if self.copied => {
+                format!("{local}, copied from the state bucket, which still has it")
+            }
+            (Some(local), Some(_)) if self.bucket_unread => format!(
+                "{local}; the state bucket has an object of that name too (not read: the local \
+                 file counts)"
+            ),
+            (Some(local), Some(_)) => format!("{local}, also in the state bucket"),
+            (Some(local), None) if self.copied && bucket_read => {
+                format!("{local}, copied from the state bucket, which no longer has it")
+            }
+            (Some(local), None) if self.copied => {
+                format!("{local}, copied from the state bucket; the state bucket was not read")
+            }
+            (Some(local), None) if bucket_read => {
+                format!("{local}, not in the state bucket yet")
+            }
+            (Some(local), None) => format!("{local}; the state bucket was not read"),
+            (None, Some(bucket)) => format!("{bucket}, from the state bucket; no local copy"),
+            (None, None) => "nowhere".to_owned(),
+        }
+    }
+
+    /// zcd took it from the state bucket, not from a run on this machine.
+    fn taken_from_bucket(&self) -> bool {
+        self.copied || self.local.is_none()
+    }
+}
+
+/// The DNS backups of the domain: this machine's and the state bucket's, merged by name.
+#[derive(Debug, Clone, Default)]
+struct BackupSet {
+    /// Oldest first (`taken_at`, then name).
+    kept: Vec<KeptBackup>,
+    /// The state bucket, when it was read.
+    bucket: Option<String>,
+    /// Why it was not read (only `--rollback` goes on without it).
+    unread: Option<String>,
+    /// `--rollback` only: backups whose local copy and bucket copy differ; the local one counts.
+    conflicts: Vec<(String, String)>,
+    /// Backups from the state bucket (objects there, or local copies of them) left out, with
+    /// why: not a backup of the domain, a name that does not match its time, or a time in the
+    /// future ([`checked_backup`]). Their names stay taken.
+    skipped: Vec<(String, String)>,
+    /// `--rollback`: the line on the backups this plan copied from the state bucket to this
+    /// machine ([`copy_bucket_backups`]).
+    copied: Option<String>,
+}
+
+impl BackupSet {
+    fn backups(&self) -> Vec<DnsBackup> {
+        self.kept.iter().map(|kept| kept.backup.clone()).collect()
+    }
+
+    /// Every name in use, here or in the bucket, including those left out.
+    fn names(&self) -> BTreeSet<&str> {
+        self.kept
+            .iter()
+            .map(|kept| kept.file.name.as_str())
+            .chain(self.skipped.iter().map(|(name, _)| name.as_str()))
+            .collect()
+    }
+
+    /// Names of the backups only this machine has and made itself, while the bucket was read.
+    /// A copy of the bucket's that the bucket no longer has is not sent back.
+    fn local_only(&self) -> Vec<String> {
+        if self.bucket.is_none() {
+            return Vec::new();
+        }
+        self.kept
+            .iter()
+            .filter(|kept| kept.bucket.is_none() && !kept.copied)
+            .map(|kept| kept.file.name.clone())
+            .collect()
+    }
+}
+
+/// One backup object of the domain in the state bucket.
+struct BucketObject {
+    /// The file name ([`is_backup_file_name`]).
+    name: String,
+    /// `gs://<bucket>/dns-backups/<domain>/<name>`.
+    location: String,
+    /// `None`: listed, not read (a rollback has a local file of that name and uses it anyway).
+    bytes: Option<Vec<u8>>,
+}
+
+/// The state bucket and its backups of a domain as read, or why they were not (only a rollback
+/// goes on without them).
+type BucketBackups = Result<(String, Vec<BucketObject>), String>;
+
+/// Backup objects read from the state bucket at once.
+pub const BACKUP_READS_AT_ONCE: usize = 8;
+
+/// The state bucket for a rollback, which goes on without it: `Err` says why there is none.
+async fn rollback_bucket(
+    projects: &dyn ProjectsApi,
+    project: &ProjectId,
+) -> Result<String, String> {
+    match projects.get_project(project).await {
+        Ok(Some(found)) => Ok(state_bucket(found.number)),
+        Ok(None) => Err(format!("project {project} was not found")),
+        Err(err) => Err(format!("cannot read project {project}: {err}")),
+    }
+}
+
+/// A rollback's read of the project and the state bucket, cut off after
+/// [`ROLLBACK_BUCKET_LIMIT`]: a bucket that does not answer counts as unread.
+/// Only the objects whose names `local` lacks are read: the local file counts anyway.
+async fn rollback_bucket_backups(
+    ports: DomainPorts<'_>,
+    project: &ProjectId,
+    domain: &str,
+    local: &BTreeSet<String>,
+) -> BucketBackups {
+    let read = async {
+        let bucket = rollback_bucket(ports.projects, project).await?;
+        let files = bucket_backups(ports.objects, &bucket, domain, local)
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok((bucket, files))
+    };
+    within(ports.pause, ROLLBACK_BUCKET_LIMIT, read)
+        .await
+        .unwrap_or_else(|| {
+            Err(format!(
+                "the project and the state bucket did not answer within {} s",
+                ROLLBACK_BUCKET_LIMIT.as_secs()
+            ))
+        })
+}
+
+/// Every backup object of `domain` in `bucket`, read [`BACKUP_READS_AT_ONCE`] at a time, except
+/// those named in `unread` (listed only). Objects whose names are not backup file names are left
+/// out, as on this machine.
+async fn bucket_backups(
+    objects: &dyn StateStore,
+    bucket: &str,
+    domain: &str,
+    unread: &BTreeSet<String>,
+) -> Result<Vec<BucketObject>, DomainError> {
+    let prefix = backup_prefix(domain);
+    let listed = objects
+        .list(bucket, &prefix)
+        .await
+        .map_err(read(format!("the DNS backups in gs://{bucket}/{prefix}")))?;
+    let mut found = Vec::new();
+    let mut to_read = Vec::new();
+    for object in listed {
+        let Some(name) = object
+            .object
+            .strip_prefix(&prefix)
+            .filter(|name| is_backup_file_name(name))
+        else {
+            continue;
+        };
+        let found_object = BucketObject {
+            name: name.to_owned(),
+            location: format!("gs://{bucket}/{}", object.object),
+            bytes: None,
+        };
+        if unread.contains(&found_object.name) {
+            found.push(found_object);
+        } else {
+            to_read.push((object, found_object));
+        }
+    }
+    for chunk in to_read.chunks(BACKUP_READS_AT_ONCE) {
+        let reads = join_all(chunk.iter().map(|(object, found_object)| async move {
+            objects
+                .read(object)
+                .await
+                .map_err(read(found_object.location.clone()))
+        }))
+        .await;
+        for ((_, found_object), stored) in chunk.iter().zip(reads) {
+            // Deleted since the listing: not a backup any more.
+            if let Some(stored) = stored? {
+                found.push(BucketObject {
+                    name: found_object.name.clone(),
+                    location: found_object.location.clone(),
+                    bytes: Some(stored.bytes),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `file` as a backup of `domain`: it must parse, be about `domain` and carry the time its name
+/// says. With `now` (a backup from the state bucket, which others can write), it must not be
+/// taken later than `now` plus [`BACKUP_CLOCK_SKEW`]: a backup "from the future" would be the
+/// newest one a rollback restores.
+fn checked_backup(
+    domain: &str,
+    file: &BackupFile,
+    location: &str,
+    now: Option<u64>,
+) -> Result<DnsBackup, std::io::Error> {
+    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let backup = DnsBackup::parse(&file.bytes, location)?;
+    if backup.domain != domain {
+        return Err(invalid(format!(
+            "{location} is a DNS backup of {}, not of {domain}",
+            backup.domain
+        )));
+    }
+    if !backup_name_matches(&file.name, backup.taken_at) {
+        return Err(invalid(format!(
+            "{location} says it was taken at {}, which its name does not match",
+            backup.taken_at
+        )));
+    }
+    if let Some(now) = now
+        && backup.taken_at > now.saturating_add(BACKUP_CLOCK_SKEW)
+    {
+        return Err(invalid(format!(
+            "{location} says it was taken at {}, after now ({now}, unix seconds)",
+            backup.taken_at
+        )));
+    }
+    Ok(backup)
+}
+
+/// The backups of `domain` on this machine, by name, before the bucket is read.
+struct LocalSide {
+    by_name: BTreeMap<String, KeptBackup>,
+    /// Local copies of the bucket's that fail the checks: (bytes, location, why).
+    rejected: BTreeMap<String, (Vec<u8>, String, String)>,
+    /// Left out here already (see [`BackupSet::skipped`]).
+    skipped: Vec<(String, String)>,
+}
+
+/// The backups of `domain` on this machine: one taken here must pass [`checked_backup`] (an
+/// error otherwise), a copy of the bucket's is checked as the bucket's objects are and left out
+/// otherwise. A copy and a backup taken here under one name with other bytes are an error, but
+/// `rollback` uses the one taken here and says so.
+fn read_local(
+    backups: &dyn DnsBackups,
+    domain: &str,
+    rollback: bool,
+    now: u64,
+) -> Result<LocalSide, DomainError> {
+    let mut side = LocalSide {
+        by_name: BTreeMap::new(),
+        rejected: BTreeMap::new(),
+        skipped: Vec::new(),
+    };
+    for (file, location, origin) in backups.list(domain).map_err(DomainError::Backups)? {
+        let copied = origin == BackupOrigin::StateBucket;
+        let backup = match checked_backup(domain, &file, &location, copied.then_some(now)) {
+            Ok(backup) => backup,
+            Err(err) if copied => {
+                side.rejected
+                    .insert(file.name, (file.bytes, location, err.to_string()));
+                continue;
+            }
+            Err(err) => return Err(DomainError::Backups(err)),
+        };
+        if let Some(earlier) = side.by_name.get(&file.name) {
+            let earlier_location = earlier.local.clone().unwrap_or_default();
+            if earlier.file.bytes != file.bytes {
+                if !rollback {
+                    return Err(DomainError::Backups(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "the DNS backups {earlier_location} and {location} have the same \
+                             name but differ: zcd does not pick one. Compare them and move the \
+                             wrong one away"
+                        ),
+                    )));
+                }
+                let (copy, own) = if copied {
+                    (&location, &earlier_location)
+                } else {
+                    (&earlier_location, &location)
+                };
+                side.skipped.push((
+                    file.name.clone(),
+                    format!("{copy} differs from {own}, taken on this machine, which counts"),
+                ));
+            }
+            // The same name twice: the one taken here counts.
+            if copied {
+                continue;
+            }
+        }
+        side.by_name.insert(
+            file.name.clone(),
+            KeptBackup {
+                file,
+                backup,
+                local: Some(location),
+                copied,
+                bucket: None,
+                bucket_unread: false,
+            },
+        );
+    }
+    Ok(side)
+}
+
+/// The backups of `domain` on this machine (`local`) and in the state bucket (`bucket`, already
+/// read), merged by name (module docs). `rollback` goes on without the bucket, and on a name
+/// whose copies differ it takes the local one; every other mode fails then. A backup from the
+/// bucket that fails [`checked_backup`] is left out with a note.
+fn merge_backups(
+    domain: &str,
+    local: LocalSide,
+    bucket: BucketBackups,
+    rollback: bool,
+    now: u64,
+) -> Result<BackupSet, DomainError> {
+    let LocalSide {
+        mut by_name,
+        rejected,
+        skipped,
+    } = local;
+    let mut set = BackupSet {
+        skipped,
+        ..BackupSet::default()
+    };
+    match bucket {
+        // Only a rollback has no bucket (the project or the bucket could not be read in time).
+        Err(why) => set.unread = Some(why),
+        Ok((bucket, objects)) => {
+            set.bucket = Some(bucket);
+            for object in objects {
+                let BucketObject {
+                    name,
+                    location,
+                    bytes,
+                } = object;
+                let Some(bytes) = bytes else {
+                    // Listed only: a rollback uses the local file of that name.
+                    if let Some(kept) = by_name.get_mut(&name) {
+                        kept.bucket = Some(location);
+                        kept.bucket_unread = true;
+                    }
+                    continue;
+                };
+                let file = BackupFile { name, bytes };
+                let local = match (by_name.get_mut(&file.name), rejected.get(&file.name)) {
+                    (Some(kept), _) if kept.file.bytes == file.bytes => {
+                        kept.bucket = Some(location);
+                        continue;
+                    }
+                    (Some(kept), _) => kept.local.clone().unwrap_or_default(),
+                    // Left out here already, with the same bytes.
+                    (None, Some((bytes, _, _))) if *bytes == file.bytes => continue,
+                    // Neither counts in a rollback: the local copy failed the checks.
+                    (None, Some((_, local, _))) if rollback => {
+                        set.skipped.push((
+                            file.name,
+                            format!("{location} differs from {local}, an earlier copy of it"),
+                        ));
+                        continue;
+                    }
+                    (None, Some((_, local, _))) => local.clone(),
+                    (None, None) => {
+                        match checked_backup(domain, &file, &location, Some(now)) {
+                            Ok(backup) => {
+                                by_name.insert(
+                                    file.name.clone(),
+                                    KeptBackup {
+                                        file,
+                                        backup,
+                                        local: None,
+                                        copied: false,
+                                        bucket: Some(location),
+                                        bucket_unread: false,
+                                    },
+                                );
+                            }
+                            Err(err) => set.skipped.push((file.name, err.to_string())),
+                        }
+                        continue;
+                    }
+                };
+                // One name, other bytes here and there.
+                if !rollback {
+                    return Err(DomainError::BackupConflict {
+                        local,
+                        bucket: location,
+                    });
+                }
+                set.conflicts.push((local, location));
+            }
+        }
+    }
+    set.skipped
+        .extend(rejected.into_iter().map(|(name, (_, _, why))| (name, why)));
+    set.kept = by_name.into_values().collect();
+    set.kept
+        .sort_by(|a, b| (a.backup.taken_at, &a.file.name).cmp(&(b.backup.taken_at, &b.file.name)));
+    Ok(set)
+}
+
 /// Hosting side: the site and the custom domain.
 struct FirebaseSide {
+    /// The project's number: its state bucket holds the DNS backups.
+    number: ProjectNumber,
     site: SiteChoice,
     /// `None` until the custom domain exists; a deleted one that Firebase still returns is here
     /// too ([`FirebaseSide::live`] leaves it out).
@@ -635,6 +1144,7 @@ async fn observe_firebase(
     }
     bound_on.sort();
     Ok(FirebaseSide {
+        number: project.number,
         site,
         existing,
         bound_on,
@@ -670,12 +1180,18 @@ struct Observed {
     records: Vec<ExistingRecord>,
     /// Rollback: the backup to restore.
     backup: Option<DnsBackup>,
+    /// Rollback: where that backup comes from ([`KeptBackup::source`]).
+    restore_from: Option<String>,
+    /// Rollback: that backup came from the state bucket ([`KeptBackup::taken_from_bucket`]).
+    restore_from_bucket: bool,
     /// `--apply-dns` and `--cutover`: the release that refreshed the CDN after `HOST_ACTIVE`
     /// ([`refreshed_after_host_active`]).
     refreshed: Option<String>,
-    /// `--apply-dns` and `--cutover` on a live custom domain: its local DNS backups, which the
+    /// `--apply-dns` and `--cutover` on a live custom domain: its DNS backups (merged), which the
     /// refresh release must name.
     local_backups: Option<LocalBackups>,
+    /// Every mode but the default: the DNS backups of the domain, here and in the bucket.
+    backups: Option<BackupSet>,
 }
 
 #[derive(Serialize)]
@@ -761,7 +1277,11 @@ fn dns_port<'a>(
     ports.dns.ok_or(DomainError::NeedsCloudflare(action.flag()))
 }
 
-async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Observed, DomainError> {
+async fn observe(
+    ports: DomainPorts<'_>,
+    request: &DomainRequest,
+    now: SystemTime,
+) -> Result<Observed, DomainError> {
     if request.action == DomainAction::Print {
         // The default mode reads Google Cloud only.
         return Ok(Observed {
@@ -770,15 +1290,20 @@ async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Obse
             names: Vec::new(),
             records: Vec::new(),
             backup: None,
+            restore_from: None,
+            restore_from_bucket: false,
             refreshed: None,
             local_backups: None,
+            backups: None,
         });
     }
     let dns = dns_port(ports, request.action)?;
     let domain = &request.domain;
-    let firebase = match request.action {
-        DomainAction::Rollback => None,
-        _ => Some(observe_firebase(ports, request).await?),
+    let rollback = request.action == DomainAction::Rollback;
+    let firebase = if rollback {
+        None
+    } else {
+        Some(observe_firebase(ports, request).await?)
     };
     let zone = dns
         .find_zone(domain)
@@ -787,20 +1312,52 @@ async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Obse
         .ok_or_else(|| DomainError::NoZone {
             domain: domain.clone(),
         })?;
-    let (names, backup) = match &firebase {
+    check_backup_domain(domain).map_err(DomainError::Backups)?;
+    let now_s = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let local = read_local(ports.backups, domain, rollback, now_s)?;
+    // The state bucket of the project read above; a rollback reads the project for it only if
+    // it can, only for a short while, and only the backups this machine lacks.
+    let bucket = match &firebase {
+        Some(side) => {
+            let bucket = state_bucket(side.number);
+            let files = bucket_backups(ports.objects, &bucket, domain, &BTreeSet::new()).await?;
+            Ok((bucket, files))
+        }
         None => {
-            let backups = ports.backups.list(domain).map_err(DomainError::Backups)?;
-            let backup = pre_firebase_backup(&backups, &zone.0)
-                .cloned()
+            let names: BTreeSet<String> = local.by_name.keys().cloned().collect();
+            rollback_bucket_backups(ports, &request.project, domain, &names).await
+        }
+    };
+    let mut backups = merge_backups(domain, local, bucket, rollback, now_s)?;
+    if rollback {
+        // Kept here before the apply, so it works from this machine even if the bucket stops
+        // answering in between (billing unlinked meanwhile).
+        backups.copied = copy_bucket_backups(ports.backups, domain, &mut backups)?;
+    }
+    let (names, backup, restore_from, restore_from_bucket) = match &firebase {
+        None => {
+            let all = backups.backups();
+            let chosen = pre_firebase_backup(&all, &zone.0)
+                .and_then(|chosen| all.iter().position(|b| std::ptr::eq(b, chosen)))
+                .map(|index| &backups.kept[index])
                 .ok_or_else(|| DomainError::NoBackup {
                     domain: domain.clone(),
                     zone: zone.0.clone(),
+                    unread: backups.unread.clone(),
                 })?;
-            (vec![domain.clone()], Some(backup))
+            (
+                vec![domain.clone()],
+                Some(chosen.backup.clone()),
+                Some(chosen.source(backups.bucket.is_some())),
+                chosen.taken_from_bucket(),
+            )
         }
         // First run: the plan only creates the custom domain (anew over a deleted one), and no
         // record is known yet.
-        Some(side) if side.live().is_none() => (Vec::new(), None),
+        Some(side) if side.live().is_none() => (Vec::new(), None, None, false),
         Some(side) => {
             let mut names = vec![domain.clone()];
             names.extend(side.required().iter().map(|r| normalize_name(&r.name)));
@@ -814,7 +1371,7 @@ async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Obse
                 seen.push(name.clone());
                 fresh
             });
-            (names, None)
+            (names, None, None, false)
         }
     };
     let records = read_records(dns, &zone, &names)
@@ -825,8 +1382,7 @@ async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Obse
         .and_then(|side| side.live().map(|live| (side, live)))
     {
         Some((side, live)) => {
-            let local_backups =
-                LocalBackups::of(&ports.backups.list(domain).map_err(DomainError::Backups)?);
+            let local_backups = LocalBackups::of(&backups.backups());
             let refreshed = refreshed_after_host_active(
                 ports.hosting,
                 &side.site.id,
@@ -849,8 +1405,11 @@ async fn observe(ports: DomainPorts<'_>, request: &DomainRequest) -> Result<Obse
         names,
         records,
         backup,
+        restore_from,
+        restore_from_bucket,
         refreshed,
         local_backups,
+        backups: Some(backups),
     })
 }
 
@@ -1028,6 +1587,16 @@ fn decide(request: &DomainRequest, obs: &Observed) -> Decision {
                     _ => steps.push(DomainStep::RefreshAfterHostActive),
                 }
             }
+            // Backups only this machine has go to the bucket first. Copying them changes no
+            // backup count, so the refresh decision above stays as it is.
+            let upload = obs
+                .backups
+                .as_ref()
+                .map(BackupSet::local_only)
+                .unwrap_or_default();
+            if !upload.is_empty() {
+                steps.insert(0, DomainStep::UploadBackups { names: upload });
+            }
             held_back.extend(txt.held_back);
             held_back.extend(address.held_back);
             notes.push(GREY_CLOUD.to_owned());
@@ -1056,14 +1625,47 @@ fn decide(request: &DomainRequest, obs: &Observed) -> Decision {
             steps.extend(dns_steps(rollback_changes(&current, backup)));
             notes.push(format!(
                 "restores the A, AAAA and CNAME records of {domain} as backed up at {} (unix \
-                 seconds). TXT and CAA records zcd added stay: they do not move visitors, and a \
-                 later --apply-dns reuses them. The Firebase custom domain stays bound.",
-                backup.taken_at
+                 seconds; backup {}). TXT and CAA records zcd added stay: they do not move \
+                 visitors, and a later --apply-dns reuses them. The Firebase custom domain stays \
+                 bound.",
+                backup.taken_at,
+                obs.restore_from.as_deref().unwrap_or("unknown")
             ));
+            if obs.restore_from_bucket {
+                notes.push(format!(
+                    "the backup restored comes from the state bucket, not from a zcd run on \
+                     this machine: other machines and the kill switch's account can write the \
+                     bucket. Check that the records below are the ones {domain} had before it \
+                     pointed at Firebase before you apply"
+                ));
+            }
+            if let Some(set) = &obs.backups {
+                if let Some(why) = &set.unread {
+                    notes.push(format!(
+                        "the state bucket could not be read ({why}): only the DNS backups on \
+                         this machine count, and the new backup is kept locally only"
+                    ));
+                }
+                if let Some(copied) = &set.copied {
+                    notes.push(format!("{copied}, so the apply needs no bucket for them"));
+                }
+                for (local, bucket) in &set.conflicts {
+                    notes.push(format!(
+                        "the DNS backup {local} and its copy {bucket} differ: the local one \
+                         counts. Compare them; the account of the kill switch may write the \
+                         state bucket"
+                    ));
+                }
+            }
             (None, Some(backup.taken_at))
         }
         (None, None) => (None, None),
     };
+    for (name, why) in obs.backups.iter().flat_map(|set| &set.skipped) {
+        notes.push(format!(
+            "the DNS backup {name} from the state bucket is left out: {why}"
+        ));
+    }
     Decision {
         spec: DomainSpec {
             project: request.project.clone(),
@@ -1099,7 +1701,7 @@ pub async fn show_domain(
         action: DomainAction::Print,
         ..request.clone()
     };
-    let obs = observe(ports, &request).await?;
+    let obs = observe(ports, &request, now).await?;
     let Some(side) = &obs.firebase else {
         unreachable!("the default mode reads Firebase");
     };
@@ -1132,7 +1734,7 @@ pub async fn plan_domain(
     store: &dyn PlanStore,
     now: SystemTime,
 ) -> Result<DomainPlan, DomainError> {
-    let obs = observe(ports, request).await?;
+    let obs = observe(ports, request, now).await?;
     store_decided(request, &obs, store, now)
 }
 
@@ -1212,12 +1814,14 @@ fn store_decided(
 /// Plan-digest observer for `zcd apply`.
 pub struct DomainState<'a> {
     ports: DomainPorts<'a>,
+    /// When the apply runs: backups from the state bucket taken later are left out.
+    now: SystemTime,
 }
 
 impl<'a> DomainState<'a> {
-    /// Observer over `ports`.
-    pub fn new(ports: DomainPorts<'a>) -> Self {
-        Self { ports }
+    /// Observer over `ports` at `now`.
+    pub fn new(ports: DomainPorts<'a>, now: SystemTime) -> Self {
+        Self { ports, now }
     }
 }
 
@@ -1234,7 +1838,7 @@ impl CurrentState for DomainState<'_> {
                 found: body.kind(),
             });
         };
-        let obs = observe(self.ports, &spec.request())
+        let obs = observe(self.ports, &spec.request(), self.now)
             .await
             .map_err(|err| match err {
                 DomainError::Read { source, .. } | DomainError::Port(source) => {
@@ -1282,19 +1886,51 @@ pub async fn apply_domain(
         id,
         &plan,
         target.unwrap_or(&plan.project),
-        &DomainState::new(ports),
+        &DomainState::new(ports, now),
         now,
     )
     .await?;
-    let obs = observe(ports, &request).await?;
+    let mut obs = observe(ports, &request, now).await?;
     if decide(&request, &obs).spec != **spec {
         return Err(DomainError::PlanMismatch { id: id.clone() });
     }
-    let result = Executor::new(ports, spec, now, obs.local_backups)?
-        .run()
-        .await;
+    let copied = match &mut obs.backups {
+        Some(set) => copy_bucket_backups(ports.backups, &spec.domain, set)?,
+        None => None,
+    };
+    let mut executor = Executor::new(ports, spec, now, obs.local_backups, obs.backups)?;
+    executor.out.done.extend(copied);
+    let result = executor.run().await;
     store.remove(id).map_err(ApplyError::Store)?;
     result
+}
+
+/// Copies the backups of `set` that only the state bucket has to this machine, kept apart as
+/// copies ([`BackupOrigin::StateBucket`]), so that a later rollback works here while the bucket
+/// cannot be read. A write to disk, not a plan step; `set` then lists the copies as local. The
+/// line for the report, if it copied any.
+fn copy_bucket_backups(
+    backups: &dyn DnsBackups,
+    domain: &str,
+    set: &mut BackupSet,
+) -> Result<Option<String>, DomainError> {
+    let mut copied = Vec::new();
+    for kept in set.kept.iter_mut().filter(|kept| kept.local.is_none()) {
+        let location = backups
+            .save(domain, &kept.file, BackupOrigin::StateBucket)
+            .map_err(DomainError::Backups)?;
+        kept.local = Some(location.clone());
+        kept.copied = true;
+        copied.push(location);
+    }
+    Ok((!copied.is_empty()).then(|| {
+        format!(
+            "copied {} DNS backup(s) of {domain} that only the state bucket had to this machine: \
+             {}",
+            copied.len(),
+            copied.join(", ")
+        )
+    }))
 }
 
 struct Executor<'a> {
@@ -1303,9 +1939,11 @@ struct Executor<'a> {
     cloudflare: Option<(&'a dyn DnsApi, ZoneId)>,
     spec: &'a DomainSpec,
     now: SystemTime,
-    /// The local DNS backups of the domain: as observed before the steps, then with this run's
-    /// own backup. The refresh release names them ([`refresh_message`]).
+    /// The DNS backups of the domain: as observed before the steps, then with this run's own
+    /// backup. The refresh release names them ([`refresh_message`]).
     local_backups: Option<LocalBackups>,
+    /// The backups as observed (every mode but the default).
+    backups: Option<BackupSet>,
     out: DomainApplied,
 }
 
@@ -1315,6 +1953,7 @@ impl<'a> Executor<'a> {
         spec: &'a DomainSpec,
         now: SystemTime,
         local_backups: Option<LocalBackups>,
+        backups: Option<BackupSet>,
     ) -> Result<Self, DomainError> {
         let cloudflare = match &spec.zone {
             Some(zone) => Some((dns_port(ports, spec.action)?, ZoneId(zone.clone()))),
@@ -1326,8 +1965,10 @@ impl<'a> Executor<'a> {
             spec,
             now,
             local_backups,
+            backups,
             out: DomainApplied {
                 domain: spec.domain.clone(),
+                rolled_back: spec.action == DomainAction::Rollback,
                 ..DomainApplied::default()
             },
         })
@@ -1362,6 +2003,7 @@ impl<'a> Executor<'a> {
     async fn step(&mut self, step: &DomainStep) -> Result<(), DomainError> {
         match step {
             DomainStep::Backup { names } => self.backup(names).await,
+            DomainStep::UploadBackups { names } => self.upload(names).await,
             DomainStep::Dns { change } => {
                 self.change(change).await?;
                 self.out.done.push(change.describe());
@@ -1370,6 +2012,13 @@ impl<'a> Executor<'a> {
             DomainStep::CreateCustomDomain => self.create_custom_domain().await,
             DomainStep::RefreshAfterHostActive => self.refresh().await,
         }
+    }
+
+    /// The observed backups; every plan with a backup or upload step has them.
+    fn backup_set(&self) -> Result<&BackupSet, DomainError> {
+        self.backups.as_ref().ok_or_else(|| {
+            DomainError::Backups(std::io::Error::other("the DNS backups were not read"))
+        })
     }
 
     async fn backup(&mut self, names: &[String]) -> Result<(), DomainError> {
@@ -1387,19 +2036,199 @@ impl<'a> Executor<'a> {
             names: names.to_vec(),
             records,
         };
+        let bytes = backup.to_bytes().map_err(DomainError::Backups)?;
+        let rollback = self.spec.action == DomainAction::Rollback;
+        let set = self.backup_set()?;
+        let taken: BTreeSet<String> = set.names().into_iter().map(str::to_owned).collect();
+        // The state bucket first, under a name free here and there; a rollback goes on without
+        // it. The last name the write tried: a write cut off by the time limit (or failed with
+        // an unclear outcome) may have landed under it, so this machine keeps the same name.
+        let attempted = std::sync::Mutex::new(None);
+        let (stored, kept_locally_only) = match &set.bucket {
+            Some(bucket) if rollback => {
+                let write = self.write_new_backup(bucket, &backup, &bytes, &taken, &attempted);
+                match within(self.ports.pause, ROLLBACK_BUCKET_LIMIT, write).await {
+                    Some(Ok(stored)) => (Some(stored), None),
+                    Some(Err(err)) => (None, Some(err.to_string())),
+                    None => (
+                        None,
+                        Some(format!(
+                            "the state bucket did not answer within {} s",
+                            ROLLBACK_BUCKET_LIMIT.as_secs()
+                        )),
+                    ),
+                }
+            }
+            Some(bucket) => (
+                Some(
+                    self.write_new_backup(bucket, &backup, &bytes, &taken, &attempted)
+                        .await?,
+                ),
+                None,
+            ),
+            None if rollback => (
+                None,
+                Some(
+                    set.unread
+                        .clone()
+                        .unwrap_or_else(|| "the state bucket was not read".to_owned()),
+                ),
+            ),
+            None => {
+                return Err(DomainError::Backups(std::io::Error::other(
+                    "the state bucket was not read, so the backup cannot go there",
+                )));
+            }
+        };
+        let tried = attempted
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let name = match (&stored, tried) {
+            (Some((name, _)), _) => name.clone(),
+            (None, Some(tried)) => tried,
+            (None, None) => (0u32..)
+                .map(|attempt| backup_file_name(backup.taken_at, attempt))
+                .find(|name| !taken.contains(name))
+                .unwrap_or_else(|| backup_file_name(backup.taken_at, 0)),
+        };
         let location = self
             .ports
             .backups
-            .save(&backup)
+            .save(
+                &self.spec.domain,
+                &BackupFile { name, bytes },
+                BackupOrigin::ThisMachine,
+            )
             .map_err(DomainError::Backups)?;
         // The writes after it make any earlier refresh release stale.
         self.local_backups = Some(LocalBackups::after(self.local_backups, backup.taken_at));
+        let also = match (&stored, &kept_locally_only) {
+            (Some((_, object)), _) => format!(" and {object}"),
+            (None, Some(why)) => format!(" (kept locally only: {why})"),
+            (None, None) => String::new(),
+        };
         self.out.done.push(format!(
-            "backed up {} record(s) of {} to {location}",
+            "backed up {} record(s) of {} to {location}{also}",
             backup.records.len(),
             names.join(", ")
         ));
+        if let Some(why) = kept_locally_only {
+            self.out.warnings.push(format!(
+                "the DNS backup {location} is kept locally only, not in the state bucket \
+                 ({why}); the next `zcd domain {} --apply-dns` copies it there",
+                self.spec.domain
+            ));
+        }
         self.out.backup = Some(location);
+        Ok(())
+    }
+
+    /// Writes `bytes` to the bucket under the first name `<taken_at>[-n].json` that neither
+    /// `taken` nor the bucket has (create only; a 412 moves on to the next suffix). Returns the
+    /// name and the object; `attempted` holds the name of the latest write sent, also when this
+    /// future is dropped or fails.
+    async fn write_new_backup(
+        &self,
+        bucket: &str,
+        backup: &DnsBackup,
+        bytes: &[u8],
+        taken: &BTreeSet<String>,
+        attempted: &std::sync::Mutex<Option<String>>,
+    ) -> Result<(String, String), DomainError> {
+        let domain = &self.spec.domain;
+        let mut attempt = 0u32;
+        let mut conflicts = 0u32;
+        loop {
+            let name = backup_file_name(backup.taken_at, attempt);
+            attempt += 1;
+            if taken.contains(&name) {
+                continue;
+            }
+            let object = backup_object(bucket, domain, &name);
+            let location = format!("gs://{}/{}", object.bucket, object.object);
+            *attempted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.clone());
+            match self
+                .ports
+                .objects
+                .write(&object, bytes, WritePrecondition::DoesNotExist)
+                .await
+            {
+                Ok(_) => return Ok((name, location)),
+                Err(PortError::Conflict { .. }) if conflicts < BACKUP_NAME_CONFLICTS => {
+                    conflicts += 1;
+                }
+                Err(source) => {
+                    return Err(DomainError::BackupWrite {
+                        object: location,
+                        source,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Copies the backups `names` that only this machine has to the state bucket (create only;
+    /// an object of that name with the same bytes is already done, other bytes are an error).
+    async fn upload(&mut self, names: &[String]) -> Result<(), DomainError> {
+        let set = self.backup_set()?;
+        let Some(bucket) = set.bucket.as_deref() else {
+            return Err(DomainError::Backups(std::io::Error::other(
+                "the state bucket was not read, so no backup can go there",
+            )));
+        };
+        let domain = &self.spec.domain;
+        for name in names {
+            let kept = set
+                .kept
+                .iter()
+                .find(|kept| &kept.file.name == name && kept.local.is_some())
+                .ok_or_else(|| {
+                    DomainError::Backups(std::io::Error::other(format!(
+                        "the DNS backup {name} of {domain} is no longer on this machine"
+                    )))
+                })?;
+            let object = backup_object(bucket, domain, name);
+            let location = format!("gs://{}/{}", object.bucket, object.object);
+            match self
+                .ports
+                .objects
+                .write(&object, &kept.file.bytes, WritePrecondition::DoesNotExist)
+                .await
+            {
+                Ok(_) => {}
+                // Written meanwhile (another run): the same bytes are this copy.
+                Err(PortError::Conflict { .. }) => {
+                    let there = self
+                        .ports
+                        .objects
+                        .read(&object)
+                        .await
+                        .map_err(read(location.clone()))?;
+                    if there.is_none_or(|there| there.bytes != kept.file.bytes) {
+                        return Err(DomainError::BackupConflict {
+                            local: kept.local.clone().unwrap_or_default(),
+                            bucket: location,
+                        });
+                    }
+                }
+                Err(source) => {
+                    return Err(DomainError::BackupWrite {
+                        object: location,
+                        source,
+                    });
+                }
+            }
+        }
+        let line = format!(
+            "copied {} DNS backup(s) of {domain} that only this machine had to gs://{bucket}/{}: \
+             {}",
+            names.len(),
+            backup_prefix(domain),
+            names.join(", ")
+        );
+        self.out.done.push(line);
         Ok(())
     }
 

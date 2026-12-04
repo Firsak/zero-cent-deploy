@@ -24,6 +24,7 @@ pub enum SecretsCall {
         value: SecretValue,
     },
     ListVersions(SecretName),
+    AccessVersion(SecretVersionName),
     DestroyVersion(SecretVersionName),
     DeleteSecret(SecretName),
     GrantAccessor {
@@ -87,11 +88,16 @@ impl Entry {
     }
 }
 
+/// A one-shot hook that runs before a call, with the fake (no lock held).
+type Hook = Box<dyn FnOnce(&FakeSecrets) + Send>;
+
 /// In-memory Secret Manager. Versions are numbered `1`, `2`, ...
 #[derive(Default)]
 pub struct FakeSecrets {
     secrets: Mutex<BTreeMap<SecretName, Entry>>,
     recorder: Recorder<SecretsCall>,
+    before_destroy: Mutex<Option<Hook>>,
+    before_add_version: Mutex<Option<Hook>>,
 }
 
 recording_api!(FakeSecrets, SecretsCall);
@@ -108,7 +114,54 @@ impl FakeSecrets {
         Self::default()
     }
 
-    /// Payload of a version: lets a test check what zcd wrote (the port never reads it back).
+    /// Runs `hook` once, right before the next `destroy_version` (a concurrent deploy, say).
+    pub fn before_next_destroy(&self, hook: impl FnOnce(&FakeSecrets) + Send + 'static) {
+        *lock(&self.before_destroy) = Some(Box::new(hook));
+    }
+
+    /// Runs `hook` once, right before the next `add_version` (a concurrent `set`, say).
+    pub fn before_next_add_version(&self, hook: impl FnOnce(&FakeSecrets) + Send + 'static) {
+        *lock(&self.before_add_version) = Some(Box::new(hook));
+    }
+
+    /// Adds an enabled version holding `value` to an existing secret (no call recorded).
+    pub fn push_version(&self, name: &SecretName, value: SecretValue) {
+        if let Some(entry) = lock(&self.secrets).get_mut(name) {
+            let version = SecretVersionName {
+                secret: name.clone(),
+                version: (entry.versions.len() + 1).to_string(),
+            };
+            entry.versions.push((
+                SecretVersion {
+                    name: version,
+                    state: SecretVersionState::Enabled,
+                    create_time: Some(crate::clock::tick()),
+                },
+                value,
+            ));
+        }
+    }
+
+    /// Sets one annotation of an existing secret (no call recorded).
+    pub fn annotate(&self, name: &SecretName, key: &str, value: &str) {
+        if let Some(entry) = lock(&self.secrets).get_mut(name) {
+            entry.annotations.insert(key.to_owned(), value.to_owned());
+        }
+    }
+
+    /// Sets the state of a version, as the console's disable or enable does (no call recorded).
+    pub fn set_state(&self, version: &SecretVersionName, state: SecretVersionState) {
+        if let Some(entry) = lock(&self.secrets).get_mut(&version.secret)
+            && let Some((meta, _)) = entry
+                .versions
+                .iter_mut()
+                .find(|(meta, _)| meta.name == *version)
+        {
+            meta.state = state;
+        }
+    }
+
+    /// Payload of a version: lets a test check what zcd wrote (no call recorded).
     pub fn payload(&self, version: &SecretVersionName) -> Option<SecretValue> {
         lock(&self.secrets).get(&version.secret).and_then(|entry| {
             entry
@@ -247,6 +300,10 @@ impl SecretsApi for FakeSecrets {
             name: name.clone(),
             value: value.clone(),
         })?;
+        let hook = lock(&self.before_add_version).take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
         self.with_entry(name, |entry| {
             let version = SecretVersionName {
                 secret: name.clone(),
@@ -276,9 +333,37 @@ impl SecretsApi for FakeSecrets {
         })
     }
 
+    async fn access_version(&self, version: &SecretVersionName) -> Result<SecretValue, PortError> {
+        self.recorder
+            .enter(SecretsCall::AccessVersion(version.clone()))?;
+        self.with_entry(&version.secret, |entry| {
+            let (meta, value) = entry
+                .versions
+                .iter()
+                .find(|(meta, _)| meta.name == *version)
+                .ok_or_else(|| PortError::NotFound {
+                    resource: format!(
+                        "projects/{}/secrets/{}/versions/{}",
+                        version.secret.project, version.secret.secret, version.version
+                    ),
+                })?;
+            // Secret Manager answers FAILED_PRECONDITION for a disabled or destroyed version.
+            if meta.state != SecretVersionState::Enabled {
+                return Err(PortError::FailedPrecondition {
+                    message: format!("version {} is {:?}", version.version, meta.state),
+                });
+            }
+            Ok(value.clone())
+        })
+    }
+
     async fn destroy_version(&self, version: &SecretVersionName) -> Result<(), PortError> {
         self.recorder
             .enter(SecretsCall::DestroyVersion(version.clone()))?;
+        let hook = lock(&self.before_destroy).take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
         self.with_entry(&version.secret, |entry| {
             let (meta, value) = entry
                 .versions

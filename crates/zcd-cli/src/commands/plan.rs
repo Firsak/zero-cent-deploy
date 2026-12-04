@@ -30,7 +30,9 @@ pub fn show(id: &str, store: &dyn PlanStore, now: SystemTime) -> Result<String, 
     let id = PlanId::parse(id).map_err(|err| err.to_string())?;
     let plan = load_plan(store, &id).map_err(|err| err.to_string())?;
     check_lifetime(&id, &plan, now).map_err(|err| err.to_string())?;
-    Ok(render(&id, &plan, now))
+    // The consent hook shows this text in the chat: no full e-mail or billing account ID, even
+    // from a plan file an older zcd wrote.
+    Ok(zcd_core::redact::text(&render(&id, &plan, now)))
 }
 
 /// The short form of a plan id: its first 8 and last 4 hex characters.
@@ -281,6 +283,32 @@ fn outline(body: &PlanBody) -> Outline {
                 ),
                 "changes",
                 spec.changes.iter().map(|c| spec.describe(c)).collect(),
+            )
+        },
+        PlanBody::SecretRm(spec) => Outline {
+            tag: Some("irreversible"),
+            ..plain(
+                "SECRET RM",
+                if spec.deletes_bundle {
+                    format!(
+                        "deletes the bundle secret {} of app {} with its last key {}; its value \
+                         cannot be restored",
+                        spec.secret, spec.app, spec.name
+                    )
+                } else if spec.bundle {
+                    format!(
+                        "removes app secret {} from the bundle {} of app {}; its value cannot be \
+                         restored",
+                        spec.name, spec.secret, spec.app
+                    )
+                } else {
+                    format!(
+                        "deletes app secret {} ({}) of app {}; its value cannot be restored",
+                        spec.name, spec.secret, spec.app
+                    )
+                },
+                "changes",
+                vec![spec.step()],
             )
         },
         PlanBody::Ci(spec) => plain(
@@ -534,6 +562,29 @@ mod tests {
     }
 
     #[test]
+    fn plan_show_masks_a_persons_member_and_a_billing_account_from_the_plan_file() {
+        // The plan file keeps full values (an older zcd wrote them into step texts too): what
+        // the consent hook puts in the chat does not.
+        let PlanBody::Down(mut spec) = down_body() else {
+            panic!("down");
+        };
+        spec.changes.push(DownChange::RemoveDataAccess {
+            member: "user:dev@example.com".into(),
+            roles: vec!["roles/datastore.user".into()],
+        });
+        spec.app = "billing-000000-000000-000000".into();
+        let store = MemoryPlanStore::new();
+        let plan = stored(&store, PlanBody::Down(spec));
+        let bytes = String::from_utf8(store.plan_bytes(&plan.id).expect("stored")).expect("utf-8");
+        assert!(bytes.contains("user:dev@example.com"), "the file keeps it");
+        let out = show(plan.id.as_str(), &store, at(T0 + 60)).expect("summary");
+        assert!(out.contains("remove user:de…@example.com from"), "{out}");
+        assert!(out.contains("billing-…-0000"), "{out}");
+        assert!(!out.contains("dev@example.com"), "{out}");
+        assert!(!out.contains("000000-000000-000000"), "{out}");
+    }
+
+    #[test]
     fn a_down_plan_says_it_is_irreversible_and_lists_its_steps() {
         let store = MemoryPlanStore::new();
         let plan = stored(&store, down_body());
@@ -635,6 +686,31 @@ mod tests {
             out.contains("warning: replaces the A, AAAA or CNAME records that point elsewhere"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_secret_rm_plan_says_it_is_irreversible() {
+        use zcd_core::reconcile::app_secrets::SecretRmSpec;
+        let store = MemoryPlanStore::new();
+        let plan = stored(
+            &store,
+            PlanBody::SecretRm(Box::new(SecretRmSpec {
+                project: project(),
+                app: "todo".into(),
+                name: "API_KEY".into(),
+                secret: "zcd-todo-API_KEY".into(),
+                versions: 2,
+                bundle: false,
+                deletes_bundle: false,
+            })),
+        );
+        let out = show(plan.id.as_str(), &store, at(T0 + 60)).expect("summary");
+        assert!(out.starts_with("SECRET RM (irreversible)"), "{out}");
+        assert!(
+            out.contains("deletes app secret API_KEY (zcd-todo-API_KEY) of app todo"),
+            "{out}"
+        );
+        assert!(out.contains("with all 2 version(s)"), "{out}");
     }
 
     #[test]

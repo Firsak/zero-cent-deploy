@@ -67,6 +67,18 @@
 //! in zcd.toml. A person's deploy refuses before it builds when the subnet, the VM (also a VM
 //! the kill switch stopped) or the connection string is missing.
 //!
+//! **App secrets** (`[secrets]` in zcd.toml, any recipe): the production revision runs as the
+//! app's own account `zcd-run-<hash>` and gets one env var per listed name from the secret
+//! `zcd-<app>-<NAME>` ([`crate::reconcile::app_secrets`]), pinned to a version number, never
+//! `latest`. A person's deploy pins each secret's newest version and refuses before it builds
+//! when a secret is missing, not zcd's, its newest version is not enabled, or the app's account
+//! cannot read it or be acted as by the kill switch; once the new revision serves, the older
+//! versions are destroyed. CI cannot read Secret Manager: it keeps the versions the live
+//! service's template pins, and refuses a listed name the live service does not have yet. In
+//! bundle mode (`mode = "bundle"`) the revision gets the one env var `ZCD_SECRETS` from the
+//! secret `zcd-<app>-bundle` instead, and a person's deploy also refuses when the bundle's
+//! recorded key names lack a listed name.
+//!
 //! **Adoption**: a service named like the app without the `zcd-project` label is refused unless
 //! the request says `adopt` (`--adopt`, asked about by the PreToolUse hook): taking over a service is a
 //! human's decision.
@@ -142,18 +154,22 @@ use crate::plan::{
     StoredPlan, load_plan, sha256_hex, store_plan, verify_for_apply,
 };
 use crate::ports::{
-    AppImageBuilder, ArApi, ComputeApi, DockerImageRef, FirestoreApi, HttpProbe, HttpProbeRequest,
-    IamApi, ImageBuilder, Ingress, Labels, LocalSmoke, LocalSmokeSpec, NewService, PortError,
-    Principal, ProjectId, ProjectNumber, ProjectsApi, RepositoryName, Revision, RevisionName,
-    RevisionReadiness, RevisionTemplate, RunApi, SecretName, SecretValue, SecretVersionName,
-    SecretsApi, Service, ServiceAccountName, ServiceName, StateStore, TrafficRevision,
-    TrafficTarget,
+    AppImageBuilder, ArApi, ComputeApi, DockerImageRef, EnvValue, EnvVar, FirestoreApi, HttpProbe,
+    HttpProbeRequest, IamApi, ImageBuilder, Ingress, Labels, LocalSmoke, LocalSmokeSpec,
+    NewService, PortError, Principal, ProjectId, ProjectNumber, ProjectsApi, RepositoryName,
+    Revision, RevisionName, RevisionReadiness, RevisionTemplate, RunApi, SecretName, SecretValue,
+    SecretVersionName, SecretsApi, Service, ServiceAccountName, ServiceName, StateStore,
+    TrafficRevision, TrafficTarget,
 };
 use crate::preview::{
     PREVIEW_USER, PasswordSource, PreviewError, PreviewSpec, add_htpasswd, destroy_older_versions,
     draw_password, has_password, prepare_secret, preview_service_name, revoke_accessor,
 };
 use crate::reconcile::app_account::production_account_id;
+use crate::reconcile::app_secrets::{
+    AppSecretProblem, BUNDLE_ENV, app_secret_id, bundle_secret_id, check_app_secrets,
+    ci_app_secrets, destroy_superseded, secret_id_for,
+};
 use crate::reconcile::firestore::{
     DEFAULT_DATABASE, ENV_DATABASE, ENV_PROJECT, FirestoreProblem, check_firestore_setup,
     firestore_env,
@@ -506,6 +522,31 @@ impl DeploySpec {
                 crate::reconcile::firestore::ROLE_DATASTORE_USER
             );
         }
+        if variant == Variant::Production
+            && !manifest.secrets.is_empty()
+            && manifest.secrets.mode == crate::manifest::SecretsMode::Bundle
+        {
+            env.push_str(&format!(
+                ", env {BUNDLE_ENV} from the bundle secret {} with {} (pinned to its newest \
+                 version, resolved when an instance starts; the app loads it; older versions are \
+                 destroyed once it serves)",
+                bundle_secret_id(&manifest.name),
+                manifest.secrets.names.join(", ")
+            ));
+        } else if variant == Variant::Production && !manifest.secrets.is_empty() {
+            env.push_str(&format!(
+                ", env {} from the app secrets {} (each pinned to its newest version, resolved \
+                 when an instance starts; older versions are destroyed once it serves)",
+                manifest.secrets.names.join(", "),
+                manifest
+                    .secrets
+                    .names
+                    .iter()
+                    .map(|name| app_secret_id(&manifest.name, name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         if variant == Variant::Preview {
             let preview = PreviewSpec::from_manifest(manifest, &self.project, &self.region)
                 .ok()
@@ -701,6 +742,29 @@ pub enum DeployError {
         project: ProjectId,
         problem: String,
     },
+    /// An app secret listed in zcd.toml that a revision could not read: it would never start, or
+    /// the kill switch could not close it.
+    #[error(
+        "app secret {secret} of {app} in {project} {problem}. Run `zcd secret set {app} {name}` \
+         yourself in your terminal (it stores the value, lets only the app's runtime account read \
+         it and the kill switch act as that account), then deploy again. Nothing was built or \
+         changed"
+    )]
+    SecretNotReady {
+        app: String,
+        name: String,
+        secret: String,
+        project: ProjectId,
+        problem: String,
+    },
+    /// CI deploy of an app whose live service does not use every listed app secret yet.
+    #[error(
+        "service {service} does not use the app secret(s) {} yet, and CI cannot read Secret \
+         Manager: run `zcd deploy` once in a terminal (it attaches their current versions); CI \
+         deploys keep them after that",
+        .names.join(", ")
+    )]
+    SecretsNotAttached { service: String, names: Vec<String> },
     /// An `api-firestore` app whose Firestore setup is incomplete: its revision could not reach
     /// its data, or the kill switch could not close it.
     #[error(
@@ -908,6 +972,8 @@ struct Checked {
     target: Target,
     existing: Option<Service>,
     notes: Vec<String>,
+    /// The app secrets of the revision, pinned (production only).
+    secret_env: Vec<EnvVar>,
 }
 
 /// The runtime service account of `variant` in `project`: `zcd-run`, or `zcd-run-preview`.
@@ -1121,6 +1187,29 @@ async fn check(
             }
         }
     }
+    // App secrets: a revision that cannot read one never starts. CI cannot read Secret Manager;
+    // it keeps what the live service pins (below).
+    let mut secret_env = Vec::new();
+    if caller == Caller::Human && variant == Variant::Production {
+        secret_env = match check_app_secrets(ports.secrets, ports.iam, project_id, manifest).await {
+            Ok(env) => env,
+            Err((name, AppSecretProblem::Read(source))) => {
+                return Err(DeployError::Port {
+                    what: format!("read secret {}", secret_id_for(manifest, &name)),
+                    source,
+                });
+            }
+            Err((name, problem)) => {
+                return Err(DeployError::SecretNotReady {
+                    app: manifest.name.clone(),
+                    secret: secret_id_for(manifest, &name),
+                    name,
+                    project: project_id.clone(),
+                    problem: problem.text(),
+                });
+            }
+        };
+    }
     // An api-firestore revision reaches Firestore as the app's own account: without its role or
     // the database it cannot serve, and without the kill switch's actAs it cannot be closed.
     if caller == Caller::Human
@@ -1242,6 +1331,26 @@ async fn check(
             });
         }
     }
+    if caller == Caller::Ci && variant == Variant::Production && !manifest.secrets.is_empty() {
+        let live = match &existing {
+            Some(_) => ports
+                .run
+                .template_summary(&target.service)
+                .await
+                .map_err(port(format!(
+                    "read the template of service {}",
+                    target.service.service
+                )))?,
+            None => None,
+        };
+        secret_env = ci_app_secrets(live.as_ref(), project_id, manifest).map_err(|names| {
+            DeployError::SecretsNotAttached {
+                service: target.service.service.clone(),
+                names,
+            }
+        })?;
+        notes.push(ci_secrets_note(&secret_env));
+    }
     // Only a person's deploy finishes the move (the secret, the old images).
     if let (Some(moving), Caller::Human) = (&target.moving, caller) {
         let from = moving
@@ -1265,7 +1374,28 @@ async fn check(
         target,
         existing,
         notes,
+        secret_env,
     })
+}
+
+/// The CI log line on app secrets: CI cannot read Secret Manager, so it keeps the versions the
+/// live service uses; a value stored since then waits for a deploy from a terminal.
+fn ci_secrets_note(env: &[EnvVar]) -> String {
+    let kept: Vec<String> = env
+        .iter()
+        .filter_map(|var| match &var.value {
+            EnvValue::Secret { secret, version } => {
+                Some(format!("{} version {version}", secret.secret))
+            }
+            _ => None,
+        })
+        .collect();
+    format!(
+        "app secrets: CI cannot read Secret Manager, so this deploy keeps what the live service \
+         uses ({}). A value stored with `zcd secret set` after the last deploy from a terminal \
+         goes live only with the next `zcd deploy` from a terminal",
+        kept.join(", ")
+    )
 }
 
 /// What an older zcd left on the existing preview `service` (see [`PreviewMove`]); `None` when it
@@ -1403,6 +1533,8 @@ struct Job<'a> {
     preview: Option<PreviewSpec>,
     /// Draw a new preview password even if one exists (`--rotate-password`).
     rotate_password: bool,
+    /// The app secrets of the revision, pinned (production only).
+    secret_env: Vec<EnvVar>,
 }
 
 impl<'a> Job<'a> {
@@ -1410,6 +1542,7 @@ impl<'a> Job<'a> {
         target: Target,
         manifest: &'a Manifest,
         settings: JobSettings<'a>,
+        secret_env: Vec<EnvVar>,
     ) -> Result<Self, DeployError> {
         let preview = match target.variant {
             Variant::Production => None,
@@ -1427,6 +1560,7 @@ impl<'a> Job<'a> {
             now: settings.now,
             preview,
             rotate_password: settings.rotate_password,
+            secret_env,
         })
     }
 
@@ -1592,6 +1726,7 @@ async fn build_and_measure(ports: DeployPorts<'_>, job: &Job<'_>) -> Result<Buil
             env: database_env(manifest, &job.target.project)
                 .into_iter()
                 .chain(firestore_env(manifest, &job.target.project))
+                .chain(job.secret_env.iter().cloned())
                 .collect(),
             labels,
             vpc_egress: postgres_vpc_egress(manifest),
@@ -2041,6 +2176,7 @@ async fn update(
             }
         }
     };
+    let result = finish_secrets(ports, job, result).await;
     finish_password(ports, fresh, result).await
 }
 
@@ -2239,7 +2375,71 @@ async fn create(
         Ok(report) => Ok(finish_move(ports, job, report).await),
         Err(err) => Err(err),
     };
+    let result = finish_secrets(ports, job, result).await;
     finish_password(ports, fresh, result).await
+}
+
+/// After a person's deploy whose new revision serves: every version of the attached app secrets
+/// except the pinned one is destroyed (best effort, a note per secret). A failed deploy destroys
+/// nothing: the revisions that still serve may pin an older version.
+async fn finish_secrets(
+    ports: DeployPorts<'_>,
+    job: &Job<'_>,
+    result: Result<DeployReport, DeployError>,
+) -> Result<DeployReport, DeployError> {
+    let mut report = result?;
+    if job.target.caller == Caller::Human && !job.secret_env.is_empty() {
+        report.notes.extend(
+            destroy_superseded(
+                ports.secrets,
+                ports.run,
+                &job.target.project,
+                &job.manifest.name,
+                &job.secret_env,
+            )
+            .await,
+        );
+        drop_cleaned_version_warnings(ports, job, &mut report.notes).await;
+    }
+    Ok(report)
+}
+
+/// The embedded audit ran before the cleanup: its warning that an attached secret has several
+/// active versions is dropped once the secret, read again, keeps one (best effort: on a failed
+/// read the warning stays). `zcd audit` on its own is unchanged.
+async fn drop_cleaned_version_warnings(
+    ports: DeployPorts<'_>,
+    job: &Job<'_>,
+    notes: &mut Vec<String>,
+) {
+    use crate::ports::{EnvValue, SecretVersionState};
+
+    for var in &job.secret_env {
+        let EnvValue::Secret { secret, .. } = &var.value else {
+            continue;
+        };
+        let prefix = format!(
+            "audit warning: {}: secret {}: ",
+            crate::audit::RuleId::AppSecret,
+            secret.secret
+        );
+        let stale = |note: &String| {
+            note.strip_prefix(&prefix)
+                .is_some_and(|rest| rest.contains(" active versions: "))
+        };
+        if !notes.iter().any(stale) {
+            continue;
+        }
+        if let Ok(versions) = ports.secrets.list_versions(secret).await
+            && versions
+                .iter()
+                .filter(|version| version.state != SecretVersionState::Destroyed)
+                .count()
+                <= 1
+        {
+            notes.retain(|note| !stale(note));
+        }
+    }
 }
 
 /// The rest of [`create`]: create (or redeploy) the service, wait for it, prune, audit, check
@@ -2391,7 +2591,7 @@ pub async fn deploy(
         now,
         rotate_password: request.rotate_password,
     };
-    let job = Job::new(checked.target, manifest, settings)?;
+    let job = Job::new(checked.target, manifest, settings, checked.secret_env)?;
     let mut notes = checked.notes;
     // A service labelled for the app without public access is an unfinished first deploy: an
     // update could never pass its smoke test, and only a person makes a service public.
@@ -2617,7 +2817,7 @@ async fn apply_spec(
         now,
         rotate_password: false,
     };
-    let job = Job::new(checked.target, &spec.manifest, settings)?;
+    let job = Job::new(checked.target, &spec.manifest, settings, checked.secret_env)?;
     create(ports, &job, existing.as_ref(), notes).await
 }
 

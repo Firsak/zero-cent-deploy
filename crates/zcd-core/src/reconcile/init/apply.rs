@@ -16,8 +16,8 @@ use std::time::SystemTime;
 
 use super::{
     ACK_DEADLINE_SECONDS, BUCKET_LOCATION, BucketPurpose, CI_ROLE_PERMISSIONS, CLEANUP_KEEP,
-    DistBinary, ENABLEMENT_ATTEMPTS, ENABLEMENT_PAUSE, IAM_ATTEMPTS, InitChange, InitError,
-    InitPorts, InitSpec, InitState, KILLSWITCH_CONCURRENCY, KILLSWITCH_CPU,
+    DistBinary, DistInfo, ENABLEMENT_ATTEMPTS, ENABLEMENT_PAUSE, IAM_ATTEMPTS, InitChange,
+    InitError, InitPorts, InitSpec, InitState, KILLSWITCH_CONCURRENCY, KILLSWITCH_CPU,
     KILLSWITCH_MAX_INSTANCES, KILLSWITCH_MEMORY, KILLSWITCH_MIN_INSTANCES, KILLSWITCH_PERMISSIONS,
     KILLSWITCH_PORT, KILLSWITCH_TIMEOUT, LABEL_APP, LABEL_HOST, LABEL_PURPOSE, LABEL_REGION,
     LOG_RETENTION_DAYS, MESSAGE_RETENTION, PUBLIC_MEMBERS, PUSH_RETRY, REQUIRED_APIS,
@@ -86,10 +86,11 @@ pub async fn apply_init(
     }
     let current = dist.info();
     if current != spec.dist {
-        return Err(InitError::InputsChanged {
-            what: "the zcd binary",
-            planned: short(&spec.dist.sha256).to_owned(),
-            current: short(&current.sha256).to_owned(),
+        // The target says which build each was (a Mac build, or the musl build it supplied).
+        let shown = |info: &DistInfo| format!("{} {}", info.target, short(&info.sha256));
+        return Err(InitError::DistChanged {
+            planned: shown(&spec.dist),
+            current: shown(&current),
         });
     }
     check_plan(spec, &plan.project)?;

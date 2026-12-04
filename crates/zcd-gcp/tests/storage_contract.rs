@@ -305,3 +305,76 @@ async fn object_names_cannot_escape_their_bucket() {
     ));
     assert!(h.requests().await.is_empty());
 }
+
+#[tokio::test]
+async fn listings_follow_every_page_and_keep_to_the_prefix() {
+    let h = Harness::start().await;
+    let prefix = "dns-backups/example.com/";
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{BUCKET}/o")))
+        .and(query_param("prefix", prefix))
+        .and(query_param_is_missing("pageToken"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#objects",
+            "items": [
+                {"name": "dns-backups/example.com/1795199500.json", "generation": "2"},
+            ],
+            "nextPageToken": "page-2",
+        })))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{BUCKET}/o")))
+        .and(query_param("prefix", prefix))
+        .and(query_param("pageToken", "page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#objects",
+            "items": [
+                {"name": "dns-backups/example.com/1795199400.json", "generation": "1"},
+            ],
+        })))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let names = storage(&h).list(BUCKET, prefix).await.expect("list");
+    assert_eq!(
+        names
+            .iter()
+            .map(|name| name.object.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "dns-backups/example.com/1795199400.json",
+            "dns-backups/example.com/1795199500.json"
+        ]
+    );
+    assert!(names.iter().all(|name| name.bucket == BUCKET));
+    h.server.verify().await;
+    assert_auth_headers(&h.requests().await);
+
+    // An empty listing leaves `items` out; a name outside the prefix is not trusted.
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{BUCKET}/o")))
+        .and(query_param("prefix", "none/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"kind": "storage#objects"})))
+        .mount(&h.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{BUCKET}/o")))
+        .and(query_param("prefix", prefix))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{"name": "killswitch/state.json"}],
+        })))
+        .mount(&h.server)
+        .await;
+    assert_eq!(storage(&h).list(BUCKET, "none/").await, Ok(Vec::new()));
+    assert!(matches!(
+        storage(&h).list(BUCKET, prefix).await,
+        Err(PortError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        storage(&h).list("../b/other", prefix).await,
+        Err(PortError::InvalidArgument { .. })
+    ));
+}

@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::changes::{ChangeError, ChangeSet, RepoError};
 use crate::ports::{PortError, ProjectId};
+use crate::reconcile::app_secrets::SecretRmSpec;
 use crate::reconcile::ci::CiSpec;
 use crate::reconcile::deploy::DeploySpec;
 use crate::reconcile::domain::DomainSpec;
@@ -126,11 +127,13 @@ pub enum PlanBody {
     FirestoreInit(Box<FirestoreSpec>),
     /// `zcd postgres init`: the database VM of an `api-postgres-micro` app.
     PostgresInit(Box<PostgresSpec>),
+    /// `zcd secret rm`: deletes one app secret.
+    SecretRm(Box<SecretRmSpec>),
 }
 
 impl PlanBody {
     /// The serialised `kind` tag (`repo-changes`, `init`, `revive`, `down`, `deploy`, `route`,
-    /// `domain`, `ci`, `neon-link`, `firestore-init`, `postgres-init`), used to dispatch
+    /// `domain`, `ci`, `neon-link`, `firestore-init`, `postgres-init`, `secret-rm`), used to dispatch
     /// `zcd apply`.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -145,6 +148,7 @@ impl PlanBody {
             Self::NeonLink(_) => "neon-link",
             Self::FirestoreInit(_) => "firestore-init",
             Self::PostgresInit(_) => "postgres-init",
+            Self::SecretRm(_) => "secret-rm",
         }
     }
 }

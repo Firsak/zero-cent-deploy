@@ -18,6 +18,7 @@ use crate::reconcile::schedule::{
     self as dispatch, ANNOTATION_EXPIRES, ANNOTATION_REPO, DISPATCH_REGION, DISPATCH_SERVICE,
     FREE_JOBS, TOKEN_WARN_DAYS,
 };
+use crate::redact;
 
 use super::services::{killswitch, resource};
 use super::snapshot::{RefusedApp, ServiceView, Snapshot};
@@ -87,8 +88,16 @@ pub(super) fn public_dispatch(snapshot: &Snapshot) -> Checked {
             ),
             format!(
                 "run `zcd ci` in the repository of an app with scheduled rebuilds, or `gcloud run \
-                 services remove-iam-policy-binding {DISPATCH_SERVICE} --member {member} --role \
-                 {ROLE_RUN_INVOKER} --region {DISPATCH_REGION} --project {project}`"
+                 services remove-iam-policy-binding {DISPATCH_SERVICE} --member {} --role \
+                 {ROLE_RUN_INVOKER} --region {DISPATCH_REGION} --project {project}`{}",
+                redact::member_for_command(member),
+                redact::member_note(
+                    member,
+                    &format!(
+                        "gcloud run services get-iam-policy {DISPATCH_SERVICE} --region \
+                         {DISPATCH_REGION} --project {project}"
+                    )
+                )
             ),
         ));
     }
@@ -695,9 +704,11 @@ mod tests {
             "{findings:?}"
         );
         assert!(
-            findings[2]
-                .fix
-                .contains("--member user:someone@example.com"),
+            findings[2].fix.contains("--member user:EMAIL --role")
+                && findings[2].fix.contains(
+                    "(EMAIL: the address of user:so…@example.com, in full in `gcloud run \
+                     services get-iam-policy zcd-dispatch"
+                ),
             "{findings:?}"
         );
         // About the dispatch service: shown in a deploy, never fatal for an app.

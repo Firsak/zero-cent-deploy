@@ -49,6 +49,43 @@ async fn a_ready_candidate_reports_its_metric_labels() {
         assert!(found.labels.contains_key(label), "{label}");
     }
     assert_eq!(found.labels["zcd-cold-ms"], "812");
+    // The env a serving revision reads at instance start (app secrets pinned by number).
+    assert_eq!(found.env.len(), 4);
+    assert_eq!(
+        found.env[0].value,
+        zcd_core::ports::EnvValue::Literal("prod".into())
+    );
+    assert_eq!(
+        found.env[1].value,
+        zcd_core::ports::EnvValue::Secret {
+            secret: zcd_core::ports::SecretName {
+                project: zcd_core::ports::ProjectId::parse("zcd-home-4f2a1c").expect("project"),
+                secret: "zcd-blog-API_KEY".into(),
+            },
+            version: "3".into(),
+        }
+    );
+    // The shape Cloud Run returns for a database URL zcd attached (seen live): the project ID
+    // form with the `latest` alias.
+    assert_eq!(
+        found.env[2].value,
+        zcd_core::ports::EnvValue::Secret {
+            secret: zcd_core::ports::SecretName {
+                project: zcd_core::ports::ProjectId::parse("zcd-home-4f2a1c").expect("project"),
+                secret: "zcd-blog-database-url".into(),
+            },
+            version: "latest".into(),
+        }
+    );
+    // The project number form (`gcloud` may write it) is kept as such, not refused.
+    assert_eq!(
+        found.env[3].value,
+        zcd_core::ports::EnvValue::SecretByProjectNumber {
+            project_number: "123456789012".into(),
+            secret: "zcd-blog-OTHER_KEY".into(),
+            version: "2".into(),
+        }
+    );
     assert!(
         found
             .image

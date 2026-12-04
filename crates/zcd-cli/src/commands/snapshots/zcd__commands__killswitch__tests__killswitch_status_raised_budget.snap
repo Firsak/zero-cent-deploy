@@ -6,11 +6,11 @@ zcd killswitch status: project zcd-ks-test-5e6f70 (shared host)
 level: 0  [gs://zcd-state-123456789012/killswitch/state.json]
 mirror zcd-ks-level: 0
 heartbeat: 7 request(s) answered 2xx in the last 26 h
-billing: linked to 000000-000000-000000 (enabled)
-hard stop: on (consent by owner@example.com at 2026-11-07T10:00:00Z)
+billing: linked to …-0000 (enabled)
+hard stop: on (consent by ow…@example.com at 2026-11-07T10:00:00Z)
 budget: 3 EUR (zcd budget zcd-ks-test-5e6f70)
 traffic tripwire: 10 % of the budget per hour (trips at 0.3 or more per hour); fast alerts off
 budget-raised: amount 3 EUR, raised_at 2026-11-09T18:00:00Z
 
 1 warning(s):
-  - budget-raised: the budget is 3 EUR instead of 1 (raised_at 2026-11-09T18:00:00Z); `zcd init` brings it back to 1
+  - budget-raised: the budget is 3 EUR instead of 1 (raised_at 2026-11-09T18:00:00Z); it stays raised until you run `zcd init --project zcd-ks-test-5e6f70`, which returns it to 1; zcd never lowers it by itself

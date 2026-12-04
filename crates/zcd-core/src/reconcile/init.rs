@@ -77,7 +77,9 @@
 //! `CreateBudget` looks for a budget of the same name first, so a repeated create adds none.
 //!
 //! **Dist binary**: CI downloads only `zcd/<version>/zcd-x86_64-unknown-linux-musl`, so the
-//! object always has that name; a zcd that is not a musl build skips the upload with a warning.
+//! object always has that name. The CLI hands in the running zcd, or on another build (macOS)
+//! the musl build `ZCD_DIST_BINARY` names; a binary of another target skips the upload with a
+//! warning.
 //! A version is published once: when its `.sha256` names another build, workflows pin that
 //! hash, so the upload is skipped with a note instead of replacing it.
 //!
@@ -115,6 +117,7 @@ use crate::ports::{
     ServiceScaling, ServiceUsageApi, StateStore, Subscription, SubscriptionName, SubscriptionPatch,
     TemplateSummary, TopicName, ZCD_BUDGET_CREDIT_TYPES,
 };
+use crate::redact;
 use crate::workflow::is_sha256;
 
 // ---------------------------------------------------------------------------------------------
@@ -365,13 +368,14 @@ pub struct InitRequest {
     pub fast_alerts: bool,
 }
 
-/// The running zcd binary, uploaded to `zcd-dist-<projnum>`. The CLI reads the bytes; the
-/// core only hashes and uploads them. `Debug` shows the size, not the bytes.
+/// The zcd binary uploaded to `zcd-dist-<projnum>`: the running zcd, or the musl build of the
+/// same version that `ZCD_DIST_BINARY` names. The CLI reads the bytes; the core only hashes and
+/// uploads them. `Debug` shows the size, not the bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DistBinary {
     /// zcd version, e.g. `0.0.1-alpha.1`.
     pub version: String,
-    /// Target triple of the running binary, e.g. `x86_64-unknown-linux-musl`.
+    /// Target triple of the binary, e.g. `x86_64-unknown-linux-musl`.
     pub target: String,
     pub bytes: Vec<u8>,
 }
@@ -679,6 +683,12 @@ pub struct InitSpec {
 }
 
 impl InitSpec {
+    /// `account` as zcd shows it: masked, with the currency (`…-3C4D (EUR)`). The account's
+    /// display name is never shown: it is the user's own text and may name a person.
+    pub fn billing_text(&self, account: &str) -> String {
+        format!("{} ({})", redact::billing_account(account), self.currency)
+    }
+
     /// `zcd-host` value of the target project.
     fn host(&self) -> &'static str {
         if self.isolated_app.is_some() {
@@ -711,15 +721,15 @@ impl InitSpec {
                 account,
                 unknown: false,
             } => {
-                format!("link billing account {account} ({})", self.currency)
+                format!("link billing account {}", self.billing_text(account))
             }
             InitChange::LinkBilling {
                 account,
                 unknown: true,
             } => format!(
-                "billing state unknown → link billing account {account} ({}) (idempotent: apply \
-                 re-reads the billing info first)",
-                self.currency
+                "billing state unknown → link billing account {} (idempotent: apply re-reads \
+                 the billing info first)",
+                self.billing_text(account)
             ),
             InitChange::EnableApis { services } => {
                 format!("enable {} API(s): {}", services.len(), services.join(", "))
@@ -869,7 +879,7 @@ impl InitSpec {
                 self.hard_stop
                     .consented_by
                     .as_deref()
-                    .unwrap_or("<unknown>")
+                    .map_or_else(|| "<unknown>".to_owned(), redact::email)
             ),
             InitChange::ResetRaisedBudget { raised_amount } => format!(
                 "reset ack in killswitch/state.json: raise_budget ({raised_amount}) → rearm, clear \
@@ -978,13 +988,30 @@ pub enum InitError {
     ProjectPendingDeletion(ProjectId),
     #[error("no open billing account is visible to you; pass --billing-account")]
     NoBillingAccount,
-    #[error("several open billing accounts: {}; pass --billing-account", .accounts.join(", "))]
-    SeveralBillingAccounts { accounts: Vec<String> },
-    #[error("billing account {0} is not an open account visible to you")]
-    UnknownBillingAccount(String),
     #[error(
-        "project {project} is linked to billing account {linked}, not {requested}; zcd does not \
-         move projects between billing accounts"
+        "cannot list your billing accounts (permission denied), so zcd init cannot learn the \
+         currency of the budget it sets, not even for a --billing-account you name. Ask an \
+         administrator of the billing account to grant you roles/billing.viewer on it (`gcloud \
+         billing accounts add-iam-policy-binding`), then run zcd init again"
+    )]
+    BillingAccountsUnreadable,
+    #[error(
+        "several open billing accounts: {}; pass --billing-account <the last 4 characters>",
+        redact::billing_accounts(.accounts)
+    )]
+    SeveralBillingAccounts { accounts: Vec<String> },
+    #[error(
+        "billing account {} is not an open account visible to you",
+        redact::billing_account(.0)
+    )]
+    UnknownBillingAccount(String),
+    #[error("{0}")]
+    BillingAccountPick(#[from] redact::AccountPickError),
+    #[error(
+        "project {project} is linked to billing account {}, not {}; zcd does not move projects \
+         between billing accounts",
+        redact::billing_account(.linked),
+        redact::billing_account(.requested)
     )]
     BillingAccountMismatch {
         project: ProjectId,
@@ -1059,6 +1086,12 @@ pub enum InitError {
         planned: String,
         current: String,
     },
+    #[error(
+        "the zcd binary for CI changed since the plan was made ({planned} → {current}); run \
+         `zcd init` again to plan with this one (on macOS the plugin's zcd launcher supplies \
+         the musl build through ZCD_DIST_BINARY)"
+    )]
+    DistChanged { planned: String, current: String },
     #[error("cannot read {what}: {source}")]
     Read {
         what: String,
@@ -1210,6 +1243,10 @@ struct StateObs {
 struct Observed {
     project: Option<ProjectObs>,
     accounts: Vec<AccountObs>,
+    /// The account list was read (without the right to list it, `accounts` is empty). Only
+    /// how a short `--billing-account` is matched; not part of the digest.
+    #[serde(skip)]
+    accounts_listed: bool,
     /// Account the project is linked to with billing enabled.
     billing: Option<String>,
     /// The billing info of an existing project could not be read: `billing` is unknown, not
@@ -1618,22 +1655,24 @@ async fn observe(ports: InitPorts<'_>, target: &Target) -> Result<Observed, Init
     let project = &target.project;
     // Bootstrap mode until the project is known to exist.
     ports.quota.bootstrap();
-    let mut obs = Observed {
-        accounts: match ports.billing.list_billing_accounts().await {
-            Ok(accounts) => accounts
+    let mut obs = Observed::default();
+    match ports.billing.list_billing_accounts().await {
+        Ok(accounts) => {
+            obs.accounts_listed = true;
+            obs.accounts = accounts
                 .into_iter()
                 .map(|a| AccountObs {
                     id: a.id.0,
                     open: a.open,
                     currency: a.currency_code,
                 })
-                .collect(),
-            // Without the right to list accounts, --billing-account still works.
-            Err(PortError::PermissionDenied { .. }) => Vec::new(),
-            Err(err) => return Err(read("billing accounts")(err)),
-        },
-        ..Observed::default()
-    };
+                .collect();
+        }
+        // Without the right to list accounts init cannot learn the account's currency, which
+        // the budget needs: `resolve_billing` says so (`BillingAccountsUnreadable`).
+        Err(PortError::PermissionDenied { .. }) => {}
+        Err(err) => return Err(read("billing accounts")(err)),
+    }
     let Some(found) = visible_project(ports.projects, project)
         .await
         .map_err(read(format!("project {project}")))?
@@ -2365,16 +2404,36 @@ fn resolve_billing(
     project: &ProjectId,
     obs: &Observed,
 ) -> Result<(String, String), InitError> {
-    let account = match (&request.billing_account, &obs.billing) {
-        (Some(requested), Some(linked)) if &requested.0 != linked => {
+    // The budget is 1 unit of the account's currency, which only the account list tells.
+    if !obs.accounts_listed {
+        return Err(InitError::BillingAccountsUnreadable);
+    }
+    // The full ID, or the end of it as zcd prints it (`…-3C4D`): matched against the accounts
+    // zcd can see and the one the project is linked to.
+    let known: BTreeSet<&str> = obs
+        .accounts
+        .iter()
+        .filter(|a| a.open)
+        .map(|a| a.id.as_str())
+        .chain(obs.billing.as_deref())
+        .collect();
+    let requested = request
+        .billing_account
+        .as_ref()
+        .map(|requested| {
+            redact::pick_billing_account(&requested.0, known.iter().copied(), obs.accounts_listed)
+        })
+        .transpose()?;
+    let account = match (requested, &obs.billing) {
+        (Some(requested), Some(linked)) if &requested != linked => {
             return Err(InitError::BillingAccountMismatch {
                 project: project.clone(),
                 linked: linked.clone(),
-                requested: requested.0.clone(),
+                requested,
             });
         }
         (_, Some(linked)) => linked.clone(),
-        (Some(requested), None) => requested.0.clone(),
+        (Some(requested), None) => requested,
         (None, None) => {
             let open: Vec<&AccountObs> = obs.accounts.iter().filter(|a| a.open).collect();
             match open.as_slice() {
@@ -2388,13 +2447,12 @@ fn resolve_billing(
             }
         }
     };
-    let currency = obs
+    let found = obs
         .accounts
         .iter()
         .find(|a| a.id == account && (a.open || obs.billing.as_deref() == Some(&account)))
-        .map(|a| a.currency.clone())
         .ok_or_else(|| InitError::UnknownBillingAccount(account.clone()))?;
-    Ok((account, currency))
+    Ok((account, found.currency.clone()))
 }
 
 /// Hard stop after apply: the state object is the authority. A new state is off
@@ -2450,7 +2508,7 @@ fn hard_stop_note(spec: &InitSpec) -> String {
             spec.hard_stop
                 .consented_by
                 .as_deref()
-                .unwrap_or("<unknown>"),
+                .map_or_else(|| "<unknown>".to_owned(), redact::email),
             spec.hard_stop
                 .consented_at
                 .as_ref()
@@ -2819,8 +2877,11 @@ fn compute_changes(
             if there {
                 "A musl binary of this version is already there."
             } else {
-                "That object is missing: CI cannot download zcd until `zcd init` runs from the \
-                 musl release build of the same version."
+                "That object is missing: CI cannot download zcd until `zcd init` uploads the \
+                 musl build of the same version. On macOS the plugin's zcd launcher supplies \
+                 it through ZCD_DIST_BINARY; otherwise set ZCD_DIST_BINARY to a static x86_64 \
+                 musl build of this zcd version (the binary in its release archive), or run \
+                 `zcd init` from that build."
             }
         ));
     } else if let Some(published) = obs
@@ -3227,6 +3288,9 @@ pub(crate) fn template_differences(
                     EnvValue::Secret { secret, version } => {
                         format!("{}=<secret {}:{version}>", var.name, secret.secret)
                     }
+                    EnvValue::SecretByProjectNumber {
+                        secret, version, ..
+                    } => format!("{}=<secret {secret}:{version}>", var.name),
                 })
                 .collect::<Vec<_>>()
                 .join(", ")

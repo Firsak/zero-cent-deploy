@@ -7,8 +7,8 @@ expression: findings
 <div class="scroll"><table>
 <thead><tr><th>Project</th><th>Result</th></tr></thead>
 <tbody>
-<tr><td>zcd-home-4f2a1c</td><td>50 rules: 0 error, 8 warning, 0 unknown, 5 skipped</td></tr>
-<tr><td>zcd-shop-7b1d2e</td><td>50 rules: 1 error, 5 warning, 0 unknown, 6 skipped</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td>52 rules: 0 error, 8 warning, 0 unknown, 5 skipped</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td>52 rules: 1 error, 5 warning, 0 unknown, 6 skipped</td></tr>
 </tbody>
 </table></div>
 <div class="scroll"><table>

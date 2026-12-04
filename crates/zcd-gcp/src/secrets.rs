@@ -8,9 +8,13 @@
 //! * IAM: `GET ...:getIamPolicy?options.requestedPolicyVersion=3`, `POST ...:setIamPolicy`;
 //!   [`SecretsApi::grant_accessor`] is a read-modify-write guarded by the etag.
 //!
+//! * payload: `GET .../versions/{v}:access`, only for the Neon API key the user stored with `zcd
+//!   neon login --store secret-manager`; the answer is decoded by hand so that no error message
+//!   quotes it, and its buffers are zeroed.
+//!
 //! Secret Manager answers resource names with the project **number**
-//! (`projects/123/secrets/s`), so only the trailing IDs are read from them. zcd never reads a
-//! payload back: there is no `:access` call here, and no error message carries a payload.
+//! (`projects/123/secrets/s`), so only the trailing IDs are read from them. No error message
+//! carries a payload.
 //! `addVersion` is a POST without a client-chosen ID: it is not repeated on 5xx or timeout (a
 //! repeat could add a second version, and more than 6 active versions cost money).
 //!
@@ -30,7 +34,7 @@ use zcd_core::ports::{
 
 use crate::http::{GcpClient, api_url, encoded_segment};
 use crate::labels;
-use crate::wire::{WirePolicy, base64_encode, policy_to_wire, unsupported};
+use crate::wire::{WirePolicy, base64_decode, base64_encode, policy_to_wire, unsupported};
 
 /// Role [`SecretsApi::grant_accessor`] grants (runtime service account).
 pub const ACCESSOR_ROLE: &str = "roles/secretmanager.secretAccessor";
@@ -106,7 +110,15 @@ impl SecretsApi for SecretsRest {
         let url = self.secret_url(name, ":addVersion")?;
         let body = json!({ "payload": { "data": base64_encode(value.expose()) } });
         let wire: WireVersion = self.client.post_secret(url, &body, value).await?;
-        Ok(version_from_wire(name, wire)?.name)
+        // The answer is never quoted (see `post_secret`): only a version number of this secret
+        // is taken from it.
+        added_version(name, &wire.name).ok_or_else(|| {
+            unsupported(format!(
+                "the answer to adding a version of secret {} names no version of it (not quoted: \
+                 the request carried the value; the version may have been added)",
+                name.secret
+            ))
+        })
     }
 
     async fn list_versions(&self, name: &SecretName) -> Result<Vec<SecretVersion>, PortError> {
@@ -124,12 +136,53 @@ impl SecretsApi for SecretsRest {
         Ok(versions)
     }
 
+    async fn access_version(&self, version: &SecretVersionName) -> Result<SecretValue, PortError> {
+        let url = self.secret_url(
+            &version.secret,
+            &format!("/versions/{}:access", version_id(&version.version)?),
+        )?;
+        let (_, mut body) = self.client.get_raw(url).await?;
+        let undecodable = || {
+            unsupported(format!(
+                "cannot decode the payload of version {} of secret {}",
+                version.version, version.secret.secret
+            ))
+        };
+        // The decode error is dropped: it could quote the payload.
+        let parsed: Result<WireAccess, _> = serde_json::from_slice(&body);
+        body.fill(0);
+        let mut data = parsed.map_err(|_| undecodable())?.payload.data.into_bytes();
+        let decoded = std::str::from_utf8(&data)
+            .ok()
+            .and_then(|text| base64_decode(text).ok());
+        data.fill(0);
+        decoded.map(SecretValue::new).ok_or_else(undecodable)
+    }
+
     async fn destroy_version(&self, version: &SecretVersionName) -> Result<(), PortError> {
         let url = self.secret_url(
             &version.secret,
             &format!("/versions/{}:destroy", version_id(&version.version)?),
         )?;
-        let wire: WireVersion = self.client.post(url, &json!({})).await?;
+        let wire: WireVersion = match self.client.post(url, &json!({})).await {
+            Ok(wire) => wire,
+            // Google refuses to destroy a version that is destroyed already (another command
+            // destroyed it at the same moment, verified live): read it, and if it is destroyed
+            // the call has done its job.
+            Err(err @ PortError::FailedPrecondition { .. }) => {
+                let url = self.secret_url(
+                    &version.secret,
+                    &format!("/versions/{}", version_id(&version.version)?),
+                )?;
+                let wire: WireVersion = self.client.get(url).await?;
+                if version_from_wire(&version.secret, wire)?.state == SecretVersionState::Destroyed
+                {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
         let destroyed = version_from_wire(&version.secret, wire)?;
         if destroyed.state != SecretVersionState::Destroyed {
             return Err(unsupported(format!(
@@ -309,6 +362,18 @@ struct VersionsPage {
     next_page_token: Option<String>,
 }
 
+/// `AccessSecretVersionResponse`.
+#[derive(Deserialize)]
+struct WireAccess {
+    payload: WirePayload,
+}
+
+#[derive(Deserialize)]
+struct WirePayload {
+    /// Base64.
+    data: String,
+}
+
 #[derive(Deserialize)]
 struct WireSecret {
     /// `projects/<number>/secrets/<id>`.
@@ -348,6 +413,27 @@ fn secret_from_wire(project: &ProjectId, wire: WireSecret) -> Result<Secret, Por
         labels: wire.labels,
         annotations: wire.annotations,
     })
+}
+
+/// The version `addVersion` answered with: `projects/<p>/secrets/<secret>/versions/<n>` of
+/// `secret` (`n` a number), else `None`. A short value may equal that number by chance ("stored
+/// version 1" for the value `1`): that is Google's version number, not the value leaking.
+fn added_version(secret: &SecretName, name: &str) -> Option<SecretVersionName> {
+    match name.split('/').collect::<Vec<_>>().as_slice() {
+        ["projects", project, "secrets", owner, "versions", version]
+            if !project.is_empty()
+                && *owner == secret.secret
+                && !version.is_empty()
+                && version.bytes().all(|byte| byte.is_ascii_digit())
+                && version.parse::<u64>().is_ok() =>
+        {
+            Some(SecretVersionName {
+                secret: secret.clone(),
+                version: (*version).to_owned(),
+            })
+        }
+        _ => None,
+    }
 }
 
 fn version_from_wire(secret: &SecretName, wire: WireVersion) -> Result<SecretVersion, PortError> {

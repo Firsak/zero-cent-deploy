@@ -1,0 +1,77 @@
+name: macos
+
+# The macOS release builds (Apple Silicon and Intel, the runners dist builds them on): Rust tests
+# and the plugin's shell parts under macOS's sh and BSD tools. These runners have no Docker, and
+# nothing here calls Google Cloud.
+#
+# ci.yml calls it on every push and pull request. A macOS minute costs about ten Linux minutes
+# in a private repository, so there it can run alone, by hand:
+#   gh workflow run macos.yml --ref <branch> [-f runner=macos-15]
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: both
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: The macOS runner to test on
+        type: choice
+        options: [both, macos-15, macos-15-intel]
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runner == 'both' && '["macos-15", "macos-15-intel"]' || format('["{0}"]', inputs.runner)) }}
+    runs-on: ${{ matrix.runner }}
+    # A cold build on the Intel runner is slow.
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.runner }}
+      # Code behind cfg(not(target_os = "linux")) is linted only here.
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        env:
+          ZCD_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee rust-test.log
+      - name: the zcd binary names its macOS target
+        run: |
+          out="$(cargo run --quiet -p zcd-cli -- --version)"
+          echo "$out"
+          case "$(uname -m)" in
+            arm64) want="aarch64-apple-darwin" ;;
+            *) want="x86_64-apple-darwin" ;;
+          esac
+          case "$out" in
+            *"($want)"*) ;;
+            *) echo "::error::expected the target $want in: $out"; exit 1 ;;
+          esac
+      - name: plugin shell tests (macOS sh and BSD tools)
+        run: sh tests/plugin/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-log-rust-${{ matrix.runner }}
+          path: rust-test.log
+          retention-days: 3

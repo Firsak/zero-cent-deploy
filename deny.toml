@@ -3,9 +3,14 @@
 # `cargo deny check` with cargo-deny 0.20 or newer.
 
 [graph]
-# The release targets only (Linux, glibc and musl): dependencies of other platforms (Windows,
-# macOS, wasm) are never built into a zcd release.
-targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+# The release targets only (Linux glibc and musl, macOS on Intel and Apple Silicon): dependencies
+# of other platforms (Windows, wasm) are never built into a zcd release.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
 
 [advisories]
 # The RustSec advisory database. Vulnerabilities and unsound crates fail the check; so do

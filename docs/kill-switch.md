@@ -19,6 +19,10 @@ Google sends a budget message to the kill switch about every 20 minutes. What ha
 > [!WARNING]
 > **Billing data lags.** In our tests the budget saw spend about 10 to 12 hours after the spend started, so
 > the budget alone reacts late. The [traffic tripwire](#traffic-tripwire) narrows that gap for traffic.
+>
+> Until then, the instance cap holds: each app runs at most 2 Cloud Run instances by default
+> (`max_instances` under `[run]` in `zcd.toml`), so a spike or a retry loop slows responses instead of
+> adding instances. The cap limits how fast an app spends, the kill switch how much.
 
 - **The budget e-mail is the fallback.** Google also e-mails the billing account's administrators when a
   threshold is crossed; zcd leaves these e-mails on. If the kill switch is broken (`zcd audit` checks that it
@@ -33,7 +37,8 @@ Google sends a budget message to the kill switch about every 20 minutes. What ha
   versions so the CDN drops cached 404s. It then closes again once this month's spend grows by another
   half of the budget.
 - **`zcd revive --raise-budget <amount>`** raises the budget instead; **a raised budget stays raised until
-  the next `zcd init`** sets it back to 1.
+  the next `zcd init`** sets it back to 1. zcd never lowers it by itself; `zcd audit` (and the audit
+  inside `zcd deploy`), `zcd killswitch status`, `zcd ls` and the dashboard remind you of it.
 - **A revive that stops halfway** (a lost connection, a closed terminal): `zcd revive --resume` finishes
   it. A site whose earlier Hosting version is gone gets a new version built from the config the kill
   switch recorded; `zcd route --rebuild --site <site>` does that for one site while a revive is
@@ -41,7 +46,8 @@ Google sends a budget message to the kill switch about every 20 minutes. What ha
 
 ## Keep the state bucket as zcd made it
 
-The kill switch records every trip in the bucket `zcd-state-<project number>`.
+The kill switch records every trip in the bucket `zcd-state-<project number>`. `zcd domain` keeps its DNS
+backups there too (`dns-backups/`), next to a copy on your machine.
 
 > [!IMPORTANT]
 > Do not delete this bucket, change its permissions, or add a retention policy or a hold to it: while the

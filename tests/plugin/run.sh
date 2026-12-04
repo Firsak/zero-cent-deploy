@@ -5,14 +5,17 @@
 #
 #   sh tests/plugin/run.sh
 #
-# curl, gh, uname and gcloud are stubs placed first on PATH, so nothing touches the network: the
-# stubs serve a fake release archive built here. Needs sh, bash, tar with xz, sha256sum (or
+# curl, gh, uname, sysctl and gcloud are stubs placed first on PATH, so nothing touches the
+# network: the stubs serve fake release archives built here (Linux musl and both macOS builds). Needs sh, bash, tar with xz, sha256sum (or
 # shasum), awk, git, python3.
 set -u
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# The shim records its path under XDG_STATE_HOME: never in the real one.
+XDG_STATE_HOME="$work/state"
+export XDG_STATE_HOME
 passed=0
 failed=0
 
@@ -52,16 +55,29 @@ sha256_of() {
 # --- Fixtures --------------------------------------------------------------------------------
 
 stubs="$work/stubs"
-mkdir -p "$stubs" "$work/release/zcd-cli-x86_64-unknown-linux-musl"
+assets="$work/assets"
+mkdir -p "$stubs" "$assets" "$work/release/zcd-cli-x86_64-unknown-linux-musl"
 
+# The musl build names ZCD_DIST_BINARY only when it is set: the shim sets it only on a Mac.
 cat >"$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd" <<'EOF'
 #!/bin/sh
-echo "fake-zcd $*"
+echo "fake-zcd $*${ZCD_DIST_BINARY:+ dist=$ZCD_DIST_BINARY}"
 EOF
 chmod +x "$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd"
-archive="$work/zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+archive="$assets/zcd-cli-x86_64-unknown-linux-musl.tar.xz"
 tar -cJf "$archive" -C "$work/release" zcd-cli-x86_64-unknown-linux-musl
 hash="$(sha256_of "$archive")"
+
+# The macOS builds print their target and the ZCD_DIST_BINARY the shim passed them.
+for mac in aarch64-apple-darwin x86_64-apple-darwin; do
+    mkdir -p "$work/release/zcd-cli-$mac"
+    # shellcheck disable=SC2016 # $* and ZCD_DIST_BINARY expand when the fake build runs.
+    printf '#!/bin/sh\necho "fake-%s $* dist=${ZCD_DIST_BINARY:-none}"\n' "$mac" >"$work/release/zcd-cli-$mac/zcd"
+    chmod +x "$work/release/zcd-cli-$mac/zcd"
+    tar -cJf "$assets/zcd-cli-$mac.tar.xz" -C "$work/release" "zcd-cli-$mac"
+done
+hash_arm="$(sha256_of "$assets/zcd-cli-aarch64-apple-darwin.tar.xz")"
+hash_intel="$(sha256_of "$assets/zcd-cli-x86_64-apple-darwin.tar.xz")"
 
 cat >"$work/release.json" <<'EOF'
 {"url":"https://api.github.com/repos/Firsak/zero-cent-deploy/releases/77",
@@ -74,12 +90,17 @@ cat >"$work/release.json" <<'EOF'
    "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}},
   {"url": "https://api.github.com/repos/Firsak/zero-cent-deploy/releases/assets/4242","id":4242,
    "name": "zcd-cli-x86_64-unknown-linux-musl.tar.xz",
+   "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}},
+  {"url": "https://api.github.com/repos/Firsak/zero-cent-deploy/releases/assets/4243","id":4243,
+   "name": "zcd-cli-aarch64-apple-darwin.tar.xz",
    "uploader":{"login":"bot","url":"https://api.github.com/users/bot"}}]}
 EOF
 
 cat >"$stubs/curl" <<'EOF'
 #!/bin/sh
-# curl stub: serves the fake release per STUB_PUBLIC / STUB_TOKEN; logs argv and stdin headers.
+# curl stub: serves the fake release assets from STUB_ASSETS per STUB_PUBLIC / STUB_TOKEN; an
+# asset named in STUB_MISSING is never served, one named in STUB_TAMPER is served altered. Logs
+# argv and stdin headers.
 printf 'curl %s\n' "$*" >>"$STUB_LOG"
 out=""
 url=""
@@ -97,10 +118,18 @@ if [ "$from_stdin" -eq 1 ]; then
     header="$(cat)"
     printf 'curl-stdin %s\n' "$header" >>"$STUB_LOG"
 fi
+serve() { # asset-name
+    [ "$1" != "${STUB_MISSING:-}" ] && [ -f "$STUB_ASSETS/$1" ] || exit 22
+    if [ "$1" = "${STUB_TAMPER:-}" ]; then
+        printf 'not the release' >"$out"
+    else
+        cp "$STUB_ASSETS/$1" "$out"
+    fi
+}
 case "$url" in
     https://github.com/*/releases/download/*)
         case "${STUB_PUBLIC:-fail}" in
-            ok) cp "$STUB_ARCHIVE" "$out" ;;
+            ok) serve "${url##*/}" ;;
             tampered) printf 'not the release' >"$out" ;;
             *) exit 22 ;;
         esac ;;
@@ -109,14 +138,18 @@ case "$url" in
         cp "$STUB_RELEASE_JSON" "$out" ;;
     https://api.github.com/repos/*/releases/assets/4242)
         [ "$header" = "Authorization: Bearer $STUB_EXPECT_TOKEN" ] || exit 22
-        cp "$STUB_ARCHIVE" "$out" ;;
+        serve zcd-cli-x86_64-unknown-linux-musl.tar.xz ;;
+    https://api.github.com/repos/*/releases/assets/4243)
+        [ "$header" = "Authorization: Bearer $STUB_EXPECT_TOKEN" ] || exit 22
+        serve zcd-cli-aarch64-apple-darwin.tar.xz ;;
     *) exit 22 ;;
 esac
 EOF
 
 cat >"$stubs/gh" <<'EOF'
 #!/bin/sh
-# gh stub: `gh release download <tag> -R <repo> -p <name> -D <dir>` per STUB_GH.
+# gh stub: `gh release download <tag> -R <repo> -p <name> -D <dir>` per STUB_GH (STUB_MISSING as
+# for curl).
 printf 'gh %s\n' "$*" >>"$STUB_LOG"
 [ "${STUB_GH:-fail}" = ok ] || exit 1
 dir=""
@@ -128,7 +161,8 @@ while [ "$#" -gt 0 ]; do
         *) shift ;;
     esac
 done
-cp "$STUB_ARCHIVE" "$dir/$name"
+[ "$name" != "${STUB_MISSING:-}" ] && [ -f "$STUB_ASSETS/$name" ] || exit 1
+cp "$STUB_ASSETS/$name" "$dir/$name"
 EOF
 
 cat >"$stubs/uname" <<'EOF'
@@ -138,7 +172,15 @@ case "${1:-}" in
     *) echo "${STUB_OS:-Linux}" ;;
 esac
 EOF
-chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname"
+
+# sysctl stub: `sysctl -in sysctl.proc_translated` is 1 in an x86_64 process under Rosetta and
+# prints nothing on an Intel Mac.
+cat >"$stubs/sysctl" <<'EOF'
+#!/bin/sh
+printf 'sysctl %s\n' "$*" >>"$STUB_LOG"
+[ -z "${STUB_TRANSLATED:-}" ] || echo "$STUB_TRANSLATED"
+EOF
+chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname" "$stubs/sysctl"
 
 # ZCD_TEST_SH runs the shim under another shell (ZCD_TEST_SH=bash, ZCD_TEST_SH="busybox sh"):
 # run_shim puts the stubs first on PATH, so a `sh` stub there is the shell under test.
@@ -153,12 +195,26 @@ pin="$root/.github/scripts/pin-shim.sh"
 shim="$work/zcd"
 cp "$root/bin/zcd" "$shim"
 chmod +x "$shim"
+# Only the Linux part of the file: a release before the macOS builds.
 printf '%s *zcd-cli-x86_64-unknown-linux-musl.tar.xz\r\n%s  zcd-cli-x86_64-unknown-linux-gnu.tar.xz\n%s  zcd-cli-installer.sh\n' \
-    "$hash" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" >"$work/sha256.sum"
+    "$hash" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" >"$work/linux-only.sum"
+cp "$shim" "$work/zcd.unpinned"
+if sh "$pin" 9.9.9-test "$work/linux-only.sum" "$shim" 2>/dev/null; then
+    fail "pin-shim must refuse a release without the macOS builds the shim pins"
+else
+    ok
+fi
+expect "a release without the macOS builds leaves the shim unchanged" cmp -s "$shim" "$work/zcd.unpinned"
+{
+    cat "$work/linux-only.sum"
+    printf '%s  zcd-cli-aarch64-apple-darwin.tar.xz\n%s  zcd-cli-x86_64-apple-darwin.tar.xz\n' "$hash_arm" "$hash_intel"
+} >"$work/sha256.sum"
 
 expect "pin-shim pins version and hash" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
 expect "pinned version" grep -qx 'ZCD_VERSION="9.9.9-test"' "$shim"
 expect "pinned musl hash" grep -qx "ZCD_SHA256_x86_64_unknown_linux_musl=\"$hash\"" "$shim"
+expect "pinned Apple Silicon hash" grep -qx "ZCD_SHA256_aarch64_apple_darwin=\"$hash_arm\"" "$shim"
+expect "pinned Intel Mac hash" grep -qx "ZCD_SHA256_x86_64_apple_darwin=\"$hash_intel\"" "$shim"
 expect "shim stays executable" test -x "$shim"
 cp "$shim" "$work/zcd.pinned"
 expect "pinning again is idempotent" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
@@ -185,7 +241,7 @@ log="$work/stub.log"
 # sets $out (stdout+stderr) and $status.
 run_shim() {
     : >"$log"
-    set -- env -u ZCD_BIN -u ZCD_GITHUB_TOKEN -u ZCD_SHIM_VIA_BIN PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ARCHIVE="$archive" \
+    set -- env -u ZCD_BIN -u ZCD_GITHUB_TOKEN -u ZCD_SHIM_VIA_BIN -u ZCD_DIST_BINARY PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ASSETS="$assets" \
         STUB_RELEASE_JSON="$work/release.json" STUB_EXPECT_TOKEN="tok-123" \
         ZCD_CACHE_DIR="$work/cache" "$@"
     out="$("$@" 2>&1)"
@@ -383,14 +439,356 @@ expect "ZCD_BIN must be executable" contains "$out" "is not an executable file"
 run_shim ZCD_BIN="$shim" sh "$shim" ls
 expect "ZCD_BIN pointing at the shim stops" contains "$out" "runs the shim again"
 
-run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
-expect "unsupported platforms are refused" test "$status" -eq 1
-expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
+for platform in Linux:aarch64 FreeBSD:amd64 Darwin:i386; do
+    run_shim STUB_OS="${platform%%:*}" STUB_ARCH="${platform#*:}" STUB_PUBLIC=ok sh "$shim" ls
+    expect "unsupported platform $platform is refused" test "$status" -eq 1
+    expect "the refusal for $platform points at ZCD_BIN" contains "$out" "ZCD_BIN"
+    expect "an unsupported platform $platform downloads nothing" test "$(grep -Ec '^(curl|gh) ' "$log")" -eq 0
+done
 
 sed 's/^ZCD_SHA256_x86_64_unknown_linux_musl=.*/ZCD_SHA256_x86_64_unknown_linux_musl="abc"/' "$shim" >"$work/zcd.bad"
 run_shim STUB_PUBLIC=ok sh "$work/zcd.bad" ls
 expect "a malformed pinned hash is refused" contains "$out" "malformed"
 expect "a malformed pin downloads nothing" test ! -s "$log"
+
+# --- Shim on macOS -----------------------------------------------------------------------------
+
+arm="$work/cache/9.9.9-test/aarch64-apple-darwin/zcd"
+intel="$work/cache/9.9.9-test/x86_64-apple-darwin/zcd"
+rm -rf "$work/cache"
+
+# A first run on Apple Silicon installs the macOS build and the musl build that `zcd init`
+# uploads for CI, both verified against their pins, and passes the musl path to zcd.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" init
+expect "Apple Silicon runs the arm64 build" test "$out" = "fake-aarch64-apple-darwin init dist=$cached"
+expect "the arm64 build is cached with its hash" test "$(cat "$arm.sha256")" = "$(sha256_of "$arm")"
+expect "the musl build is cached with its hash" test "$(cat "$cached.sha256")" = "$(sha256_of "$cached")"
+expect "both archives come from the release" test "$(grep -c 'releases/download/v9.9.9-test/zcd-cli-' "$log")" -eq 2
+expect "no Intel build on Apple Silicon" test ! -e "$intel"
+
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=fail STUB_GH=fail sh "$shim" ls
+expect "a cached Mac run downloads nothing" test ! -s "$log"
+expect "a cached Mac run passes the musl build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+
+# The macOS binary is checked against its recorded hash on every run, like the Linux one.
+cp "$arm" "$work/arm.good"
+printf '#!/bin/sh\necho "tampered $*"\n' >"$arm"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a changed cached macOS binary is refused" test "$status" -eq 1
+expect "a changed cached macOS binary never runs" not_contains "$out" "tampered"
+cp "$work/arm.good" "$arm"
+
+# ZCD_DIST_BINARY set by the user wins, and the shim then fetches no musl build.
+rm -rf "${cached%/*}"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok ZCD_DIST_BINARY=/own/zcd sh "$shim" init
+expect "a ZCD_DIST_BINARY of the user is kept" test "$out" = "fake-aarch64-apple-darwin init dist=/own/zcd"
+expect "with ZCD_DIST_BINARY set no musl build is fetched" test ! -e "$cached"
+expect "with ZCD_DIST_BINARY set nothing is downloaded" test ! -s "$log"
+
+# Without the musl build zcd still runs, says why, and the next run tries again.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_GH=ok \
+    STUB_MISSING=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+expect "a Mac without the musl build still runs zcd" contains "$out" "fake-aarch64-apple-darwin ls dist=none"
+expect "the missing musl build is named" contains "$out" "zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+expect "the missing musl build is not cached" test ! -e "$cached"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "the next run installs the musl build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+expect "only the musl build was downloaded again" test "$(grep -c 'releases/download' "$log")" -eq 1
+
+# A musl build without its hash file is fetched and verified again.
+rm -f "$cached.sha256"
+printf '#!/bin/sh\necho unchecked\n' >"$cached"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a musl build without a hash file is replaced" test "$(cat "$cached.sha256")" = "$(sha256_of "$cached")"
+expect "the replaced musl build is the release" cmp -s "$cached" "$work/release/zcd-cli-x86_64-unknown-linux-musl/zcd"
+
+# A tampered musl archive stops everything, as for the binary that runs.
+rm -rf "${cached%/*}"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_GH=ok \
+    STUB_TAMPER=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+expect "a tampered musl archive is refused" test "$status" -eq 1
+expect "a tampered musl archive runs nothing" not_contains "$out" "fake-"
+expect "the refusal names the musl archive" contains "$out" "sha256 mismatch for zcd-cli-x86_64-unknown-linux-musl.tar.xz"
+expect "nothing is cached from a tampered archive" test ! -e "$cached"
+rm -rf "$work/cache"
+
+# Intel Macs get the Intel build; an x86_64 shell under Rosetta gets the arm64 one.
+run_shim STUB_OS=Darwin STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$shim" ls
+expect "an Intel Mac runs the Intel build" test "$out" = "fake-x86_64-apple-darwin ls dist=$cached"
+expect "the Intel build is cached" test -x "$intel"
+run_shim STUB_OS=Darwin STUB_ARCH=x86_64 STUB_TRANSLATED=1 STUB_PUBLIC=ok sh "$shim" ls
+expect "Rosetta runs the native arm64 build" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+rm -rf "$work/cache"
+
+# The token source finds the macOS asset too.
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=fail STUB_GH=fail STUB_TOKEN=ok ZCD_GITHUB_TOKEN=tok-123 sh "$shim" ls
+expect "the token downloads both builds" test "$out" = "fake-aarch64-apple-darwin ls dist=$cached"
+expect "the arm64 asset id comes from the release JSON" grep -q 'releases/assets/4243' "$log"
+rm -rf "$work/cache"
+
+# A Linux run never fetches a macOS build and passes no ZCD_DIST_BINARY.
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "Linux fetches only the musl build" test "$(grep -c 'releases/download' "$log")" -eq 1
+expect "Linux passes no ZCD_DIST_BINARY" test "$out" = "fake-zcd ls"
+
+# Pruning removes every build of an old version.
+for t in aarch64-apple-darwin x86_64-unknown-linux-musl; do
+    for v in 0.0.1 0.0.2; do
+        mkdir -p "$work/cache/$v/$t"
+        printf 'old\n' >"$work/cache/$v/$t/zcd"
+        sha256_of "$work/cache/$v/$t/zcd" >"$work/cache/$v/$t/zcd.sha256"
+    done
+done
+touch -t 202601010000 "$work/cache/0.0.1/aarch64-apple-darwin/zcd"
+touch -t 202602010000 "$work/cache/0.0.2/aarch64-apple-darwin/zcd"
+rm -rf "$work/cache/9.9.9-test"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$shim" ls
+expect "a Mac download prunes the old version with both builds" test ! -e "$work/cache/0.0.1"
+expect "the newest other version keeps both builds" test -f "$work/cache/0.0.2/x86_64-unknown-linux-musl/zcd"
+rm -rf "$work/cache"
+
+# ZCD_SHIM_CACHE_ONLY (the consent hook's plan summaries) never downloads.
+run_shim STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only without a cache stops" test "$status" -eq 1
+expect "cache only without a cache downloads nothing" test ! -s "$log"
+expect "cache only without a cache says why" contains "$out" "ZCD_SHIM_CACHE_ONLY"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+run_shim STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only runs the cached zcd" test "$out" = "fake-zcd plan show x"
+rm -rf "$work/cache"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok STUB_MISSING=zcd-cli-x86_64-unknown-linux-musl.tar.xz sh "$shim" ls
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok ZCD_SHIM_CACHE_ONLY=1 sh "$shim" plan show x
+expect "cache only on a Mac skips the missing musl build" test "$out" = "fake-aarch64-apple-darwin plan show x dist=none"
+expect "cache only on a Mac downloads nothing" test ! -s "$log"
+rm -rf "$work/cache"
+
+# curl gives up on a stuck network instead of hanging every command.
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "downloads have a connect timeout" grep -q -e '--connect-timeout 20' "$log"
+expect "downloads give up when the transfer stalls" grep -q -e '--speed-limit 1024 --speed-time 60' "$log"
+rm -rf "$work/cache"
+
+# The shim as committed may pin a release without macOS builds: a Mac is told so, nothing downloads.
+cp "$root/bin/zcd" "$work/zcd.repo"
+sed -e 's/^ZCD_SHA256_aarch64_apple_darwin=.*/ZCD_SHA256_aarch64_apple_darwin=""/' "$work/zcd.repo" >"$work/zcd.nomac"
+run_shim STUB_OS=Darwin STUB_ARCH=arm64 STUB_PUBLIC=ok sh "$work/zcd.nomac" ls
+expect "a shim without a macOS pin refuses on a Mac" test "$status" -eq 1
+expect "the refusal says the release has no macOS build" contains "$out" "pins no zcd"
+expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
+expect "a missing macOS pin downloads nothing" test ! -s "$log"
+
+# --- Shim path record and the zcd launcher --------------------------------------------------------
+
+record="$work/state/zcd/plugin-shim"
+rm -f "$record"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "a shim run records its path" test "$(cat "$record")" = "$shim"
+run_shim STUB_PUBLIC=ok sh "$shim" ls
+expect "the same path is recorded once (no partial left)" test "$(find "$work/state/zcd" -type f | wc -l)" -eq 1
+rm -f "$record"
+out="$(cd "$work" && env PATH="$stubs:$PATH" STUB_LOG="$log" STUB_ASSETS="$assets" ZCD_CACHE_DIR="$work/cache" sh ./zcd ls 2>&1)"
+expect "a relative shim path runs zcd" contains "$out" "fake-zcd ls"
+expect "a relative shim path is not recorded" test ! -e "$record"
+: >"$work/state-file"
+run_shim STUB_PUBLIC=ok XDG_STATE_HOME="$work/state-file" sh "$shim" ls
+expect "a failed record never stops zcd" test "$status" -eq 0
+expect "a failed record still runs zcd" contains "$out" "fake-zcd ls"
+
+installer="$work/zcd-launcher"
+cp "$root/bin/zcd-launcher" "$installer"
+chmod +x "$installer"
+lhome="$work/lhome"
+launcher="$lhome/.local/bin/zcd"
+# run_launcher <var=value...> <command...>: a user's environment without the plugin on PATH.
+run_launcher() {
+    out="$(env -u ZDOTDIR -u ZCD_BIN -u ZCD_SHIM_VIA_BIN HOME="$lhome" PATH="$stubs:/usr/bin:/bin" STUB_LOG="$log" \
+        STUB_ASSETS="$assets" ZCD_CACHE_DIR="$work/cache" "$@" 2>&1)"
+    status=$?
+}
+no_line() { # text line
+    if printf '%s\n' "$1" | grep -qxF "$2"; then return 1; fi
+    return 0
+}
+# shellcheck disable=SC2016 # the line keeps $PATH and $HOME literally.
+default_line='export PATH="$PATH:$HOME/.local/bin" # zcd launcher (zero-cent-deploy)'
+
+rm -rf "$lhome" "$record"
+mkdir -p "$lhome"
+printf 'alias ll="ls -l"\n' >"$lhome/.zshrc"
+cp "$lhome/.zshrc" "$work/zshrc.before"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "install succeeds" test "$status" -eq 0
+expect "install writes the launcher" test -x "$launcher"
+expect "install records the shim" test "$(cat "$record")" = "$shim"
+expect "install says what the launcher runs" contains "$out" "it runs $shim"
+expect "install adds the PATH line (folder last) to .zshrc" grep -qxF "$default_line" "$lhome/.zshrc"
+expect "install keeps the rest of .zshrc" grep -qxF 'alias ll="ls -l"' "$lhome/.zshrc"
+expect "install adds no blank line after a final newline" test "$(wc -l <"$lhome/.zshrc")" -eq 2
+expect "install says to open a new terminal" contains "$out" "open a new terminal"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "a second install succeeds" test "$status" -eq 0
+expect "a second install adds no second line" test "$(grep -c 'zcd launcher (zero-cent-deploy)' "$lhome/.zshrc")" -eq 1
+
+run_launcher "$launcher" ls --json
+expect "the launcher runs the recorded shim" test "$out" = "fake-zcd ls --json"
+expect "the launcher exits 0 with zcd" test "$status" -eq 0
+# shellcheck disable=SC2016 # expands when the written script runs, not here.
+printf '#!/bin/sh\necho "guard=${ZCD_LAUNCHER_RUNNING:-}"\nexit 3\n' >"$work/exit3"
+chmod +x "$work/exit3"
+run_launcher ZCD_BIN="$work/exit3" "$launcher" ls
+expect "the launcher passes zcd's exit status" test "$status" -eq 3
+expect "the loop guard does not reach zcd" test "$out" = "guard="
+run_launcher ZCD_BIN="$launcher" "$launcher" ls
+expect "ZCD_BIN at the launcher stops instead of looping" test "$status" -eq 1
+expect "ZCD_BIN at the launcher says why" contains "$out" "runs the shim again"
+
+# Inside Claude Code the shim on PATH wins over the record, and becomes the record.
+mkdir -p "$work/plugin2/bin"
+cp "$shim" "$work/plugin2/bin/zcd"
+run_launcher PATH="$work/plugin2/bin:$stubs:/usr/bin:/bin" "$launcher" ls
+expect "the launcher prefers the shim on PATH" test "$out" = "fake-zcd ls"
+expect "the shim on PATH is recorded" test "$(cat "$record")" = "$work/plugin2/bin/zcd"
+# A launcher earlier on PATH than the plugin still finds the plugin's shim, never itself.
+run_launcher PATH="$lhome/.local/bin:$work/plugin2/bin:$stubs:/usr/bin:/bin" zcd status
+expect "a launcher first on PATH runs the plugin shim after it" test "$out" = "fake-zcd status"
+
+# The recorded plugin version is gone (plugin removed): a clear error, nothing else runs.
+rm -rf "$work/plugin2"
+run_launcher "$launcher" ls
+expect "a missing shim fails" test "$status" -eq 1
+expect "a missing shim names the recorded path" contains "$out" "recorded: $work/plugin2/bin/zcd"
+expect "a missing shim says how to fix it" contains "$out" "Run any zcd command through Claude Code once"
+# A recorded file that is not the shim never runs, even with the shim's marker on another line.
+printf '#!/bin/sh\necho evil\n# zcd shim: the plugin puts bin/ on PATH\n' >"$work/evil"
+chmod +x "$work/evil"
+printf '%s\n' "$work/evil" >"$record"
+run_launcher "$launcher" ls
+expect "a recorded file that is not the shim never runs" no_line "$out" "evil"
+expect "a recorded file that is not the shim fails" test "$status" -eq 1
+# A relative XDG_STATE_HOME is not read (the current folder may be anyone's repository).
+mkdir -p "$work/rel/state/zcd"
+printf '%s\n' "$shim" >"$work/rel/state/zcd/plugin-shim"
+out="$(cd "$work/rel" && env -u ZCD_BIN HOME="$lhome" PATH="$stubs:/usr/bin:/bin" XDG_STATE_HOME=state "$launcher" ls 2>&1)"
+expect "a relative XDG_STATE_HOME is not read" contains "$out" "cannot find the zero-cent-deploy plugin's zcd"
+printf '%s\n' "$shim" >"$record"
+
+# A zcd that is not the launcher is never replaced or removed; a link to a plugin shim is replaced.
+mkdir -p "$work/own/bin"
+printf '#!/bin/sh\necho mine\n' >"$work/own/bin/zcd"
+chmod +x "$work/own/bin/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/own/bin"
+expect "install refuses to replace a foreign zcd" test "$status" -eq 1
+expect "the foreign zcd is unchanged" grep -qxF 'echo mine' "$work/own/bin/zcd"
+run_launcher sh "$installer" uninstall --dir "$work/own/bin"
+expect "uninstall refuses a foreign zcd" test "$status" -eq 1
+expect "uninstall leaves a foreign zcd" test -f "$work/own/bin/zcd"
+mkdir -p "$work/own/linkdir"
+ln -s "$work/own/bin/zcd" "$work/own/linkdir/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/own/linkdir"
+expect "install refuses to replace a link to another zcd" test "$status" -eq 1
+expect "the link to another zcd stays" test -L "$work/own/linkdir/zcd"
+mkdir -p "$work/b8"
+ln -s "$shim" "$work/b8/zcd"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b8" --no-profile
+expect "a link to the plugin shim is replaced" test "$status" -eq 0
+expect "the replaced link is now the launcher" test ! -L "$work/b8/zcd"
+expect "the replacement is said" contains "$out" "replaced the link"
+# Another zcd earlier on PATH wins in a terminal: install says so (and puts its folder last).
+run_launcher SHELL=/bin/zsh PATH="$work/own/bin:$stubs:/usr/bin:/bin" sh "$installer" install --dir "$work/b7" --no-profile
+expect "install names a zcd that comes earlier on PATH" contains "$out" "note: $work/own/bin/zcd comes earlier on PATH"
+
+run_launcher sh "$installer" install --dir relative/bin
+expect "a relative --dir is refused" contains "$out" "must be an absolute path"
+run_launcher sh "$installer" frobnicate
+expect "an unknown action shows the usage" contains "$out" "usage:"
+mkdir -p "$work/lonely"
+cp "$installer" "$work/lonely/zcd-launcher"
+run_launcher SHELL=/bin/zsh sh "$work/lonely/zcd-launcher" install --dir "$work/lonely/out"
+expect "the installer needs the shim next to it" contains "$out" "is not the zero-cent-deploy shim"
+expect "nothing is installed without the shim" test ! -e "$work/lonely/out/zcd"
+run_launcher SHELL=/bin/zsh CDPATH="$work" sh -c "cd '$work' && sh ./zcd-launcher install --dir '$work/b9' --no-profile"
+expect "CDPATH does not confuse the installer" test "$status" -eq 0
+
+# Which startup file: bash on Linux and macOS, another shell, ZDOTDIR, --no-profile, a dir on PATH.
+run_launcher SHELL=/bin/bash sh "$installer" install --dir "$work/b1"
+expect "bash on Linux uses .bashrc" grep -qxF "export PATH=\"\$PATH:$work/b1\" # zcd launcher (zero-cent-deploy)" "$lhome/.bashrc"
+run_launcher SHELL=/bin/bash STUB_OS=Darwin sh "$installer" install --dir "$work/b2"
+expect "bash on macOS uses .bash_profile" grep -qF "$work/b2" "$lhome/.bash_profile"
+mhome="$work/mhome"
+mkdir -p "$mhome"
+printf 'export EDITOR=vi\n' >"$mhome/.profile"
+run_launcher HOME="$mhome" SHELL=/bin/bash STUB_OS=Darwin sh "$installer" install --dir "$work/b2"
+expect "bash on macOS with only .profile uses .profile" grep -qF "$work/b2" "$mhome/.profile"
+expect "bash on macOS with only .profile creates no .bash_profile" test ! -e "$mhome/.bash_profile"
+run_launcher SHELL=/usr/bin/fish sh "$installer" install --dir "$work/b3"
+expect "another shell gets the line printed" contains "$out" "add this line to your shell's startup file"
+expect "another shell: no startup file is written" not_contains "$(cat "$lhome/.bashrc" "$lhome/.bash_profile" "$lhome/.zshrc")" "$work/b3"
+mkdir -p "$work/zdot"
+run_launcher SHELL=/bin/zsh ZDOTDIR="$work/zdot" sh "$installer" install --dir "$work/b6"
+expect "ZDOTDIR: the line goes to its .zshrc" grep -qF "$work/b6" "$work/zdot/.zshrc"
+zhome="$work/zhome"
+mkdir -p "$zhome"
+# shellcheck disable=SC2016 # expands when the written script runs, not here.
+printf 'export ZDOTDIR="$HOME/.config/zsh"\n' >"$zhome/.zshenv"
+run_launcher HOME="$zhome" SHELL=/bin/zsh sh "$installer" install --dir "$work/b6"
+expect "ZDOTDIR set only in .zshenv: the line is printed" contains "$out" "sets ZDOTDIR"
+expect "ZDOTDIR set only in .zshenv: no .zshrc is written" test ! -e "$zhome/.zshrc"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b4" --no-profile
+expect "--no-profile prints the line" contains "$out" "export PATH=\"\$PATH:$work/b4\""
+expect "--no-profile writes no startup file" not_contains "$(cat "$lhome/.zshrc")" "$work/b4"
+run_launcher SHELL=/bin/zsh PATH="$work/b5:$stubs:/usr/bin:/bin" sh "$installer" install --dir "$work/b5"
+expect "a dir on PATH needs no startup line" contains "$out" "is on PATH"
+expect "a dir on PATH: no startup file is written" not_contains "$(cat "$lhome/.zshrc")" "$work/b5"
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/we\$ird"
+expect "a dir with shell characters is printed" contains "$out" "add this line"
+expect "a dir with shell characters is not written" not_contains "$(cat "$lhome/.zshrc")" "we\$ird"
+
+# A second folder gets its own line; uninstall of one folder leaves the other's line.
+run_launcher SHELL=/bin/zsh sh "$installer" install --dir "$work/b10"
+expect "a second folder gets its own line" grep -qF "$work/b10" "$lhome/.zshrc"
+expect "the first folder's line stays" grep -qxF "$default_line" "$lhome/.zshrc"
+run_launcher sh "$installer" uninstall --dir "$work/b10"
+expect "uninstall of one folder removes its line" not_contains "$(cat "$lhome/.zshrc")" "$work/b10"
+expect "uninstall of one folder keeps the other's line" grep -qxF "$default_line" "$lhome/.zshrc"
+
+# uninstall: the launcher and its line go, every other byte stays; a linked startup file stays a link.
+run_launcher sh "$installer" uninstall
+expect "uninstall succeeds" test "$status" -eq 0
+expect "uninstall removes the launcher" test ! -e "$launcher"
+expect "install then uninstall leaves .zshrc as it was" cmp -s "$lhome/.zshrc" "$work/zshrc.before"
+printf 'alias ll="ls -l"\n# caf\351 latin-1\n' >"$work/zshrc.odd"
+cp "$work/zshrc.odd" "$work/zshrc.real"
+printf '%s\n' "$default_line" >>"$work/zshrc.real"
+rm -f "$lhome/.zshrc"
+ln -s "$work/zshrc.real" "$lhome/.zshrc"
+run_launcher LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 sh "$installer" uninstall
+expect "uninstall with a non-UTF-8 byte succeeds" test "$status" -eq 0
+expect "uninstall keeps every other byte" cmp -s "$work/zshrc.real" "$work/zshrc.odd"
+expect "uninstall keeps a linked startup file a link" test -L "$lhome/.zshrc"
+# A NUL byte: the file is left as it was, and the user is told to remove the line.
+printf 'a\000b\n%s\n' "$default_line" >"$work/zshrc.real"
+cp "$work/zshrc.real" "$work/zshrc.nul"
+run_launcher sh "$installer" uninstall
+expect "a startup file with a NUL byte is refused" test "$status" -eq 1
+expect "a refused startup file says why" contains "$out" "has a NUL byte"
+expect "a refused startup file is unchanged" cmp -s "$work/zshrc.real" "$work/zshrc.nul"
+printf 'no final newline' >"$work/zshrc.real"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "a file without a final newline gets one before the line" test "$(sed -n 2p "$work/zshrc.real")" = "$default_line"
+run_launcher sh "$installer" uninstall
+run_launcher sh "$installer" uninstall
+expect "a second uninstall is harmless" test "$status" -eq 0
+# A startup file that install created holds only the line: uninstall empties it.
+rm -f "$lhome/.zshrc"
+run_launcher SHELL=/bin/zsh sh "$installer" install
+expect "install creates a missing .zshrc with the line only" test "$(cat "$lhome/.zshrc")" = "$default_line"
+run_launcher sh "$installer" uninstall
+expect "uninstall of a file with only the line succeeds" test "$status" -eq 0
+expect "uninstall of a file with only the line empties it" test ! -s "$lhome/.zshrc"
+# A commented-out ZDOTDIR in .zshenv does not count.
+printf '# export ZDOTDIR=somewhere\n' >"$zhome/.zshenv"
+run_launcher HOME="$zhome" SHELL=/bin/zsh sh "$installer" install --dir "$work/b6"
+expect "a commented ZDOTDIR in .zshenv: the line is written" grep -qF "$work/b6" "$zhome/.zshrc"
 
 # --- Consent hook ----------------------------------------------------------------------------
 
@@ -417,16 +815,29 @@ bash_call() { # the hook JSON of a Bash call; $1 (and $2) are already JSON-escap
     printf '{"session_id":"s","tool_name":"Bash","tool_input":{"command":"%s","description":"%s"}}' "$1" "${2:-run it}"
 }
 
-decision() { # JSON-escaped command -> ask | pass | broken
+decision() { # JSON-escaped command -> ask | allow | pass | broken
     run_hook "$(bash_call "$1")"
     if [ -z "$hook_out" ]; then
         echo pass
     elif [ -n "$reason" ]; then
         echo ask
+    elif printf '%s' "$hook_out" | python3 -c '
+import json, sys
+answer = json.load(sys.stdin)["hookSpecificOutput"]
+assert answer["hookEventName"] == "PreToolUse"
+assert answer["permissionDecision"] == "allow"' 2>/dev/null; then
+        echo allow
     else
         echo broken
     fi
 }
+
+# Not even invalid JSON with a raw line break or CR in the command, or a non-ASCII letter, is
+# allowed: the reading line must be the whole command.
+for raw in "zcd ls${nl}rm -rf /tmp/x" "zcd ls$(printf '\r')rm -rf /tmp/x" "zcd ls --project é"; do
+    run_hook "$(bash_call "$raw")"
+    case "$hook_out" in *'"allow"'*) fail "hook: allowed a raw '$raw'" ;; *) ok ;; esac
+done
 
 # Each line: expected decision, then the raw JSON "command" value (already JSON-escaped); lines
 # starting with # are comments. Only what changes something in that same process is asked;
@@ -506,19 +917,21 @@ pass|zcd domain example.com --apply-dns
 pass|zcd domain example.com --cutover
 pass|zcd domain example.com --rollback
 pass|zcd init --accept-hard-stop=zcd-e2e-0a1b2c
-pass|zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+allow|zcd plan show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 pass|zcd deploy
 pass|cd examples/static && zcd deploy
 pass|zcd deploy; echo \"EXIT=$?\"
 pass|zcd deploy --project p --trigger schedule --preview --no-cache
-pass|zcd ls --json
-pass|zcd audit
+allow|zcd ls --json
+allow|zcd audit
 pass|zcd route
 pass|zcd ci
-pass|zcd killswitch status
+allow|zcd killswitch status
 pass|zcdown
 pass|git commit -m \"apply the plan\"
 pass|echo zcd-down
+pass|zcd-launcher install
+pass|zcd-launcher uninstall
 # Every command that changes something itself, with its flags in other orders and positions.
 ask|zcd apply 0123abcd --project p
 ask|timeout 60 zcd apply 0123abcd
@@ -559,22 +972,28 @@ ask|cd ~/todo && zcd \"neon\" login
 ask|NEON_API_KEY=napi_abc zcd ls
 ask|NEON_API_KEY='napi_abc' zcd neon link quiet-river-12345678
 ask|export NEON_API_KEY=napi_abc; zcd ls
+ask|zcd secret set todo API_KEY
+ask|zcd secret set todo API_KEY --accept-cost --project p --dir ~/todo
+ask|printf %s value | zcd secret set todo API_KEY
+ask|zcd secret set todo API_KEY < key.txt
+ask|cd ~/todo && zcd \"secret\" set todo API_KEY
+ask|zcd secret set todo API_KEY --mode bundle
 # Read-only commands.
 pass|zcd
-pass|zcd --version
+allow|zcd --version
 pass|zcd --help
 pass|zcd schema
-pass|zcd ls --project p
+allow|zcd ls --project p
 pass|zcd ls --json | head -50
-pass|zcd audit --json
-pass|zcd audit --project p --profile ci --fail-on error
-pass|zcd plan show 0123abcd
+allow|zcd audit --json
+allow|zcd audit --project p --profile ci --fail-on error
+allow|zcd plan show 0123abcd
 pass|zcd dashboard
-pass|zcd doctor
-pass|zcd doctor --project p
+allow|zcd doctor
+allow|zcd doctor --project p
 pass|zcd debug whoami
 pass|zcd debug whoami --project p
-pass|zcd killswitch status --project p
+allow|zcd killswitch status --project p
 # Commands that only print a plan (it runs through `zcd apply`, which is asked).
 pass|zcd init
 pass|zcd init --project p --billing-account 012345-6789AB-CDEF01 --region europe-west1
@@ -601,8 +1020,35 @@ pass|zcd firestore init --replace-rules
 pass|zcd postgres init
 pass|zcd postgres init --accept-free-tier-vm
 pass|zcd postgres init --accept-free-tier-vm --disk-size 15 --project p --dir ~/todo
+pass|zcd secret rm todo API_KEY
+pass|zcd secret rm todo API_KEY --project p --dir ~/todo
+pass|zcd secret rm todo API_KEY --mode bundle
 # Local and reversible: deletes zcd's own copy of the key.
 pass|zcd neon logout
+# Read-only: names and versions, never values.
+allow|zcd secret ls todo
+allow|zcd secret ls todo --project p
+# Only a plain reading line is allowed; anything around it keeps the usual question or the gate.
+pass|zcd ls\nrm -rf /tmp/x
+pass|zcd ls\\\nrm -rf /tmp/x
+pass|zcd ls; rm -rf /tmp/x
+pass|zcd ls | tee out.txt
+pass|zcd ls > out.txt
+pass|cd examples/static && zcd ls
+pass|FOO=1 zcd ls
+pass|/home/u/.local/bin/zcd ls
+pass|zcd ls \"--project\" p
+pass|zcd ls --project\u0020p
+pass|zcd ls --project p &
+pass|zcd ls --project ~/x
+pass|zcd secret snippet python
+pass|zcd deploy
+pass|zcd down todo
+ask|zcd ls $(rm -rf /tmp/x)
+ask|zcd doctor --repair-state
+ask|zcd plan show 0123abcd && zcd apply 0123abcd
+pass|zcd secret snippet python
+pass|zcd secret snippet rust > src/zcd_secrets.rs
 pass|NEON_API_KEY= zcd ls
 pass|MY_NEON_API_KEY=x zcd ls
 EOF
@@ -637,6 +1083,8 @@ mkdir -p "$plugin/bin"
 cat >"$plugin/bin/zcd" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = "plan show" ] || exit 2
+# The hook must never let the shim download while it waits for a summary.
+[ "${ZCD_SHIM_CACHE_ONLY:-}" = 1 ] || exit 3
 case "${STUB_SHOW:-ok}" in
     ok)
         printf 'DOWN (irreversible) in zcd-e2e-0a1b2c: removes app "blog", 1 changes\n'
@@ -645,6 +1093,10 @@ case "${STUB_SHOW:-ok}" in
         printf '   1. delete Cloud Run service blog (europe-west1)\n' ;;
     hang)
         exec sleep 30 ;;
+    child-hang)
+        # Like a shim whose download hangs: a child process keeps the output open.
+        sleep 30
+        echo late ;;
     long)
         i=1
         while [ "$i" -le 200 ]; do
@@ -680,6 +1132,34 @@ run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=h
 elapsed=$(($(date +%s) - started))
 expect "apply: a hanging summary keeps the generic reason" test "$reason" = "$generic"
 expect "apply: a hanging summary is cut off by the timeout" test "$elapsed" -lt 10
+
+# macOS has no timeout(1): the hook's own watcher stops the summary instead. PATH here holds only
+# the tools the hook uses, without timeout.
+notimeout="$work/no-timeout"
+mkdir -p "$notimeout"
+for tool in sh cat awk tr grep sed head sleep mktemp rm; do
+    ln -s "$(command -v "$tool")" "$notimeout/$tool"
+done
+run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
+started=$(date +%s)
+run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
+elapsed=$(($(date +%s) - started))
+expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
+expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
+for hook_path in "$PATH" "$notimeout"; do
+    started=$(date +%s)
+    run_hook "$(bash_call "zcd apply $id")" PATH="$hook_path" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=child-hang ZCD_GUARD_SHOW_TIMEOUT=1
+    elapsed=$(($(date +%s) - started))
+    expect "apply: a hanging child of the summary keeps the generic reason ($hook_path)" test "$reason" = "$generic"
+    expect "apply: a hanging child of the summary does not hold the hook ($hook_path)" test "$elapsed" -lt 10
+done
+
+run_hook "$(bash_call "ZCD_DIST_BINARY=/tmp/x zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply with ZCD_DIST_BINARY still shows the plan" contains "$reason" "DOWN (irreversible)"
+expect "apply with ZCD_DIST_BINARY says what the file becomes" contains "$reason" "sets ZCD_DIST_BINARY"
+run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
+expect "apply without ZCD_DIST_BINARY has no such note" not_contains "$reason" "ZCD_DIST_BINARY"
 
 for bad in 0 -5 99 abc; do
     run_hook "$(bash_call "zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin" ZCD_GUARD_SHOW_TIMEOUT="$bad"
@@ -727,6 +1207,11 @@ expect "adopt" contains "$reason" "takes over an existing Cloud Run service"
 run_hook "$(bash_call "zcd neon login")"
 expect "neon login stores a key" contains "$reason" "stores it in your config directory"
 expect "neon login: never through the chat" contains "$reason" "must never pass through this chat"
+run_hook "$(bash_call "zcd secret set todo API_KEY")"
+expect "secret set stores a value" contains "$reason" "stores the value of an app secret in Secret Manager"
+expect "secret set: never through the chat" contains "$reason" "must never pass through this chat"
+run_hook "$(bash_call "zcd down blog --confirm=blog")"
+expect "down --confirm names app secrets" contains "$reason" "database and app secrets"
 run_hook "$(bash_call "NEON_API_KEY=napi_abc zcd ls")"
 expect "a literal Neon key is named" contains "$reason" "holds a Neon API key"
 expect "a literal Neon key: revoke it" contains "$reason" "Revoke that key in the Neon console"

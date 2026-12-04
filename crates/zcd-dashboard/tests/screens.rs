@@ -101,6 +101,36 @@ async fn overview_panels_show_spend_free_tier_hosting_and_the_kill_switch() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_kill_switch_panel_says_a_raised_budget_stays_until_zcd_init() {
+    use zcd_core::ks_state::{Ack, AckMode, KsState, Timestamp, TripLevel, state_object};
+    use zcd_testkit::inventory::{SHARED_NUMBER, fresh_state};
+    let world = World::sample();
+    let mut state = KsState::parse(&fresh_state(SHARED)).expect("state");
+    state.ack = Some(Ack {
+        mode: AckMode::RaiseBudget,
+        acked_through_interval: None,
+        tripped_level: TripLevel::L50,
+        cost_at_ack: Default::default(),
+        budget_amount: Some("3".parse().expect("amount")),
+        raised_at: Some(Timestamp::parse("2026-11-09T18:00:00Z").expect("ts")),
+    });
+    world.inventory.objects.put(
+        &state_object(SHARED_NUMBER),
+        &state.to_canonical_bytes().expect("bytes"),
+    );
+    let app = app(FakeBackend::new(world));
+    let (status, body, _) = page(&app, "/panel/overview/kill-switch").await;
+    assert_eq!(status, 200);
+    assert_contains(
+        &body,
+        &[&format!(
+            "<td>yes: budget 3 since 2026-11-09T18:00:00Z; it stays raised until you run `zcd \
+             init --project {SHARED}`, which returns it to 1; zcd never lowers it by itself</td>"
+        )],
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_kill_switch_panel_shows_a_degraded_kill_switch() {
     let world = World::sample();
     let name = zcd_core::ks_guard::killswitch_service(
@@ -282,6 +312,35 @@ async fn a_failed_project_search_says_why_in_every_panel() {
     }
     for shell in SHELLS {
         assert_eq!(page(&app, shell).await.0, 200);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_email_or_billing_account_in_an_api_error_is_masked_in_every_panel() {
+    let world = World::sample();
+    world.inventory.projects.fail_next(
+        |call| matches!(call, zcd_testkit::ProjectsCall::SearchByLabel { .. }),
+        zcd_core::ports::PortError::PermissionDenied {
+            message: "user:dev@example.com lacks billing.accounts.get on \
+                      billingAccounts/111111-222222-333333"
+                .to_owned(),
+        },
+    );
+    let app = app(FakeBackend::new(world));
+    for route in panels() {
+        if route == DATA[2] {
+            continue;
+        }
+        let (status, body, _) = page(&app, route).await;
+        assert_eq!(status, 200, "{route}");
+        assert!(
+            body.contains(
+                "user:de…@example.com lacks billing.accounts.get on billingAccounts/…-3333"
+            ),
+            "{route}:\n{body}"
+        );
+        assert!(!body.contains("dev@example.com"), "{route}:\n{body}");
+        assert!(!body.contains("111111-222222-333333"), "{route}:\n{body}");
     }
 }
 

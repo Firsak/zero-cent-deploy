@@ -18,8 +18,13 @@ permissions:
 
 jobs:
   pin:
-    # Only a successful tag-push run publishes a release (pull_request runs only plan).
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    # Only a successful tag-push run publishes a release (pull_request runs only plan). A
+    # pre-release tag (v0.2.0-rc.1) is skipped: the default branch keeps the last full release,
+    # and a pre-release is pinned by hand on its own branch.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      !contains(github.event.workflow_run.head_branch, '-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -34,6 +39,16 @@ jobs:
         run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p sha256.sum -D "$RUNNER_TEMP"
       - name: pin bin/zcd
         run: sh .github/scripts/pin-shim.sh "${TAG#v}" "$RUNNER_TEMP/sha256.sum" bin/zcd
+      # On a Mac, zcd accepts the musl build for the dist bucket only when it carries the line
+      # `zcd --version` prints; without it `zcd init` on a Mac could not upload zcd for CI.
+      - name: the musl build carries its version line
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p zcd-cli-x86_64-unknown-linux-musl.tar.xz -D "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && grep -E ' \*?zcd-cli-x86_64-unknown-linux-musl\.tar\.xz$' sha256.sum | sha256sum -c -)
+          mkdir "$RUNNER_TEMP/musl"
+          tar -xJf "$RUNNER_TEMP/zcd-cli-x86_64-unknown-linux-musl.tar.xz" -C "$RUNNER_TEMP/musl"
+          bin="$(find "$RUNNER_TEMP/musl" -type f -name zcd | head -n 1)"
+          grep -q -a -F "zcd ${TAG#v} (x86_64-unknown-linux-musl)" "$bin"
       - name: shell tests against the new pin
         run: sh tests/plugin/run.sh
       # A pull request opened with GITHUB_TOKEN starts no CI run, so the checks run here. The

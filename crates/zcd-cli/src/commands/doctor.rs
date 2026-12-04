@@ -21,6 +21,7 @@ use zcd_core::ports::{
     BillingAccount, BillingApi, PortError, ProjectId, ProjectsApi, TokenSource, TokenSourceInfo,
 };
 use zcd_core::reconcile::init::{DEFAULT_REGION, LABEL_REGION};
+use zcd_core::redact;
 use zcd_gcp::auth::source_label;
 use zcd_gcp::http::QUOTA_PROJECT_HEADER;
 use zcd_gcp::{BillingRest, CredentialsEnv, GcpClient, NetworkPolicy, ProjectsRest, TokenChain};
@@ -179,7 +180,8 @@ impl Report {
                 with_project("doctor", self.project.as_ref())
             );
         }
-        out
+        // The report names the signed-in account and billing accounts: masked, like all output.
+        redact::text(&out)
     }
 }
 
@@ -517,17 +519,15 @@ fn adc_quota_check(local: &LocalAuth, project: Option<&ProjectId>) -> Check {
         (Some(quota), Some(project)) if quota == project.as_str() => {
             Check::ok(NAME, format!("{quota}, the zcd project"))
         }
-        (Some(quota), Some(project)) => Check::warn(
+        // Not a warning, and no fix: zcd never uses it, and changing it would move the quota of
+        // the user's other ADC tools onto the zcd project.
+        (Some(quota), Some(project)) => Check::ok(
             NAME,
             format!(
-                "the ADC file names {quota}, not the zcd project {project}; zcd ignores it and \
-                 sends {QUOTA_PROJECT_HEADER}: {project}, other ADC tools keep using \
-                 {quota}; aligning it is optional"
+                "the ADC file names {quota}; zcd ignores it and sends \
+                 {QUOTA_PROJECT_HEADER}: {project}, nothing to change"
             ),
-        )
-        .fix(format!(
-            "gcloud auth application-default set-quota-project {project}"
-        )),
+        ),
         (Some(quota), None) => Check::skipped(
             NAME,
             Skip::Blocked,
@@ -662,7 +662,8 @@ async fn api_checks(
             } else {
                 &account.currency_code
             };
-            format!("{} \"{}\" ({currency})", account.id.0, account.display_name)
+            // The display name is the user's own text and may name a person: not shown.
+            format!("{} ({currency})", redact::billing_account(&account.id.0))
         })
         .collect();
     checks.push(Check::ok(
@@ -701,8 +702,11 @@ async fn api_checks(
                 Err(err @ PortError::PermissionDenied { .. }) => {
                     api_failure(PROJECTS, &format!("{id}: "), &err, project).fix(format!(
                         "a billing admin of {id} runs: gcloud billing accounts \
-                     add-iam-policy-binding {id} --member={} --role=roles/billing.viewer",
-                        member(identity.as_ref().ok())
+                         add-iam-policy-binding ACCOUNT_ID --member={} \
+                         --role=roles/billing.viewer (ACCOUNT_ID: the full ID of {id}, see \
+                         `gcloud billing accounts list`{})",
+                        member(identity.as_ref().ok()),
+                        member_note(identity.as_ref().ok())
                     ))
                 }
                 Err(err) => api_failure(PROJECTS, &format!("{id}: "), &err, project),
@@ -712,14 +716,26 @@ async fn api_checks(
     region
 }
 
-/// IAM member string for the identity doctor ran as.
+/// IAM member string for the identity doctor ran as. A person's e-mail is printed masked, so
+/// the command names it `EMAIL` and [`member_note`] says which one it is.
 fn member(identity: Option<&TokenSourceInfo>) -> String {
     match identity.and_then(|info| info.account.as_deref()) {
         Some(account) if account.ends_with(".gserviceaccount.com") => {
             format!("serviceAccount:{account}")
         }
-        Some(account) => format!("user:{account}"),
+        Some(_) => "user:EMAIL".to_owned(),
         None => "user:<your-account>".to_owned(),
+    }
+}
+
+/// What `EMAIL` in [`member`] stands for.
+fn member_note(identity: Option<&TokenSourceInfo>) -> String {
+    match identity.and_then(|info| info.account.as_deref()) {
+        Some(account) if !account.ends_with(".gserviceaccount.com") => format!(
+            "; EMAIL: {} in full, see `gcloud config get-value account`",
+            redact::email(account)
+        ),
+        _ => String::new(),
     }
 }
 
@@ -776,7 +792,12 @@ mod tests {
     fn account(id: &str, open: bool) -> BillingAccount {
         BillingAccount {
             id: BillingAccountId(id.into()),
-            display_name: if open { "Main" } else { "Old trial" }.into(),
+            display_name: if open {
+                "My Billing Account"
+            } else {
+                "Old trial"
+            }
+            .into(),
             open,
             currency_code: "EUR".into(),
         }
@@ -943,10 +964,10 @@ mod tests {
             "fix: env -u GOOGLE_APPLICATION_CREDENTIALS zcd doctor --project zcd-spike-1a2b3c"
         ));
         assert_eq!(level_of(&report, "credentials env"), Level::Warn);
-        assert_eq!(level_of(&report, "ADC quota project"), Level::Warn);
+        assert_eq!(level_of(&report, "ADC quota project"), Level::Ok);
         assert!(
             !report.has_errors(),
-            "the credentials and quota-project findings are warnings only"
+            "the credentials finding is a warning only"
         );
         // Credentials variable: no token, no API call, and the variable's file is never opened.
         assert_eq!(fakes.connects.load(Ordering::SeqCst), 0);
@@ -1041,7 +1062,10 @@ mod tests {
         assert_eq!(level_of(&report, "ADC"), Level::Skipped(Skip::Perm));
         assert_eq!(level_of(&report, PROJECTS), Level::Skipped(Skip::Perm));
         assert!(text.contains("SKIPPED (perm)"));
-        assert!(text.contains("--member=user:dev@example.com --role=roles/billing.viewer"));
+        assert!(text.contains("--member=user:EMAIL --role=roles/billing.viewer"));
+        assert!(text.contains("EMAIL: de…@example.com in full"));
+        assert!(!text.contains("dev@example.com"));
+        assert!(!text.contains(ACCOUNT));
         assert!(!report.has_errors());
     }
 

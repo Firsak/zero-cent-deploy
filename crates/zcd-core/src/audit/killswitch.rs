@@ -12,7 +12,7 @@ use crate::ports::{Ingress, Labels};
 use crate::reconcile::app_account::killswitch_member;
 use crate::reconcile::init::{BUDGET_TOPIC, ROLE_OBJECT_ADMIN, tripwire};
 use crate::reconcile::revive::history;
-use crate::reconcile::revive::{LABEL_PREV_INGRESS, LABEL_PREV_SCALING};
+use crate::reconcile::revive::{LABEL_PREV_INGRESS, LABEL_PREV_SCALING, raised_budget_stays};
 
 use super::services::{is_killswitch, killswitch};
 use super::snapshot::{Snapshot, StateObject};
@@ -85,7 +85,8 @@ pub(super) fn budget_raised(snapshot: &Snapshot) -> Checked {
         format!("budget of {}", snapshot.project),
         format!(
             "the budget is {amount} instead of 1 (raised at {raised_at}): the kill switch acts \
-             only at the higher thresholds"
+             only at the higher thresholds, and {}",
+            raised_budget_stays(snapshot.project.as_str())
         ),
         format!(
             "run `zcd init --project {}` to bring it back to 1",
@@ -587,6 +588,15 @@ mod tests {
         }
         let findings = assert_findings(RuleId::BudgetRaised, &snapshot, 1);
         assert!(findings[0].message.contains("3 EUR"));
+        assert!(
+            findings[0].message.ends_with(&format!(
+                "it stays raised until you run `zcd init --project {}`, which returns it to 1; \
+                 zcd never lowers it by itself",
+                project_id()
+            )),
+            "{}",
+            findings[0].message
+        );
 
         // The ack alone (budget already reset by hand) still shows it.
         let mut snapshot = clean();

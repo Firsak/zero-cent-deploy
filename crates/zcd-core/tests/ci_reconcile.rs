@@ -2239,6 +2239,36 @@ fn an_api_neon_apps_production_ci_acts_only_as_the_apps_own_account() {
 }
 
 #[test]
+fn an_app_with_secrets_needs_its_own_account_for_ci() {
+    use zcd_core::reconcile::app_account::app_runtime_account;
+
+    let world = World::new();
+    let manifest = format!("{MANIFEST}\n[secrets]\nnames = [\"API_KEY\"]\n");
+    let own = app_runtime_account(&project(), "blog");
+    let err = world
+        .plan(&world.request_for(&manifest, VERSION), at(T0))
+        .expect_err("no own account");
+    let CiError::Missing { what, fix } = &err else {
+        panic!("expected a missing account, got {err:?}");
+    };
+    assert!(what.contains(&own.account_id), "{what}");
+    assert!(fix.contains("zcd secret set"), "{fix}");
+    world.iam.insert_service_account(ServiceAccount {
+        email: own.email(),
+        name: own,
+        unique_id: "3".into(),
+        display_name: "zcd runtime of blog".into(),
+        disabled: false,
+    });
+    let (spec, _, _) = planned(
+        world
+            .plan(&world.request_for(&manifest, VERSION), at(T0 + 1))
+            .expect("plan"),
+    );
+    assert!(spec.target.own_runtime_account);
+}
+
+#[test]
 fn an_api_firestore_apps_production_ci_acts_only_as_the_apps_own_account() {
     use zcd_core::reconcile::app_account::app_runtime_account;
 

@@ -11,6 +11,7 @@ put an app on zcd.
 |---|---|
 | **Billing data lags 10–12 hours** | Spend can pass the budget before the kill switch hears about it; the tripwire covers traffic only |
 | **The hard stop stops everything and may delete data** | Unlinking billing stops every service of the project; Google may delete resources for good, and getting them back is manual and not guaranteed |
+| **The instance cap limits speed, not the total** | Each app runs at most 2 Cloud Run instances by default (`max_instances` under `[run]` in `zcd.toml`), so a traffic spike or a retry loop slows responses instead of adding instances. The cap acts at once; the budget hears about spend 10–12 hours late. The cap limits how fast an app spends, the kill switch how much. `zcd audit` warns above 2 instances or when no cap is set (Cloud Run then allows up to 100) |
 | **Closing is not stopping** | At 50 % instances that a revision keeps running (minimum instances, CPU always allocated) stay billed; only the unlink at 100 % with the hard stop stops them. zcd deploys neither by default, and `zcd audit` flags both |
 | **Neon is outside the kill switch's reach** | A Neon database is billed by Neon, not by Google: the budget and the kill switch neither see nor stop it. On Neon's free plan a database suspends after about 5 minutes without queries, so the first request after that waits for it to wake up |
 | **Firestore data outlives a closed service** | The kill switch closes an `api-firestore` app's service, which stops the app's reads and writes, but Firestore itself cannot be closed: stored data above the free quota stays billed, and the hard stop's billing unlink may delete it. `zcd down` never deletes the database unless you pass `--delete-data` |
@@ -18,7 +19,7 @@ put an app on zcd.
 | **The free tier is shared per billing account** | Other projects on the account can use it up; zcd's apps then pay from the first byte |
 | **Cloudflare records must stay grey** | A proxied record in front of Firebase Hosting breaks issuing and renewing the certificate |
 | **Direct `run.app` traffic pays egress** | Requests straight to `*.run.app` are billed from the first byte (0.09–0.11 € per GiB to Europe in our billed test). Through Hosting, 360 MB a day per project are free (Firebase's pricing page; our billing report counted 360 MiB) and more costs $0.15 per GB there (0.1347 € per GiB in our bill); `zcd audit` warns at 80 % of a day's allowance. Always share the Hosting URL |
-| **A raised budget stays raised** | Until `zcd init` resets it |
+| **A raised budget stays raised** | Until `zcd init` returns it to 1; zcd reminds you of it in `zcd audit`, `zcd killswitch status`, `zcd ls`, the dashboard and `zcd deploy` |
 | **A broken kill switch** | Leaves only the budget e-mail |
 
 > [!CAUTION]

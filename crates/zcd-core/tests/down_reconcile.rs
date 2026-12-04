@@ -2274,6 +2274,40 @@ fn the_database_secret_goes_and_the_plan_says_the_neon_database_stays() {
 }
 
 #[test]
+fn the_apps_secrets_go_and_another_apps_stay() {
+    use zcd_core::reconcile::app_secrets::{app_secret, app_secret_labels};
+
+    let world = world();
+    for (app, name) in [
+        ("blog", "API_KEY"),
+        ("blog", "STRIPE_KEY"),
+        ("shop", "API_KEY"),
+    ] {
+        world.secrets.insert_secret(
+            &app_secret(&project(), app, name),
+            app_secret_labels(app),
+            Default::default(),
+            Some(zcd_core::ports::SecretValue::new("value")),
+        );
+    }
+    let store = MemoryPlanStore::new();
+    let (spec, _, _) =
+        planned(block_on(plan_down(world.ports(), &request(), &store, at(T0))).expect("plan"));
+    let deleted: Vec<&str> = spec
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            DownChange::DeleteSecret { secret, .. } => Some(secret.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(deleted.contains(&"zcd-blog-API_KEY"), "{deleted:?}");
+    assert!(deleted.contains(&"zcd-blog-STRIPE_KEY"), "{deleted:?}");
+    assert!(!deleted.contains(&"zcd-shop-API_KEY"), "{deleted:?}");
+    world.assert_read_only();
+}
+
+#[test]
 fn the_apps_own_runtime_account_is_deleted_after_its_services() {
     use zcd_core::ports::{ServiceAccount, ServiceAccountName};
     use zcd_core::reconcile::neon::{app_runtime_account, app_runtime_account_id};
@@ -2314,8 +2348,9 @@ fn the_apps_own_runtime_account_is_deleted_after_its_services() {
         spec.changes
     );
     assert!(
-        spec.describe(&delete)
-            .contains("the runtime account of blog (`zcd neon link` creates it again)"),
+        spec.describe(&delete).contains(
+            "the runtime account of blog (`zcd neon link` or `zcd secret set` creates it again)"
+        ),
         "{}",
         spec.describe(&delete)
     );
@@ -2328,6 +2363,53 @@ fn the_apps_own_runtime_account_is_deleted_after_its_services() {
         .expect("read")
         .map(|account| account.name);
     assert_eq!(kept, Some(shop));
+}
+
+#[test]
+fn the_runtime_account_step_names_the_command_that_made_it() {
+    use zcd_core::ports::{SecretValue, ServiceAccount};
+    use zcd_core::reconcile::app_account::{app_runtime_account, app_runtime_account_id};
+    use zcd_core::reconcile::app_secrets::{
+        app_secret, app_secret_labels, bundle_labels, bundle_secret,
+    };
+    use zcd_core::reconcile::neon::{database_labels, database_secret};
+
+    for (case, wanted) in [
+        ("separate", "(`zcd secret set` creates it again)"),
+        ("bundle", "(`zcd secret set` creates it again)"),
+        ("neon", "(`zcd neon link` creates it again)"),
+    ] {
+        let world = world();
+        let (secret, labels) = match case {
+            "separate" => (
+                app_secret(&project(), "blog", "API_KEY"),
+                app_secret_labels("blog"),
+            ),
+            "bundle" => (bundle_secret(&project(), "blog"), bundle_labels("blog")),
+            _ => (database_secret(&project(), "blog"), database_labels("blog")),
+        };
+        world.secrets.insert_secret(
+            &secret,
+            labels,
+            Default::default(),
+            Some(SecretValue::new("value")),
+        );
+        let own = app_runtime_account(&project(), "blog");
+        world.iam.insert_service_account(ServiceAccount {
+            email: own.email(),
+            name: own.clone(),
+            unique_id: "7".into(),
+            display_name: "zcd runtime of blog".into(),
+            disabled: false,
+        });
+        let store = MemoryPlanStore::new();
+        let (spec, _, _) =
+            planned(block_on(plan_down(world.ports(), &request(), &store, at(T0))).expect("plan"));
+        let text = spec.describe(&DownChange::DeleteServiceAccount {
+            account_id: app_runtime_account_id("blog"),
+        });
+        assert!(text.ends_with(wanted), "{case}: {text}");
+    }
 }
 
 /// `blog` as an api-firestore app after `zcd firestore init`: its own account with

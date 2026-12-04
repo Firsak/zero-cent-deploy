@@ -17,10 +17,12 @@ use crate::ks_state::{KsState, STATE_OBJECT, state_bucket, state_object};
 use crate::manifest::LABEL_PROJECT;
 use crate::ports::{
     DispatchLog, DispatchedAfter, HttpProbeRequest, Ingress, ObjectName, PortError, ProjectId,
-    ProjectNumber, ProjectState, RepositoryName, RewriteTarget, SchedulerJob, SecretVersionState,
+    ProjectNumber, ProjectState, ProjectsApi, RepositoryName, RewriteTarget, SchedulerJob,
+    SecretVersionState, SecretsApi,
 };
 use crate::preview::preview_service_name;
 use crate::reconcile::app_account::app_of_account;
+use crate::reconcile::app_secrets::{BUNDLE_ENV, app_secret_of, bundle_app_of, bundle_keys};
 use crate::reconcile::ci::ROLE_RUN_DEVELOPER;
 use crate::reconcile::down::check_app;
 use crate::reconcile::firestore::{
@@ -43,9 +45,9 @@ use crate::reconcile::schedule::{self as dispatch, SCHEDULER_API};
 use super::local::{dist_sha_object, dist_versions};
 use super::services::static_app;
 use super::snapshot::{
-    AccountKeys, AppAccount, BucketPolicy, CacheProbe, DataAccess, DataGrant, DatabaseSecret,
-    DispatchView, DistObjects, FirestoreView, Observed, PostgresView, RefusedApp, RepositoryView,
-    RoutedService, RulesView, ServiceView, Snapshot, StateBucketView, StateObject,
+    AccountKeys, AppAccount, AppSecretView, BucketPolicy, CacheProbe, DataAccess, DataGrant,
+    DatabaseSecret, DispatchView, DistObjects, FirestoreView, Observed, PostgresView, RefusedApp,
+    RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateBucketView, StateObject,
 };
 use super::{AuditInput, AuditPorts, Profile, app_wif_provider, zcd_pool};
 
@@ -120,7 +122,7 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
     };
     let zcd_projects = async {
         let zcd_projects = if full {
-            read_zcd_projects(ports, project).await
+            read_zcd_projects(ports.projects, project).await
         } else {
             ci_denied("resourcemanager.projects.list and no access to other zcd projects")
         };
@@ -290,6 +292,7 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
                 ci_denied("Secret Manager access"),
                 ci_denied("Secret Manager access"),
                 ci_denied("Secret Manager access"),
+                ci_denied("Secret Manager access"),
             )
         }
     };
@@ -340,7 +343,7 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
         (buckets, state_bucket),
         wif,
         wif_pool,
-        (secrets, dispatch_tokens, database_secrets),
+        (secrets, dispatch_tokens, database_secrets, app_secrets),
         dispatch_invokers,
         dispatch_refusals,
         cache_probe,
@@ -375,7 +378,7 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
     );
     let secret_versions = async {
         match &zcd_projects {
-            Observed::Ok(projects) => read_secret_versions(ports, projects).await,
+            Observed::Ok(projects) => read_secret_versions(ports.secrets, projects).await,
             other => other.blocked(),
         }
     };
@@ -438,6 +441,7 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
         dispatch_tokens,
         dispatch_log,
         database_secrets,
+        app_secrets,
         own_accounts,
         firestore,
         data_access,
@@ -971,14 +975,28 @@ async fn read_app_repositories(
     }
 }
 
+/// Active Secret Manager versions of every zcd project the caller can see, `home` included
+/// (rule `secret-versions`; `zcd neon login --store secret-manager` prints the same count
+/// before it adds a version).
+pub async fn secret_versions_in_zcd_projects(
+    projects: &dyn ProjectsApi,
+    secrets: &dyn SecretsApi,
+    home: &ProjectId,
+) -> Observed<Vec<(ProjectId, usize)>> {
+    match read_zcd_projects(projects, home).await {
+        Observed::Ok(found) => read_secret_versions(secrets, &found).await,
+        other => other.blocked(),
+    }
+}
+
 /// Active Secret Manager versions (enabled or disabled; destroyed ones are free) of every zcd
 /// project: the free versions are counted per billing account.
 async fn read_secret_versions(
-    ports: AuditPorts<'_>,
+    secrets_api: &dyn SecretsApi,
     projects: &BTreeMap<ProjectId, String>,
 ) -> Observed<Vec<(ProjectId, usize)>> {
     let counts = join_all(projects.keys().map(|project| async move {
-        let secrets = match ports.secrets.list_secrets(project).await {
+        let secrets = match secrets_api.list_secrets(project).await {
             Ok(secrets) => secrets,
             Err(PortError::ServiceDisabled { .. }) => Vec::new(),
             Err(err) => return Err(Observed::from_error(err, &format!("secrets of {project}"))),
@@ -986,7 +1004,7 @@ async fn read_secret_versions(
         let versions = join_all(
             secrets
                 .iter()
-                .map(|secret| ports.secrets.list_versions(&secret.name)),
+                .map(|secret| secrets_api.list_versions(&secret.name)),
         )
         .await;
         let mut active = 0;
@@ -1020,10 +1038,10 @@ async fn read_secret_versions(
 /// is always included. The cross-project rules (`ar-total`, `scheduler-jobs`,
 /// `secret-versions`) read only these projects, never others.
 async fn read_zcd_projects(
-    ports: AuditPorts<'_>,
+    projects_api: &dyn ProjectsApi,
     audited: &ProjectId,
 ) -> Observed<BTreeMap<ProjectId, String>> {
-    let projects = match ports.projects.search_by_label(LABEL_HOST, None).await {
+    let projects = match projects_api.search_by_label(LABEL_HOST, None).await {
         Ok(projects) => projects,
         Err(err) => return Observed::from_error(err, "zcd projects"),
     };
@@ -1298,8 +1316,8 @@ async fn read_wif(
 }
 
 /// Every secret with its IAM policy, the annotations of the apps' GitHub token secrets
-/// (`zcd-<app>-github-dispatch` labelled for `<app>`) and the apps' database secrets with their
-/// versions, from the same listing.
+/// (`zcd-<app>-github-dispatch` labelled for `<app>`), the apps' database secrets with their
+/// versions and the app secrets with their active versions, from the same listing.
 async fn read_secrets(
     ports: AuditPorts<'_>,
     project: &ProjectId,
@@ -1308,12 +1326,18 @@ async fn read_secrets(
     Observed<Vec<(crate::ports::SecretName, crate::ports::IamPolicy)>>,
     Observed<BTreeMap<String, crate::ports::Annotations>>,
     Observed<Vec<DatabaseSecret>>,
+    Observed<Vec<AppSecretView>>,
 ) {
     let secrets = match ports.secrets.list_secrets(project).await {
         Ok(secrets) => secrets,
         Err(err) => {
             let failed: Observed<()> = Observed::from_error(err, "secrets");
-            return (failed.blocked(), failed.blocked(), failed.blocked());
+            return (
+                failed.blocked(),
+                failed.blocked(),
+                failed.blocked(),
+                failed.blocked(),
+            );
         }
     };
     let mut tokens = BTreeMap::new();
@@ -1332,7 +1356,13 @@ async fn read_secrets(
     .await;
     let mut out = Vec::with_capacity(secrets.len());
     let mut databases: Vec<(String, Option<String>, crate::ports::SecretName)> = Vec::new();
+    let mut app_secrets: Vec<(String, String, crate::ports::Secret)> = Vec::new();
     for (secret, policy) in secrets.into_iter().zip(policies) {
+        if let Some((app, env)) = app_secret_of(&secret) {
+            app_secrets.push((app.to_owned(), env.to_owned(), secret.clone()));
+        } else if let Some(app) = bundle_app_of(&secret) {
+            app_secrets.push((app.to_owned(), BUNDLE_ENV.to_owned(), secret.clone()));
+        }
         if let Some(app) = database_secret_app(&secret) {
             databases.push((
                 app.to_owned(),
@@ -1347,12 +1377,78 @@ async fn read_secrets(
                     err,
                     &format!("IAM policy of secret {}", secret.name.secret),
                 );
-                return (failed.blocked(), Observed::Ok(tokens), failed.blocked());
+                return (
+                    failed.blocked(),
+                    Observed::Ok(tokens),
+                    failed.blocked(),
+                    failed.blocked(),
+                );
             }
         }
     }
-    let database_secrets = read_database_versions(ports, project, databases, &out, services).await;
-    (Observed::Ok(out), Observed::Ok(tokens), database_secrets)
+    let (database_secrets, app_secrets) = join(
+        read_database_versions(ports, project, databases, &out, services),
+        read_app_secret_versions(ports, app_secrets, &out),
+    )
+    .await;
+    (
+        Observed::Ok(out),
+        Observed::Ok(tokens),
+        database_secrets,
+        app_secrets,
+    )
+}
+
+/// The active versions of each app secret, with its policy from `policies`.
+async fn read_app_secret_versions(
+    ports: AuditPorts<'_>,
+    found: Vec<(String, String, crate::ports::Secret)>,
+    policies: &[(crate::ports::SecretName, crate::ports::IamPolicy)],
+) -> Observed<Vec<AppSecretView>> {
+    let versions = join_all(
+        found
+            .iter()
+            .map(|(_, _, secret)| ports.secrets.list_versions(&secret.name)),
+    )
+    .await;
+    let mut out = Vec::with_capacity(found.len());
+    for ((app, env, secret), versions) in found.into_iter().zip(versions) {
+        let name = secret.name.clone();
+        let versions = match versions {
+            Ok(versions) => versions,
+            Err(PortError::NotFound { .. }) => continue,
+            Err(err) => {
+                return Observed::from_error(err, &format!("versions of secret {}", name.secret));
+            }
+        };
+        let policy = policies
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, policy)| policy.clone())
+            .unwrap_or_default();
+        let bundle = env == BUNDLE_ENV;
+        let keys = if bundle {
+            versions
+                .iter()
+                .max_by_key(|version| version.name.version.parse::<u64>().unwrap_or(0))
+                .and_then(|newest| bundle_keys(&secret, &newest.name.version))
+        } else {
+            None
+        };
+        out.push(AppSecretView {
+            app,
+            env,
+            bundle,
+            keys,
+            active: versions
+                .iter()
+                .filter(|version| version.state != SecretVersionState::Destroyed)
+                .count(),
+            name,
+            policy,
+        });
+    }
+    Observed::Ok(out)
 }
 
 /// The versions of each database secret, with its policy from `policies`.

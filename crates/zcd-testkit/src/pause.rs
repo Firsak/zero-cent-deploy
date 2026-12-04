@@ -44,4 +44,7 @@ impl Pause for RecordingPause {
     async fn pause(&self, duration: Duration, reason: &str) {
         lock(&self.pauses).push((duration, reason.to_owned()));
     }
+
+    /// Ends at once and is not recorded: a time limit is no wait.
+    async fn time_limit(&self, _duration: Duration) {}
 }
