@@ -28,11 +28,11 @@
 # same way, and passes its path to zcd in ZCD_DIST_BINARY (unless that is already set).
 set -eu
 
-ZCD_VERSION="0.1.1"
+ZCD_VERSION="0.2.0"
 ZCD_REPO="Firsak/zero-cent-deploy"
-ZCD_SHA256_x86_64_unknown_linux_musl="3e3776f35a7c7daceb1b2f1082fe1798f0cab3555e2d6b3a132b68ef77a86dad"
-ZCD_SHA256_x86_64_apple_darwin=""
-ZCD_SHA256_aarch64_apple_darwin=""
+ZCD_SHA256_x86_64_unknown_linux_musl="d5ff1051077b2380292c51d477c86ea7968a748fb0f2661d4ad331b41ea757dd"
+ZCD_SHA256_x86_64_apple_darwin="d8ea7bc9bf30183e7ec5f6034381a5999563a1a24cf209af5bce11354c048b35"
+ZCD_SHA256_aarch64_apple_darwin="d949bffd0958957d0542251d09bb623785c25da21cdb9fadf615c21981655f8d"
 
 die() {
     echo "zcd shim: $*" >&2
