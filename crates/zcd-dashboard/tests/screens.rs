@@ -316,6 +316,35 @@ async fn a_failed_project_search_says_why_in_every_panel() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_email_or_billing_account_in_an_api_error_is_masked_in_every_panel() {
+    let world = World::sample();
+    world.inventory.projects.fail_next(
+        |call| matches!(call, zcd_testkit::ProjectsCall::SearchByLabel { .. }),
+        zcd_core::ports::PortError::PermissionDenied {
+            message: "user:dev@example.com lacks billing.accounts.get on \
+                      billingAccounts/111111-222222-333333"
+                .to_owned(),
+        },
+    );
+    let app = app(FakeBackend::new(world));
+    for route in panels() {
+        if route == DATA[2] {
+            continue;
+        }
+        let (status, body, _) = page(&app, route).await;
+        assert_eq!(status, 200, "{route}");
+        assert!(
+            body.contains(
+                "user:de…@example.com lacks billing.accounts.get on billingAccounts/…-3333"
+            ),
+            "{route}:\n{body}"
+        );
+        assert!(!body.contains("dev@example.com"), "{route}:\n{body}");
+        assert!(!body.contains("111111-222222-333333"), "{route}:\n{body}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn values_from_the_apis_are_escaped_in_fragments() {
     let mut world = World::sample();
     world.inventory.neon = std::mem::take(&mut world.inventory.neon).with_project(

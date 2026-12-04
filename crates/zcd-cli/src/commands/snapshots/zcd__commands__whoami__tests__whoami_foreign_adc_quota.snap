@@ -4,10 +4,10 @@ expression: out
 ---
 zcd debug whoami: from local files and gcloud config only (no token fetched, no API call)
 
-account            dev@example.com
+account            de…@example.com
 token source       ADC (authorized_user, gcloud auth application-default login) at ~/.config/gcloud/application_default_credentials.json
                    if ADC fails: gcloud auth print-access-token
-gcloud account     dev@example.com
+gcloud account     de…@example.com
 credentials env    GOOGLE_APPLICATION_CREDENTIALS is not set
 quota project      zcd-spike-1a2b3c (sent as x-goog-user-project on every request)
 ADC quota project  authors-other-project (in ~/.config/gcloud/application_default_credentials.json; zcd does not send it)

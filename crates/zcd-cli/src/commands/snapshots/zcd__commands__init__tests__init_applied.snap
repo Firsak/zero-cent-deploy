@@ -4,7 +4,7 @@ expression: applied
 ---
    1. done: create project zcd-home-4f2a1c (labels zcd-host=shared, zcd-region=europe-west1)
    2. done: enable 3 API(s): cloudbilling.googleapis.com, cloudresourcemanager.googleapis.com, serviceusage.googleapis.com
-   3. done: link billing account 000000-000000-000000 (EUR)
+   3. done: link billing account …-0000 (EUR)
    4. done: enable 12 API(s): artifactregistry.googleapis.com, billingbudgets.googleapis.com, cloudasset.googleapis.com, firebase.googleapis.com, firebasehosting.googleapis.com, iam.googleapis.com, logging.googleapis.com, monitoring.googleapis.com, pubsub.googleapis.com, run.googleapis.com, secretmanager.googleapis.com, storage.googleapis.com
    5. done: add Firebase to the project
    6. done: create service account zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com

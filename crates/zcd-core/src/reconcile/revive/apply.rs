@@ -440,9 +440,10 @@ impl<'a> Executor<'a> {
         }
         // The project pays again: from here on it is the quota project.
         self.ports.quota.use_project(project);
-        self.out
-            .done
-            .push(format!("linked billing account {account} to {project}"));
+        self.out.done.push(format!(
+            "linked billing account {} to {project}",
+            crate::redact::billing_account(&account)
+        ));
         Ok((account, true))
     }
 

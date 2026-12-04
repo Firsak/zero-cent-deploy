@@ -298,8 +298,21 @@ pub fn protect_command(project: &ProjectId) -> String {
 /// The gcloud command (in backticks) that removes `member` from one binding of `role` on
 /// `project`. A conditional binding is named by its condition: inline when it is plain, else
 /// from a file, because gcloud splits `--condition` at commas and a `'` would end the shell
-/// quoting; the file's lines are shown.
+/// quoting; the file's lines are shown. A person's member is printed masked, so the command
+/// names it `EMAIL` and says where to read it in full.
 pub fn remove_binding_command(
+    project: &ProjectId,
+    member: &str,
+    role: &str,
+    condition: Option<&crate::ports::IamCondition>,
+) -> String {
+    let command = remove_binding_command_for(project, member, role, condition);
+    let note =
+        crate::redact::member_note(member, &format!("gcloud projects get-iam-policy {project}"));
+    format!("{command}{note}")
+}
+
+fn remove_binding_command_for(
     project: &ProjectId,
     member: &str,
     role: &str,
@@ -307,7 +320,7 @@ pub fn remove_binding_command(
 ) -> String {
     let base = format!(
         "gcloud projects remove-iam-policy-binding {project} --member={} --role={role}",
-        single_quoted(member)
+        single_quoted(&crate::redact::member_for_command(member))
     );
     let Some(condition) = condition else {
         return format!("`{base}`");
@@ -1547,6 +1560,30 @@ mod tests {
 
     fn project() -> ProjectId {
         ProjectId::parse("zcd-home-4f2a1c").expect("project")
+    }
+
+    #[test]
+    fn a_removal_command_names_a_person_email_and_says_where_to_read_it() {
+        let person = remove_binding_command(
+            &project(),
+            "user:dev@example.com",
+            "roles/datastore.user",
+            None,
+        );
+        assert_eq!(
+            person,
+            "`gcloud projects remove-iam-policy-binding zcd-home-4f2a1c --member='user:EMAIL' \
+             --role=roles/datastore.user` (EMAIL: the address of user:de…@example.com, in full \
+             in `gcloud projects get-iam-policy zcd-home-4f2a1c`)"
+        );
+        let account = "serviceAccount:zcd-run-1@zcd-home-4f2a1c.iam.gserviceaccount.com";
+        assert_eq!(
+            remove_binding_command(&project(), account, "roles/datastore.user", None),
+            format!(
+                "`gcloud projects remove-iam-policy-binding zcd-home-4f2a1c \
+                 --member='{account}' --role=roles/datastore.user`"
+            )
+        );
     }
 
     #[test]

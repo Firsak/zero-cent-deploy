@@ -9,13 +9,13 @@ OK                docker             found at /usr/bin/docker
 OK                docker buildx      github.com/docker/buildx v0.29.1 a32761aeb3debd39be1eca514af3693af0db334b
 OK                docker registry    docker can log in to us-central1-docker.pkg.dev (kill-switch image) and europe-west1-docker.pkg.dev (app images, default region)
 OK                cgroup             v2 (unified hierarchy)
-OK                gcloud account     dev@example.com
+OK                gcloud account     de…@example.com
 SKIPPED (perm)    ADC                ~/.config/gcloud/application_default_credentials.json: permission denied
 OK                credentials env    GOOGLE_APPLICATION_CREDENTIALS is not set
 SKIPPED (n/a)     ADC quota project  no usable ADC file
-OK                zcd identity       dev@example.com via ADC (authorized_user, gcloud auth application-default login)
-OK                billing accounts   1 open: 000000-000000-000000 "Main" (EUR); 1 closed (ignored)
-SKIPPED (perm)    billing projects   000000-000000-000000: permission denied: The caller does not have permission
-                                     fix: a billing admin of 000000-000000-000000 runs: gcloud billing accounts add-iam-policy-binding 000000-000000-000000 --member=user:dev@example.com --role=roles/billing.viewer
+OK                zcd identity       de…@example.com via ADC (authorized_user, gcloud auth application-default login)
+OK                billing accounts   1 open: …-0000 (EUR); 1 closed (ignored)
+SKIPPED (perm)    billing projects   …-0000: permission denied: The caller does not have permission
+                                     fix: a billing admin of …-0000 runs: gcloud billing accounts add-iam-policy-binding ACCOUNT_ID --member=user:EMAIL --role=roles/billing.viewer (ACCOUNT_ID: the full ID of …-0000, see `gcloud billing accounts list`; EMAIL: de…@example.com in full, see `gcloud config get-value account`)
 
 9 OK, 0 WARN, 0 ERROR, 3 SKIPPED

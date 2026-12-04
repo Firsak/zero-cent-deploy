@@ -2,7 +2,7 @@
 source: crates/zcd-cli/src/commands/init.rs
 expression: out
 ---
-zcd init: project zcd-home-4f2a1c (new), services region europe-west1, billing account 000000-000000-000000 (EUR)
+zcd init: project zcd-home-4f2a1c (new), services region europe-west1, billing account …-0000 (EUR)
 kill-switch image: us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/killswitch:src-454719161739
 zcd binary for CI: zcd 0.0.1-alpha.1 x86_64-unknown-linux-musl (sha256 929b649480e9)
 
@@ -13,7 +13,7 @@ traffic tripwire: on at 10 % of the budget per hour (a spend rate of 0.1 or more
 34 changes:
    1. create project zcd-home-4f2a1c (labels zcd-host=shared, zcd-region=europe-west1)
    2. enable 3 API(s): cloudbilling.googleapis.com, cloudresourcemanager.googleapis.com, serviceusage.googleapis.com
-   3. link billing account 000000-000000-000000 (EUR)
+   3. link billing account …-0000 (EUR)
    4. enable 12 API(s): artifactregistry.googleapis.com, billingbudgets.googleapis.com, cloudasset.googleapis.com, firebase.googleapis.com, firebasehosting.googleapis.com, iam.googleapis.com, logging.googleapis.com, monitoring.googleapis.com, pubsub.googleapis.com, run.googleapis.com, secretmanager.googleapis.com, storage.googleapis.com
    5. add Firebase to the project
    6. create service account zcd-killswitch@zcd-home-4f2a1c.iam.gserviceaccount.com

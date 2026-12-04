@@ -123,7 +123,8 @@ pub fn standalone(panel: PanelId, now: SystemTime, zone: &TimeZone, fragment: &s
     page(screen, now, zone, &body, false)
 }
 
-/// The fragment of `panel`: its age line, then its data from the shared results.
+/// The fragment of `panel`: its age line, then its data from the shared results, e-mails and
+/// billing account IDs masked.
 pub async fn fragment(reader: &Arc<Reader>, panel: PanelId) -> String {
     let now = reader.backend().now();
     let (body, freshness) = match panel {
@@ -173,5 +174,9 @@ pub async fn fragment(reader: &Arc<Reader>, panel: PanelId) -> String {
             (body, shown.freshness)
         }
     };
-    html::freshness(freshness.as_ref(), &reader.backend().time_zone()) + &body
+    // Findings and error texts may quote an e-mail or a billing account ID: masked, like all
+    // zcd output (a screenshot of the page travels too).
+    zcd_core::redact::text(
+        &(html::freshness(freshness.as_ref(), &reader.backend().time_zone()) + &body),
+    )
 }

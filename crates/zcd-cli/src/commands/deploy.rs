@@ -50,6 +50,7 @@ use zcd_core::reconcile::deploy::{
     AuditFinding, Caller, DeployError, DeployOutcome, DeployPorts, DeployReport, DeployRequest,
     DeploySpec, EmbeddedAudit, RulesAudit, Trigger, Variant, apply_deploy, deploy,
 };
+use zcd_core::redact;
 use zcd_core::store::DirRepo;
 use zcd_ext::ReqwestProbe;
 use zcd_gcp::{
@@ -202,7 +203,8 @@ fn refuse_password_destination(path: Option<&Path>, alternative: &str) -> Result
 /// Writes `text` (which shows a password) to `writer`. Any failure, a closed pipe included, is
 /// an error that says the password was not shown and how to get a new one.
 fn write_shown(writer: &mut dyn std::io::Write, text: &str) -> Result<(), String> {
-    writeln!(writer, "{text}")
+    // The password alphabet has no `@` and no `-`: masking never touches the password.
+    writeln!(writer, "{}", redact::text(text))
         .and_then(|()| writer.flush())
         .map_err(|err| {
             format!(
@@ -717,7 +719,7 @@ pub fn render_dockerize(generated: &Generated, stored: &StoredPlan) -> String {
 
 /// Prints `zcd: <message>` and returns the deploy exit code (20/21 from the guard, else 1).
 fn refuse(err: &DeployError, out: PasswordOut, path: Option<&Path>) -> ExitCode {
-    eprintln!("zcd: {}", failure_text(err, out, path));
+    crate::note(failure_text(err, out, path));
     ExitCode::from(err.exit_code())
 }
 

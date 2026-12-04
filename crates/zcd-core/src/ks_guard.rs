@@ -326,10 +326,10 @@ pub fn describe_rebuilt(state: &KsState) -> String {
                 intent.services.len(),
                 intent.sites.len(),
                 intent.vms.len(),
-                intent
-                    .billing_account
-                    .as_deref()
-                    .unwrap_or("unknown (no unlink before a fresh intent record)")
+                intent.billing_account.as_deref().map_or_else(
+                    || "unknown (no unlink before a fresh intent record)".to_owned(),
+                    crate::redact::billing_account
+                )
             );
             for (service, ingress) in &intent.services {
                 let prior = match ingress {
@@ -361,7 +361,7 @@ pub fn describe_rebuilt(state: &KsState) -> String {
         "hard stop: {} (consent {})",
         state.hard_stop.mode.label(),
         match (&state.hard_stop.consented_by, &state.hard_stop.consented_at) {
-            (Some(by), Some(at)) => format!("by {by} at {at}"),
+            (Some(by), Some(at)) => format!("by {} at {at}", crate::redact::email(by)),
             _ => "unknown: rebuilt from the zcd-hard-stop label".to_owned(),
         }
     );

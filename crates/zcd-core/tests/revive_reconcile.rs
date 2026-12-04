@@ -1053,18 +1053,28 @@ fn unlinked_billing_with_several_open_accounts_lists_them() {
         .plan(&request(None, false), at("2026-11-21T09:00:00Z"))
         .expect_err("ambiguous");
     let text = err.to_string();
+    // The IDs are masked: the last four characters tell them apart.
+    assert!(text.contains("…-0000, …-1111"), "{text}");
     assert!(
-        text.contains("000000-000000-000000, 111111-111111-111111"),
+        text.contains("the kill switch recorded …-0000 before unlinking"),
         "{text}"
     );
-    assert!(
-        text.contains("the kill switch recorded 000000-000000-000000 before unlinking"),
-        "{text}"
-    );
+    assert!(!text.contains(ACCOUNT), "{text}");
 
-    // --billing-account picks one; a different account than recorded is a warning.
+    // An end that no open account has is refused before anything is planned.
+    let unknown = ReviveRequest {
+        billing_account: Some(BillingAccountId("…-2222".into())),
+        ..request(None, false)
+    };
+    let err = world
+        .plan(&unknown, at("2026-11-21T09:00:00Z"))
+        .expect_err("unknown suffix");
+    assert!(err.to_string().contains("ends with `…-2222`"), "{err}");
+
+    // --billing-account picks one by the end zcd printed; a different account than recorded is
+    // a warning.
     let pick = ReviveRequest {
-        billing_account: Some(BillingAccountId("111111-111111-111111".into())),
+        billing_account: Some(BillingAccountId("…-1111".into())),
         ..request(None, false)
     };
     let now = at("2026-11-21T09:00:00Z");
@@ -1083,9 +1093,124 @@ fn unlinked_billing_with_several_open_accounts_lists_them() {
         applied
             .warnings
             .iter()
-            .any(|w| w.contains("111111-111111-111111")),
+            .any(|w| w.contains("billing account …-1111 is not the one")),
         "{applied:?}"
     );
+}
+
+#[test]
+fn the_link_step_shows_the_account_masked_and_without_its_display_name() {
+    let world = World::tripped100_unlinked();
+    let plan = world
+        .plan(&request(None, false), at("2026-11-21T09:00:00Z"))
+        .expect("plan");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    let line = spec.describe(&spec.changes[0]);
+    assert_eq!(
+        line,
+        format!("link billing account …-0000 to project {PROJECT} (step 1)")
+    );
+}
+
+#[test]
+fn without_the_account_list_a_short_form_names_the_recorded_account() {
+    let world = World::tripped100_unlinked();
+    let denied = || PortError::PermissionDenied {
+        message: "billing.accounts.list".into(),
+    };
+    let now = at("2026-11-21T09:00:00Z");
+    world.billing.fail_next(
+        |call| matches!(call, BillingCall::ListBillingAccounts),
+        denied(),
+    );
+    let recorded = ReviveRequest {
+        billing_account: Some(BillingAccountId("…-0000".into())),
+        ..request(None, false)
+    };
+    let plan = world.plan(&recorded, now).expect("plan");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    assert_eq!(spec.link_billing.as_deref(), Some(ACCOUNT));
+    // Another end cannot be checked: the full ID is needed, and still accepted.
+    world.billing.fail_next(
+        |call| matches!(call, BillingCall::ListBillingAccounts),
+        denied(),
+    );
+    let other = ReviveRequest {
+        billing_account: Some(BillingAccountId("…-3333".into())),
+        ..request(None, false)
+    };
+    let err = world
+        .plan(&other, now)
+        .expect_err("needs the full ID")
+        .to_string();
+    assert!(err.contains("cannot list your billing accounts"), "{err}");
+    assert!(err.contains("pass the full ID"), "{err}");
+    world.billing.fail_next(
+        |call| matches!(call, BillingCall::ListBillingAccounts),
+        denied(),
+    );
+    let full = ReviveRequest {
+        billing_account: Some(BillingAccountId("111111-222222-333333".into())),
+        ..request(None, false)
+    };
+    let plan = world.plan(&full, now).expect("plan");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    assert_eq!(spec.link_billing.as_deref(), Some("111111-222222-333333"));
+    // Typed in lower case: taken in upper case, as Google spells it, so that an error quoting
+    // it is masked.
+    world.billing.fail_next(
+        |call| matches!(call, BillingCall::ListBillingAccounts),
+        denied(),
+    );
+    let lower = ReviveRequest {
+        billing_account: Some(BillingAccountId("01ab23-45cd67-89ef01".into())),
+        ..request(None, false)
+    };
+    let plan = world.plan(&lower, now).expect("plan");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    assert_eq!(spec.link_billing.as_deref(), Some("01AB23-45CD67-89EF01"));
+}
+
+#[test]
+fn a_short_form_with_no_open_account_says_so() {
+    let world = World::tripped100_unlinked();
+    let world = World {
+        billing: FakeBilling::new(),
+        ..world
+    };
+    let pick = ReviveRequest {
+        billing_account: Some(BillingAccountId("…-0000".into())),
+        ..request(None, false)
+    };
+    let err = world
+        .plan(&pick, at("2026-11-21T09:00:00Z"))
+        .expect_err("no open account")
+        .to_string();
+    assert!(
+        err.contains("no open billing account is visible to you"),
+        "{err}"
+    );
+    assert!(!err.contains("cannot list"), "{err}");
+    // A full ID is trusted on an empty list, as before: the link call decides.
+    let full = ReviveRequest {
+        billing_account: Some(BillingAccountId("111111-222222-333333".into())),
+        ..request(None, false)
+    };
+    let plan = world
+        .plan(&full, at("2026-11-21T09:00:00Z"))
+        .expect("trusted");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    assert_eq!(spec.link_billing.as_deref(), Some("111111-222222-333333"));
 }
 
 #[test]
@@ -1811,7 +1936,7 @@ fn a_budgets_error_after_linking_says_billing_is_linked_and_a_rerun_continues() 
     assert!(text.contains("403 billing.budgets.list"), "{text}");
     assert!(
         text.contains(&format!(
-            "Billing account {ACCOUNT} is now linked to {PROJECT}"
+            "Billing account …-0000 is now linked to {PROJECT}"
         )),
         "{text}"
     );
@@ -2686,7 +2811,7 @@ fn a_link_that_never_reaches_storage_says_billing_is_linked_and_propagating() {
     );
     assert!(
         text.contains(&format!(
-            "Billing account {ACCOUNT} is now linked to {PROJECT}"
+            "Billing account …-0000 is now linked to {PROJECT}"
         )),
         "{text}"
     );

@@ -12,7 +12,7 @@ pub struct TokioPause;
 #[async_trait]
 impl Pause for TokioPause {
     async fn pause(&self, duration: Duration, reason: &str) {
-        eprintln!("zcd: {reason}");
+        crate::note(reason);
         tokio::time::sleep(duration).await;
     }
 

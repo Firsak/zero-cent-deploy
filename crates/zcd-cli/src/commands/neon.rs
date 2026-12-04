@@ -45,6 +45,7 @@ use zcd_core::reconcile::neon_key::{
     FoundNeonKey, NEON_KEY_SECRET, NeonKeyError, check_key_project, find_neon_key,
     neon_key_candidates, neon_key_versions, store_neon_key,
 };
+use zcd_core::redact;
 use zcd_ext::neon::KEY_ENV;
 use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::{GcpClient, IamRest, NetworkPolicy, ProjectsRest, QuotaProject, SecretsRest};
@@ -330,9 +331,9 @@ pub async fn command_key(
     })
     .await?;
     if let Some((_, KeySource::SecretManager { project, others })) = &found {
-        eprintln!("zcd: {}", key_source_note(project));
+        crate::note(key_source_note(project));
         if !others.is_empty() {
-            eprintln!("zcd: {}", several_keys(project, others));
+            crate::note(several_keys(project, others));
         }
     }
     Ok(found.map(|(key, _)| key))
@@ -428,7 +429,7 @@ pub async fn listing_key(network: NetworkPolicy, preferred: Option<&ProjectId>) 
     )
     .await;
     for note in notes {
-        eprintln!("zcd: {note}");
+        crate::note(note);
     }
     key
 }
@@ -555,7 +556,7 @@ pub async fn login_to_secret_manager(
     let counted = secret_versions_in_zcd_projects(projects, secrets, project).await;
     let replaced = neon_key_versions(secrets, project).await;
     // Informs only: a full free tier is no reason to refuse.
-    let _ = writeln!(note, "{}", versions_note(&counted, replaced));
+    let _ = writeln!(note, "{}", redact::text(&versions_note(&counted, replaced)));
     let _ = note.flush();
     let value = SecretValue::new(key.expose().as_bytes());
     let stored = store_neon_key(secrets, project, &value)

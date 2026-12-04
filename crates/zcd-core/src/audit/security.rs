@@ -13,6 +13,7 @@ use crate::reconcile::init::ROLE_SA_USER;
 use crate::reconcile::neon::{app_runtime_account, app_runtime_member, killswitch_member};
 use crate::reconcile::neon_key::NEON_KEY_SECRET;
 use crate::reconcile::schedule::ROLE_SECRET_ACCESSOR;
+use crate::redact;
 
 use super::snapshot::Snapshot;
 use super::{Checked, Finding, Outcome, Profile, RuleId, Severity, SkipReason};
@@ -303,8 +304,18 @@ pub(super) fn neon_key_secret(snapshot: &Snapshot) -> Checked {
                         ),
                         format!(
                             "gcloud secrets remove-iam-policy-binding {} --member={} --role={} \
-                             --project {}",
-                            name.secret, member.0, binding.role, name.project
+                             --project {}{}",
+                            name.secret,
+                            redact::member_for_command(&member.0),
+                            binding.role,
+                            name.project,
+                            redact::member_note(
+                                &member.0,
+                                &format!(
+                                    "gcloud secrets get-iam-policy {} --project {}",
+                                    name.secret, name.project
+                                )
+                            )
                         ),
                     )
                 })
@@ -665,8 +676,17 @@ fn app_account_findings(
                 ),
                 &format!(
                     "gcloud iam service-accounts remove-iam-policy-binding {email} --member={} \
-                     --role={} --project {}",
-                    member.0, binding.role, snapshot.project
+                     --role={} --project {}{}",
+                    redact::member_for_command(&member.0),
+                    binding.role,
+                    snapshot.project,
+                    redact::member_note(
+                        &member.0,
+                        &format!(
+                            "gcloud iam service-accounts get-iam-policy {email} --project {}",
+                            snapshot.project
+                        )
+                    )
                 ),
             ));
         }
@@ -953,6 +973,31 @@ mod tests {
             "{}",
             findings[0].fix
         );
+        // A service account stays whole in the command and needs no note.
+        assert!(
+            findings[0].fix.contains(&format!("--member={reader} "))
+                && !findings[0].fix.contains("EMAIL"),
+            "{}",
+            findings[0].fix
+        );
+        // A person is masked everywhere zcd prints, so the command names `user:EMAIL` and says
+        // where to read the address in full.
+        snapshot.secrets = Observed::Ok(vec![(
+            name.clone(),
+            private_policy(
+                "roles/secretmanager.secretAccessor",
+                "user:someone@example.com",
+            ),
+        )]);
+        let fix = &assert_findings(RuleId::NeonKeySecret, &snapshot, 1)[0].fix;
+        assert!(
+            fix.contains("--member=user:EMAIL --role=roles/secretmanager.secretAccessor")
+                && fix.contains(
+                    "(EMAIL: the address of user:so…@example.com, in full in `gcloud secrets \
+                     get-iam-policy zcd-neon-api-key --project "
+                ),
+            "{fix}"
+        );
         snapshot.secrets = Observed::Denied("secretmanager.secrets.getIamPolicy".into());
         assert_skipped_perm(RuleId::NeonKeySecret, &snapshot);
     }
@@ -1126,6 +1171,15 @@ mod tests {
             findings[0]
                 .fix
                 .starts_with("gcloud iam service-accounts remove-iam-policy-binding")
+        );
+        assert!(
+            findings[0].fix.contains("--member=user:EMAIL --role")
+                && findings[0].fix.contains(
+                    "(EMAIL: the address of user:so…@example.com, in full in `gcloud iam \
+                     service-accounts get-iam-policy "
+                ),
+            "{}",
+            findings[0].fix
         );
 
         // Missing, or not zcd's.

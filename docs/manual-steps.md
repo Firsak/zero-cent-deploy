@@ -21,7 +21,8 @@ Install gcloud and docker with buildx, and run the three `gcloud auth` commands 
 ## 2. Create a billing account
 
 Create one with a payment method in the Google Cloud console. If you have several open accounts, pass
-`zcd init --billing-account <id>`.
+`zcd init --billing-account <id>`: the full ID, or its last four characters as zcd prints it (zcd shows
+billing account IDs masked, as `…-3C4D`).
 
 ## 3. Mind the project-link quota
 

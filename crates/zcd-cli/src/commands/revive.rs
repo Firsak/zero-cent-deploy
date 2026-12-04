@@ -395,6 +395,52 @@ mod tests {
     }
 
     #[test]
+    fn an_unlinked_project_shows_billing_accounts_masked_in_the_plan_and_errors() {
+        let account = |id: &str| BillingAccount {
+            id: BillingAccountId(id.into()),
+            display_name: "My Billing Account".into(),
+            open: true,
+            currency_code: "EUR".into(),
+        };
+        let unlinked = BillingInfo {
+            project: project(),
+            account: None,
+            enabled: false,
+        };
+        let mut apis = fakes(TRIPPED50);
+        apis.billing = Arc::new(
+            FakeBilling::new()
+                .with_account(account("000000-000000-000000"))
+                .with_link(unlinked.clone()),
+        );
+        let store = MemoryPlanStore::new();
+        let out = block_on(plan(&apis, &request(None), &store, at(T0))).expect("plan");
+        assert!(
+            out.contains("link billing account …-0000 to project"),
+            "{out}"
+        );
+        assert!(!out.contains("000000-000000-000000"), "{out}");
+        assert!(!out.contains("My Billing Account"), "{out}");
+
+        apis.billing = Arc::new(
+            FakeBilling::new()
+                .with_account(account("000000-000000-000000"))
+                .with_account(account("111111-222222-333333"))
+                .with_link(unlinked),
+        );
+        let err = block_on(plan(&apis, &request(None), &store, at(T0)))
+            .expect_err("several accounts")
+            .to_string();
+        assert!(err.contains("…-0000, …-3333"), "{err}");
+        assert!(
+            !err.contains("000000-000000-000000")
+                && !err.contains("111111-222222")
+                && !err.contains("My Billing Account"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn tripped_project_prints_the_revive_plan_with_its_id() {
         let apis = fakes(TRIPPED50);
         let store = MemoryPlanStore::new();

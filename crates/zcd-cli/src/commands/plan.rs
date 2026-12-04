@@ -30,7 +30,9 @@ pub fn show(id: &str, store: &dyn PlanStore, now: SystemTime) -> Result<String, 
     let id = PlanId::parse(id).map_err(|err| err.to_string())?;
     let plan = load_plan(store, &id).map_err(|err| err.to_string())?;
     check_lifetime(&id, &plan, now).map_err(|err| err.to_string())?;
-    Ok(render(&id, &plan, now))
+    // The consent hook shows this text in the chat: no full e-mail or billing account ID, even
+    // from a plan file an older zcd wrote.
+    Ok(zcd_core::redact::text(&render(&id, &plan, now)))
 }
 
 /// The short form of a plan id: its first 8 and last 4 hex characters.
@@ -557,6 +559,29 @@ mod tests {
             )
         );
         assert_eq!(down_summary(&[]), None);
+    }
+
+    #[test]
+    fn plan_show_masks_a_persons_member_and_a_billing_account_from_the_plan_file() {
+        // The plan file keeps full values (an older zcd wrote them into step texts too): what
+        // the consent hook puts in the chat does not.
+        let PlanBody::Down(mut spec) = down_body() else {
+            panic!("down");
+        };
+        spec.changes.push(DownChange::RemoveDataAccess {
+            member: "user:dev@example.com".into(),
+            roles: vec!["roles/datastore.user".into()],
+        });
+        spec.app = "billing-000000-000000-000000".into();
+        let store = MemoryPlanStore::new();
+        let plan = stored(&store, PlanBody::Down(spec));
+        let bytes = String::from_utf8(store.plan_bytes(&plan.id).expect("stored")).expect("utf-8");
+        assert!(bytes.contains("user:dev@example.com"), "the file keeps it");
+        let out = show(plan.id.as_str(), &store, at(T0 + 60)).expect("summary");
+        assert!(out.contains("remove user:de…@example.com from"), "{out}");
+        assert!(out.contains("billing-…-0000"), "{out}");
+        assert!(!out.contains("dev@example.com"), "{out}");
+        assert!(!out.contains("000000-000000-000000"), "{out}");
     }
 
     #[test]

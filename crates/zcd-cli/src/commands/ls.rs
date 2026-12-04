@@ -372,11 +372,15 @@ pub async fn ls(
     now: SystemTime,
 ) -> Result<LsOutput, String> {
     let inventory = collect(ports, args.project.as_ref(), now).await;
+    // IAM members and Google errors in the inventory may name a person or a billing account:
+    // masked in the table, and string by string in JSON.
     let text = if args.json {
-        serde_json::to_string_pretty(&inventory)
-            .map_err(|err| format!("cannot encode the inventory: {err}"))?
+        zcd_core::redact::json_text(
+            &serde_json::to_string_pretty(&inventory)
+                .map_err(|err| format!("cannot encode the inventory: {err}"))?,
+        )
     } else {
-        render(&inventory)
+        zcd_core::redact::text(&render(&inventory))
     };
     Ok(LsOutput {
         text,
@@ -569,6 +573,47 @@ mod tests {
         let output = ls_text(ports, None, false);
         assert!(!output.fails, "something was read: exit 0");
         insta::assert_snapshot!("ls_partial", output.text);
+    }
+
+    #[test]
+    fn an_email_or_billing_account_in_a_google_error_is_masked_in_the_table_and_json() {
+        // After `\n` in JSON text a value is easy to miss; JSON values are masked one by one.
+        let message = "user:dev@example.com lacks run.services.list\nbillingAccounts/\
+                       000000-000000-000000\nab@example.com";
+        for json in [false, true] {
+            let fakes = InventoryFakes::two_projects();
+            fakes.run.fail_next(
+                |call| matches!(call, RunCall::ListServices(p) if p.as_str() == ISOLATED),
+                PortError::PermissionDenied {
+                    message: message.into(),
+                },
+            );
+            let output = ls_text(fakes.ports(false), None, json);
+            for full in ["dev@example.com", "000000-000000-000000", "ab@example.com"] {
+                assert!(!output.text.contains(full), "{full}:\n{}", output.text);
+            }
+            if json {
+                let value: serde_json::Value =
+                    serde_json::from_str(&output.text).expect("valid JSON");
+                let warning = value["warnings"]
+                    .as_array()
+                    .expect("warnings")
+                    .iter()
+                    .find_map(|w| w["message"].as_str().filter(|m| m.contains("lacks")))
+                    .expect("the warning");
+                assert!(
+                    warning.contains("user:de…@example.com lacks")
+                        && warning.contains("billingAccounts/…-0000\n…@example.com"),
+                    "{warning}"
+                );
+            } else {
+                assert!(
+                    output.text.contains("user:de…@example.com lacks"),
+                    "{}",
+                    output.text
+                );
+            }
+        }
     }
 
     #[test]

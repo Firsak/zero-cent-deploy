@@ -411,8 +411,10 @@ pub fn render_plan(plan: &InitPlan, from_env: Option<&Path>) -> String {
     // Writing to a String cannot fail.
     let _ = writeln!(
         out,
-        "{command}: project {} ({state}), services region {}, billing account {} ({})",
-        spec.project, spec.region, spec.billing_account, spec.currency
+        "{command}: project {} ({state}), services region {}, billing account {}",
+        spec.project,
+        spec.region,
+        spec.billing_text(&spec.billing_account)
     );
     let _ = writeln!(
         out,

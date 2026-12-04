@@ -709,7 +709,12 @@ pub async fn set(
     let check = check_set(ports, target, accept_cost)
         .await
         .map_err(|err| format!("{err}"))?;
-    let _ = write!(note, "{}", render_check(target, &check));
+    // `note` is the terminal: masked like every other output.
+    let _ = write!(
+        note,
+        "{}",
+        zcd_core::redact::text(&render_check(target, &check))
+    );
     let _ = note.flush();
     let value = value()?;
     set_with(ports, target, accept_cost, &check, &value)

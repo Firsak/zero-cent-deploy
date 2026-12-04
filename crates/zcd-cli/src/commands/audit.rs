@@ -377,14 +377,22 @@ pub async fn audit(
     let mut input = AuditInput::new(project, args.profile(), now);
     input.local = local;
     let report = run_audit(ports, &input).await;
-    let fails = report.fails(args.fail_on());
+    output(&report, args)
+}
+
+/// The report as `zcd audit` prints it (table or JSON). Findings quote IAM members
+/// (`user:<e-mail>`) and Google errors: masked in the table, and string by string in JSON.
+fn output(report: &AuditReport, args: &AuditArgs) -> Result<AuditOutput, String> {
+    let encode = |err: serde_json::Error| format!("cannot encode the report: {err}");
     let text = if args.json {
-        serde_json::to_string_pretty(&report)
-            .map_err(|err| format!("cannot encode the report: {err}"))?
+        zcd_core::redact::json_text(&serde_json::to_string_pretty(report).map_err(encode)?)
     } else {
-        render(&report, args.fail_on())
+        zcd_core::redact::text(&render(report, args.fail_on()))
     };
-    Ok(AuditOutput { text, fails })
+    Ok(AuditOutput {
+        text,
+        fails: report.fails(args.fail_on()),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -600,6 +608,44 @@ mod tests {
             project: project_id(),
             profile: Profile::Ci,
             results,
+        }
+    }
+
+    #[test]
+    fn a_persons_member_and_a_billing_account_are_masked_in_the_table_and_json() {
+        let report = report(vec![RuleResult {
+            rule: RuleId::NeonKeySecret,
+            severity: Severity::Error,
+            outcome: Outcome::Findings {
+                findings: vec![Finding::new(
+                    RuleId::NeonKeySecret,
+                    "secret zcd-neon-api-key",
+                    "user:dev@example.com has roles/secretmanager.secretAccessor\n\
+                     ab@example.com, budget of billingAccounts/000000-000000-000000",
+                    "remove it",
+                )],
+            },
+        }]);
+        for json in [false, true] {
+            let output =
+                output(&report, &args(ProfileArg::Ci, FailOnArg::Error, json)).expect("output");
+            for full in ["dev@example.com", "ab@example.com", "000000-000000-000000"] {
+                assert!(!output.text.contains(full), "{full}:\n{}", output.text);
+            }
+            assert!(
+                output.text.contains("user:de…@example.com has"),
+                "{}",
+                output.text
+            );
+            if json {
+                let value: serde_json::Value =
+                    serde_json::from_str(&output.text).expect("valid JSON");
+                assert!(
+                    value
+                        .to_string()
+                        .contains("\\n…@example.com, budget of billingAccounts/…-0000")
+                );
+            }
         }
     }
 

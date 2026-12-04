@@ -39,6 +39,7 @@ use zcd_core::reconcile::init::{
     BUDGET_TOPIC, HOST_SHARED, LABEL_HOST, LABEL_PURPOSE, QuotaScope, budget_display_name,
 };
 use zcd_core::reconcile::revive::{billing_info_own_quota, history};
+use zcd_core::redact;
 use zcd_gcp::{
     BillingRest, BudgetsRest, MonitoringRest, NetworkPolicy, ProjectsRest, PubSubRest, RunRest,
     StorageRest,
@@ -739,7 +740,11 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
     let info = info.map_err(|err| format!("cannot read the billing of {id}: {err}"))?;
     let account = match (&info.account, info.enabled) {
         (Some(account), true) => {
-            let _ = writeln!(out, "billing: linked to {} (enabled)", account.0);
+            let _ = writeln!(
+                out,
+                "billing: linked to {} (enabled)",
+                redact::billing_account(&account.0)
+            );
             Some(account.clone())
         }
         (account, _) => {
@@ -748,7 +753,7 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
                 "billing: NOT linked{}",
                 account
                     .as_ref()
-                    .map(|a| format!(" (account {}, disabled)", a.0))
+                    .map(|a| format!(" (account {}, disabled)", redact::billing_account(&a.0)))
                     .unwrap_or_default()
             );
             warnings.push(format!(
@@ -762,7 +767,7 @@ pub async fn status(ports: KsPorts<'_>, requested: Option<&ProjectId>) -> Result
     // Hard stop (the state object is the authority).
     if let Some(state) = &state {
         let consent = match (&state.hard_stop.consented_by, &state.hard_stop.consented_at) {
-            (Some(by), Some(at)) => format!(" (consent by {by} at {at})"),
+            (Some(by), Some(at)) => format!(" (consent by {} at {at})", redact::email(by)),
             _ => String::new(),
         };
         let _ = writeln!(out, "hard stop: {}{consent}", state.hard_stop.mode.label());

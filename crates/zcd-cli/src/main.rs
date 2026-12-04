@@ -19,6 +19,7 @@ use zcd_core::killswitch_image::KillswitchSources;
 use zcd_core::ks_state::TripLevel;
 use zcd_core::ports::{BillingAccountId, ProjectId};
 use zcd_core::reconcile::init::InitRequest;
+use zcd_core::redact;
 use zcd_core::store::DirPlanStore;
 use zcd_gcp::NetworkPolicy;
 
@@ -247,7 +248,8 @@ struct InitArgs {
     /// Use (or create) exactly this project instead of the one labelled zcd-host=shared.
     #[arg(long, value_parser = ProjectId::parse)]
     project: Option<ProjectId>,
-    /// Billing account to link, e.g. 012345-6789AB-CDEF01 (default: your only open account).
+    /// Billing account to link: its full ID, or its last 4 characters as zcd prints it
+    /// (`…-EF01`) (default: your only open account).
     #[arg(long)]
     billing_account: Option<String>,
     /// Region of app services (default: the project's zcd-region label, else europe-west1).
@@ -289,7 +291,8 @@ struct ReviveArgs {
     /// The zcd project whose kill switch tripped (sent as x-goog-user-project once billed).
     #[arg(long, value_parser = ProjectId::parse)]
     project: ProjectId,
-    /// Billing account to link if the hard stop unlinked it (default: your only open account).
+    /// Billing account to link if the hard stop unlinked it: its full ID, or its last 4
+    /// characters as zcd prints it (default: your only open account).
     #[arg(long)]
     billing_account: Option<String>,
     /// Raise the budget to AMOUNT instead of re-arming relative to today's spend. Refused
@@ -441,7 +444,21 @@ struct ProjectArgs {
 
 fn main() -> ExitCode {
     // Parsing handles --help/--version and rejects unknown arguments with exit code 2.
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // --help and --version: printed to stdout, exit 0.
+        Err(err) if !err.use_stderr() => err.exit(),
+        Err(err) => {
+            // The message may echo an argument (a billing account ID, an e-mail): masked, in
+            // clap's colours where the terminal takes them.
+            let _ = write!(
+                anstream::stderr(),
+                "{}",
+                mask_styled(&err.render().ansi().to_string())
+            );
+            return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
+        }
+    };
     match cli.command {
         Some(Command::Schema) => print_stdout(&zcd_core::manifest::json_schema_pretty()),
         Some(Command::Doctor(DoctorArgs {
@@ -502,15 +519,26 @@ fn main() -> ExitCode {
     }
 }
 
+/// Writes `zcd: <message>` and a newline to `writer`, e-mails and billing account IDs masked
+/// (a Google error quotes them): the form of every line zcd itself writes to stderr.
+fn write_note(writer: &mut dyn Write, message: &dyn std::fmt::Display) {
+    let _ = writeln!(writer, "zcd: {}", redact::text(&message.to_string()));
+}
+
+/// Prints `zcd: <message>` to stderr, masked ([`write_note`]).
+pub(crate) fn note(message: impl std::fmt::Display) {
+    write_note(&mut io::stderr().lock(), &message);
+}
+
 /// Prints `zcd: <message>` to stderr and returns exit code 1.
 fn fail(message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("zcd: {message}");
+    note(message);
     ExitCode::FAILURE
 }
 
 /// Prints `zcd: <message>` to stderr and returns `code` (20/21 for the kill-switch guard).
 fn fail_with(code: u8, message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("zcd: {message}");
+    note(message);
     ExitCode::from(code)
 }
 
@@ -1048,21 +1076,104 @@ fn block_on<F: Future>(future: F) -> Option<F::Output> {
     {
         Ok(runtime) => Some(runtime.block_on(future)),
         Err(err) => {
-            eprintln!("zcd: cannot start the async runtime: {err}");
+            note(format!("cannot start the async runtime: {err}"));
             None
         }
     }
 }
 
-/// Writes `text` and a newline to stdout. A closed pipe (`zcd schema | head`) is not an error.
+/// Writes `text` and a newline to stdout ([`write_text`]). A closed pipe (`zcd schema | head`)
+/// is not an error.
 fn print_stdout(text: &str) -> ExitCode {
-    let mut stdout = io::stdout().lock();
-    match writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+    match write_text(&mut io::stdout().lock(), text) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("zcd: cannot write to stdout: {err}");
-            ExitCode::FAILURE
+        Err(err) => fail(format!("cannot write to stdout: {err}")),
+    }
+}
+
+/// `styled` (text with ANSI colour sequences) masked piece by piece, so that masking never
+/// takes a colour sequence for part of an address and the sequences stay intact. It echoes
+/// what the user typed: a billing account ID is masked in any letter case
+/// ([`redact::typed_text`]).
+fn mask_styled(styled: &str) -> String {
+    let mut out = String::with_capacity(styled.len());
+    let mut rest = styled;
+    while let Some(start) = rest.find('\x1b') {
+        out.push_str(&redact::typed_text(&rest[..start]));
+        // `ESC [ … <letter>`: copied as is.
+        let sequence = rest[start..]
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| c.is_ascii_alphabetic() && *c != '[')
+            .map_or(rest.len() - start, |(end, c)| end + c.len_utf8());
+        out.push_str(&rest[start..start + sequence]);
+        rest = &rest[start + sequence..];
+    }
+    out.push_str(&redact::typed_text(rest));
+    out
+}
+
+/// Writes `text` and a newline to `writer`, e-mails and billing account IDs masked: every
+/// command's output passes here.
+fn write_text(writer: &mut dyn Write, text: &str) -> io::Result<()> {
+    writeln!(writer, "{}", redact::text(text))?;
+    writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixtures' account: never printed in full.
+    const FULL: [&str; 2] = ["dev@example.com", "000000-000000-000000"];
+
+    #[test]
+    fn every_stdout_text_is_masked() {
+        let mut out = Vec::new();
+        write_text(
+            &mut out,
+            "account dev@example.com\nbilling account 000000-000000-000000",
+        )
+        .expect("write");
+        let out = String::from_utf8(out).expect("utf-8");
+        assert_eq!(out, "account de…@example.com\nbilling account …-0000\n");
+        for full in FULL {
+            assert!(!out.contains(full), "{out}");
         }
+    }
+
+    #[test]
+    fn a_usage_error_is_masked_and_keeps_its_colours() {
+        let styled = "\x1b[1m\x1b[31merror:\x1b[0m unexpected argument \
+                      '\x1b[33m000000-000000-000000\x1b[0m' (\x1b[33mdev@example.com\x1b[0m)";
+        assert_eq!(
+            mask_styled(styled),
+            "\x1b[1m\x1b[31merror:\x1b[0m unexpected argument '\x1b[33m…-0000\x1b[0m' \
+             (\x1b[33mde…@example.com\x1b[0m)"
+        );
+        // A real clap error: the argument comes back masked.
+        let err = Cli::try_parse_from(["zcd", "init", "000000-000000-000000", "dev@example.com"])
+            .expect_err("unexpected argument");
+        assert_eq!(err.exit_code(), 2);
+        let shown = mask_styled(&err.render().ansi().to_string());
+        for full in FULL {
+            assert!(!shown.contains(full), "{shown}");
+        }
+        assert!(shown.contains("…-0000"), "{shown}");
+    }
+
+    #[test]
+    fn every_stderr_line_is_masked() {
+        let mut out = Vec::new();
+        write_note(
+            &mut out,
+            &"PERMISSION_DENIED: user:dev@example.com on billingAccounts/000000-000000-000000",
+        );
+        let out = String::from_utf8(out).expect("utf-8");
+        assert_eq!(
+            out,
+            "zcd: PERMISSION_DENIED: user:de…@example.com on billingAccounts/…-0000\n"
+        );
     }
 }

@@ -618,7 +618,9 @@ pub fn read_hidden_with(
     let token = read_hidden_line_with(input, check);
     // Restore the terminal before anything else, whatever was read.
     if let Err(err) = termios::tcsetattr(fd, termios::OptionalActions::Now, &saved) {
-        eprintln!("zcd: cannot restore the terminal ({err}); run `stty sane`");
+        crate::note(format!(
+            "cannot restore the terminal ({err}); run `stty sane`"
+        ));
     }
     token
 }

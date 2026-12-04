@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use zcd_core::ports::ProjectId;
+use zcd_core::redact;
 use zcd_gcp::NetworkPolicy;
 use zcd_gcp::http::QUOTA_PROJECT_HEADER;
 
@@ -21,7 +22,8 @@ const LABEL_WIDTH: usize = 19;
 /// Builds the `whoami` text.
 pub async fn run(probe: &dyn Probe, network: NetworkPolicy, project: Option<&ProjectId>) -> String {
     let local = local_auth::gather(probe, network).await;
-    render(&local, project)
+    // The account's e-mail is masked, like everywhere zcd prints it.
+    redact::text(&render(&local, project))
 }
 
 fn render(local: &LocalAuth, project: Option<&ProjectId>) -> String {

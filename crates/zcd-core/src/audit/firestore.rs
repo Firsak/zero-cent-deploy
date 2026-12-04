@@ -296,10 +296,11 @@ mod tests {
         // A `'` in the expression: gcloud reads the condition from a file, whose lines are shown.
         assert!(
             findings[1].fix.contains(
-                "--member='user:me@example.com' --role=roles/datastore.viewer \
+                "--member='user:EMAIL' --role=roles/datastore.viewer \
                  --condition-from-file=condition.yaml`, with these lines in condition.yaml: \
                  `expression: \"request.time < timestamp('2027-01-01T00:00:00Z')\"`, `title: \
-                 \"until-2027\"`"
+                 \"until-2027\"` (EMAIL: the address of user:…@example.com, in full in `gcloud \
+                 projects get-iam-policy "
             ),
             "{}",
             findings[1].fix
