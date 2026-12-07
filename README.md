@@ -8,7 +8,7 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.2.0.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
+> **Status: 0.2.1.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)

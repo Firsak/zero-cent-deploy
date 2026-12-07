@@ -550,28 +550,55 @@ fn firebase_reserved_files_do_not_count_as_site_files() {
 }
 
 #[test]
-fn an_isolated_app_is_never_routed_under_the_shared_site() {
-    // Its project carries zcd-host=isolated.
+fn an_isolated_app_is_routed_only_in_its_own_project() {
+    let isolated_request = || {
+        let mut request = set_blog(None);
+        if let RouteAction::Set { isolated, .. } = &mut request.action {
+            *isolated = true;
+        }
+        request
+    };
+    let wrong = |err: RouteError, needle: &str| {
+        assert!(matches!(err, RouteError::WrongProject { .. }), "{err:?}");
+        assert!(err.to_string().contains(needle), "{needle}: {err}");
+    };
+    // zcd.toml says isolated = true, the project is the shared host.
+    let world = World::shared(FRESH);
+    wrong(
+        world.plan(&isolated_request()).expect_err("refused"),
+        "the project is the shared host",
+    );
+    assert!(world.hosting.inner.calls().is_empty());
+    // Another app's own project.
     let world = World::new(
         FRESH,
-        [("zcd-host".to_owned(), "isolated".to_owned())].into(),
+        [
+            ("zcd-host".to_owned(), "isolated".to_owned()),
+            ("zcd-app".to_owned(), "notes".to_owned()),
+        ]
+        .into(),
     );
-    let err = world.plan(&set_blog(None)).expect_err("refused");
-    assert!(matches!(err, RouteError::Isolated(_)), "{err:?}");
-    assert!(
-        err.to_string()
-            .contains("cannot be routed under the shared domain"),
-        "{err}"
+    wrong(
+        world.plan(&isolated_request()).expect_err("refused"),
+        "app notes",
     );
-    // zcd.toml says isolated = true.
-    let world = World::shared(FRESH);
-    let mut request = set_blog(None);
-    if let RouteAction::Set { isolated, .. } = &mut request.action {
-        *isolated = true;
-    }
-    let err = world.plan(&request).expect_err("refused");
-    assert!(matches!(err, RouteError::Isolated(_)), "{err:?}");
+    // Its own project, but zcd.toml says isolated = false.
+    let own: Labels = [
+        ("zcd-host".to_owned(), "isolated".to_owned()),
+        ("zcd-app".to_owned(), "blog".to_owned()),
+    ]
+    .into();
+    let world = World::new(FRESH, own.clone());
+    wrong(
+        world.plan(&set_blog(None)).expect_err("refused"),
+        "set isolated = true",
+    );
     assert!(world.hosting.inner.calls().is_empty());
+    // Its own project and isolated = true: routed on that project's site.
+    let world = World::new(FRESH, own);
+    let id = world.planned_id(&isolated_request());
+    world.apply(&id).expect("routed");
+    assert_eq!(world.live().1, merged_config());
 }
 
 #[test]
@@ -1034,14 +1061,14 @@ fn preview_route_has_the_refusals_of_route() {
         assert!(world.hosting.inner.calls().is_empty(), "no Hosting call");
     }
 
-    // An isolated app.
+    // An isolated project with no app label is nobody's own project.
     let world = World::new(
         FRESH,
         [("zcd-host".to_owned(), "isolated".to_owned())].into(),
     );
     world.run.insert_service(preview_service());
     let err = world.plan(&set_preview()).expect_err("refused");
-    assert!(matches!(err, RouteError::Isolated(_)), "{err:?}");
+    assert!(matches!(err, RouteError::WrongProject { .. }), "{err:?}");
 
     // A preview site the kill switch disabled.
     let world = preview_world(FRESH);

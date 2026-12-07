@@ -60,7 +60,7 @@ if command -v claude >/dev/null 2>&1; then
         validate_status=$?
     # Every error and warning fails, except a root-level warning about a private development file
     # (scripts/check-public-tree.py decides what is private): the published repository does not
-    # carry it.
+    # carry it; and the warning that claude.ai's plugin directory refuses files in bin/.
     python3 - "$LOGS/plugin-validate.json" "$validate_status" <<'EOF' || {
 import importlib.util
 import json
@@ -79,6 +79,10 @@ for part in [report.get("manifest") or {}] + list(report.get("contents") or []):
         for item in part.get(kind) or []:
             rel = os.path.relpath(name) if os.path.isabs(name) else name
             if kind == "warnings" and item.get("path") == "root" and public_tree.is_private(rel):
+                continue
+            # bin/ is how the plugin puts zcd on PATH in Claude Code; the warning is about
+            # publishing in claude.ai's plugin directory, where zcd is not offered.
+            if kind == "warnings" and item.get("path") == "bin" and rel == "bin":
                 continue
             found.append(f"{kind[:-1]}: {name}: {item.get('path')}: {item.get('message')}")
 for line in found:

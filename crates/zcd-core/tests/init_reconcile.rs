@@ -20,8 +20,7 @@ use zcd_core::ports::{
 use zcd_core::reconcile::init::{
     DistBinary, FixedQuota, InitChange, InitError, InitPlan, InitPorts, InitRequest,
     KILLSWITCH_PERMISSIONS, PROJECT_QUOTA_URL, PUSH_RETRY, QUOTA_INCREASE_URL, QuotaScope,
-    REQUIRED_APIS, apply_init, budget_display_name, dist_bucket, isolated_routing_refusal,
-    plan_init,
+    REQUIRED_APIS, apply_init, budget_display_name, dist_bucket, plan_init,
 };
 use zcd_core::reconcile::{BILLING_PROPAGATION_ATTEMPTS, BILLING_PROPAGATION_PAUSE, NoPause};
 use zcd_testkit::{
@@ -2416,30 +2415,6 @@ fn a_used_up_project_quota_explains_the_fix() {
     assert!(text.contains("step 1/"), "{text}");
     assert!(text.contains(PROJECT_QUOTA_URL), "{text}");
     assert!(text.contains("gcloud projects delete"), "{text}");
-}
-
-#[test]
-fn an_isolated_app_cannot_be_routed_under_the_shared_domain() {
-    let shared: Labels = [("zcd-host".to_owned(), "shared".to_owned())].into();
-    assert_eq!(
-        isolated_routing_refusal("blog", &project(), &shared),
-        Ok(())
-    );
-    let labels: Labels = [
-        ("zcd-host".to_owned(), "isolated".to_owned()),
-        ("zcd-app".to_owned(), APP.to_owned()),
-    ]
-    .into();
-    let refusal = isolated_routing_refusal(APP, &isolated_project(), &labels)
-        .expect_err("isolated apps are refused");
-    let text = refusal.to_string();
-    for needle in [
-        "cannot be routed under the shared domain",
-        "https://zcd-notes-api-4f2a1c.web.app",
-        "notes-api",
-    ] {
-        assert!(text.contains(needle), "{needle}: {text}");
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
