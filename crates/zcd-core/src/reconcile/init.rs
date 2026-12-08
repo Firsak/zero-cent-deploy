@@ -62,7 +62,7 @@
 //! as `zcd-<app>-<6 hex>`) and gets its own budget, topic, state, kill switch and service
 //! accounts. Every role of its kill-switch SA is granted on that project or its resources only
 //! (no rights on other projects). Such an app cannot be routed under the shared
-//! domain ([`isolated_routing_refusal`]).
+//! domain: `zcd route` routes it only on the Hosting sites of its own project.
 //!
 //! **Quota project during bootstrap**: Google bills API quota to the project named
 //! in `x-goog-user-project`, which cannot be a project that does not exist yet, and an
@@ -2195,37 +2195,6 @@ fn isolated_project_id(app: &str, suffix: &str) -> Result<ProjectId, InitError> 
     let prefix: String = app.chars().take(ISOLATED_ID_APP_CHARS).collect();
     let id = format!("zcd-{}-{suffix}", prefix.trim_end_matches('-'));
     ProjectId::parse(&id).map_err(|err| InitError::Invalid(err.to_string()))
-}
-
-/// Why `zcd route` refuses to put an isolated app under the shared domain.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "app `{app}` runs in its own project {project} (zcd-host=isolated, `zcd init --isolated`): \
-     Firebase Hosting rewrites reach only Cloud Run services of the site's own project, so \
-     it cannot be routed under the shared domain. Serve it from its own URLs instead: \
-     the run.app URL of its service, the Hosting site https://{project}.web.app of its own \
-     project, or a custom domain bound to that site"
-)]
-pub struct IsolatedRouting {
-    pub app: String,
-    pub project: ProjectId,
-}
-
-/// Check for `zcd route`: refuses when `app` runs in an isolated project, i.e. its
-/// project (`project`, with `labels`) carries `zcd-host=isolated`.
-pub fn isolated_routing_refusal(
-    app: &str,
-    project: &ProjectId,
-    labels: &Labels,
-) -> Result<(), IsolatedRouting> {
-    if labels.get(LABEL_HOST).map(String::as_str) == Some(HOST_ISOLATED) {
-        Err(IsolatedRouting {
-            app: app.to_owned(),
-            project: project.clone(),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 /// Cloud Run region names: `europe-west1`, `us-central1`, ...

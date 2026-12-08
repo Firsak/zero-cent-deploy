@@ -16,7 +16,8 @@
 //!       kill switch tripped during the release, the release may have re-opened a site it had
 //!       just disabled, so the site is disabled again and the command fails.
 //!
-//! Refusals, in this order: an isolated app (its own project); the kill switch
+//! Refusals, in this order: `isolated` in zcd.toml that does not fit the project (an isolated
+//! app is routed only on its own project's sites); the kill switch
 //! tripped (exit 20) or its state missing, corrupt or rebuilt (exit 21); a disabled site
 //! (`SITE_DISABLE`: merging onto it would start from an empty config and drop the other apps'
 //! rules); a foreign rule on the same path ([`crate::routes::RouteConflict`]).
@@ -63,7 +64,8 @@ use crate::ports::{
     ProjectsApi, Release, ReleaseKind, RunApi, ServiceName, SiteId, StateStore, VersionName,
 };
 use crate::preview::preview_service_name;
-use crate::reconcile::init::{IsolatedRouting, isolated_routing_refusal};
+use crate::reconcile::deploy::isolation_mismatch;
+use crate::reconcile::init::{HOST_ISOLATED, LABEL_APP, LABEL_HOST};
 use crate::reconcile::revive::hosting_config_from_json;
 use crate::routes::{
     AppRoute, RouteConflict, RouteEdit, describe_rewrite, merge_route, remove_route, route_glob,
@@ -198,6 +200,10 @@ pub struct RouteSpec {
     /// manifest name).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
+    /// `isolated = true` in zcd.toml: the app runs in a project of its own (apply checks the
+    /// project's labels again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
     pub change: RouteChange,
 }
 
@@ -211,7 +217,7 @@ impl RouteSpec {
                 app: app.clone(),
                 region: Some(region.clone()),
                 path: path.clone(),
-                isolated: false,
+                isolated: self.isolated,
             },
             RouteChange::Remove { app, .. } => RouteAction::Remove { app: app.clone() },
             RouteChange::Rebuild { .. } => RouteAction::Rebuild,
@@ -316,8 +322,14 @@ pub enum RouteError {
     /// The kill switch is tripped (exit 20) or its state is not trustworthy (exit 21).
     #[error("{0}")]
     Guard(Verdict),
-    #[error(transparent)]
-    Isolated(#[from] IsolatedRouting),
+    /// `isolated` in zcd.toml does not fit the project's `zcd-host`/`zcd-app` labels: an
+    /// isolated app is routed only on the sites of its own project, never under the shared host.
+    #[error("refusing to route {app} in project {project}: {detail}")]
+    WrongProject {
+        app: String,
+        project: ProjectId,
+        detail: String,
+    },
     #[error(transparent)]
     Conflict(#[from] RouteConflict),
     #[error("project {0} does not exist or is not visible to you")]
@@ -1001,6 +1013,7 @@ fn decide(request: &RouteRequest, obs: &Observed) -> Result<Decision, RouteError
         create_site: !obs.site.exists,
         base_release: obs.release.as_ref().map(|r| r.name.clone()),
         preview: request.preview && !matches!(request.action, RouteAction::Rebuild),
+        isolated: matches!(request.action, RouteAction::Set { isolated: true, .. }),
         change,
     };
     if let RouteAction::Rebuild = request.action {
@@ -1105,21 +1118,28 @@ fn decide(request: &RouteRequest, obs: &Observed) -> Result<Decision, RouteError
     }
 }
 
-/// The refusals that come before reading Hosting: isolated app, kill switch.
+/// The refusals that come before reading Hosting: wrong project for the app, kill switch.
 async fn preflight(
     ports: RoutePorts<'_>,
     request: &RouteRequest,
 ) -> Result<(Project, KsState), RouteError> {
     let project = read_project(ports.projects, &request.project).await?;
     if let RouteAction::Set { app, isolated, .. } = &request.action {
-        if *isolated {
-            return Err(IsolatedRouting {
+        // Hosting rewrites reach only services of the site's own project, and `zcd route`
+        // only edits sites of `request.project`: an isolated app is routed on its own
+        // project's sites, a shared app on the shared host's.
+        let label = |key: &str| project.labels.get(key).map(String::as_str);
+        let host = label(LABEL_HOST);
+        let mismatch = (*isolated || host == Some(HOST_ISOLATED))
+            .then(|| isolation_mismatch(*isolated, app, host, label(LABEL_APP)))
+            .flatten();
+        if let Some(detail) = mismatch {
+            return Err(RouteError::WrongProject {
                 app: app.clone(),
                 project: request.project.clone(),
-            }
-            .into());
+                detail,
+            });
         }
-        isolated_routing_refusal(app, &request.project, &project.labels)?;
     }
     let (verdict, state) =
         guarded_state(ports.objects, ports.run, &request.project, project.number).await;
