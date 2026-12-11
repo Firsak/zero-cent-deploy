@@ -2794,6 +2794,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "winapi-util",
  "zcd-core",
  "zcd-dashboard",
  "zcd-ext",
@@ -2856,6 +2857,7 @@ name = "zcd-gcp"
 version = "0.2.1"
 dependencies = [
  "async-trait",
+ "aws-lc-sys",
  "google-cloud-auth",
  "reqwest",
  "serde",

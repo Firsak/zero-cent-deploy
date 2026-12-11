@@ -7,16 +7,22 @@
 //! * `zcd down --confirm=<other>` is refused before anything is read.
 //! * Without `--project`, the app's own zcd.toml names the project.
 
+#[cfg(unix)]
 use std::io::Write as _;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 
+#[cfg(unix)] // runs the shell hook with sh
 fn hook() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../hooks/zcd-guard.sh")
 }
 
 /// Runs the hook on a Bash tool call and returns its `permissionDecision`, `None` when it
 /// stays silent (no decision: Claude Code's normal permission rules apply).
+#[cfg(unix)] // runs the shell hook with sh
 fn decision(command: &str) -> Option<String> {
     hook_answer(command, &[])?["hookSpecificOutput"]["permissionDecision"]
         .as_str()
@@ -25,6 +31,7 @@ fn decision(command: &str) -> Option<String> {
 
 /// Runs the hook with these environment variables (and no plugin root of the caller); `None`
 /// when it prints nothing.
+#[cfg(unix)] // runs the shell hook with sh
 fn hook_answer(command: &str, env: &[(&str, &Path)]) -> Option<serde_json::Value> {
     let input = serde_json::json!({
         "session_id": "test",
@@ -64,6 +71,7 @@ fn hook_answer(command: &str, env: &[(&str, &Path)]) -> Option<serde_json::Value
     Some(answer)
 }
 
+#[cfg(unix)] // runs the shell hook with sh
 #[test]
 fn the_apply_prompt_shows_the_summary_of_the_stored_plan() {
     use zcd_core::plan::{PlanBody, StateSnapshot, store_plan};
@@ -126,6 +134,7 @@ fn the_apply_prompt_shows_the_summary_of_the_stored_plan() {
     assert!(store.dir().join(format!("{}.json", stored.id)).is_file());
 }
 
+#[cfg(unix)] // runs the shell hook with sh
 #[test]
 fn deleting_an_app_always_asks_the_human() {
     for command in [
@@ -149,6 +158,7 @@ fn deleting_an_app_always_asks_the_human() {
     }
 }
 
+#[cfg(unix)] // runs the shell hook with sh
 #[test]
 fn planning_and_harmless_commands_pass_without_a_decision() {
     for command in [
@@ -168,6 +178,7 @@ fn planning_and_harmless_commands_pass_without_a_decision() {
     }
 }
 
+#[cfg(unix)] // runs the shell hook with sh
 #[test]
 fn plain_reading_lines_are_allowed() {
     for command in [

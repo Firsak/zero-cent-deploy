@@ -1,5 +1,6 @@
 #!/bin/sh
-# zcd consent gate: PreToolUse hook on Bash. When the command line runs a zcd command that
+# zcd consent gate: PreToolUse hook on Bash and PowerShell (Windows; its `tool_input.command` is
+# read the same way). When the command line runs a zcd command that
 # changes something in that same process, answer "ask" so a human must approve it in Claude
 # Code, with a reason that says what it changes. Commands that only print a plan are not asked:
 # the plan runs only through `zcd apply <plan-id>`, which is asked, with the plan's summary from
@@ -7,8 +8,9 @@
 # The command is matched as text on purpose: `zcd` is caught in any position, after an absolute
 # path, inside `sh -c "..."`, behind && / ; / | or a redirection, spelled with quotes, backslashes
 # or escapes (`\zcd`, `z''cd`, `$'\x7acd'`), or as a glob or brace word that can expand to it
-# (`zc?`, `z[c]d`). Over-asking is acceptable; under-asking is not: a command line that builds
-# its zcd arguments at run time is asked as well.
+# (`zc?`, `z[c]d`), and as zcd.exe or behind a Windows path (`& "C:\Users\me\bin\zcd.exe"`).
+# Over-asking is acceptable; under-asking is not: a command line that builds its zcd arguments at
+# run time is asked as well.
 set -u
 
 nl='
@@ -96,6 +98,10 @@ norm="$(printf '%s' "$cmd" | awk '
         }
         printf "%s", out s
     }' | tr -d "\\\\'\"")"
+# The command with each backslash read as a Windows path separator instead of an escape, and the
+# quotes removed: `& "C:\tools\zcd.exe" apply` names zcd.exe after a /, which the copy above
+# (C:toolszcd.exe) does not show.
+norm_win="$(printf '%s' "$cmd" | tr "\\\\" '/' | tr -d "'\"")"
 
 has() { # ERE, on the normalized command
     printf '%s\n' "$norm" | grep -Eq -e "$1"
@@ -182,7 +188,8 @@ if has '\.config/zcd|XDG_CONFIG_HOME[}]?/zcd|zcd/[*?[{]|\.password'; then
 fi
 if [ "$built" -eq 0 ] && [ "$password_file" -eq 0 ]; then
     # shellcheck disable=SC2016 # the backticks are literal characters of the pattern
-    printf '%s\n' "$norm" | grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd([[:space:];&|)`},<>]|$)' || exit 0
+    printf '%s\n%s\n' "$norm" "$norm_win" |
+        grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd(\.exe)?([[:space:];&|)`},<>]|$)' || exit 0
 fi
 
 # 3. What runs a change right away. Everything else zcd does either only reads or only prints a
@@ -360,7 +367,7 @@ only_reads() {
     case "$raw_cmd" in *"$nl"* | *"$cr"* | *--repair-state*) return 1 ;; esac
     arg='( [A-Za-z0-9._/=-]+)*'
     # LC_ALL=C: ranges are ASCII only (GNU grep matches é for [A-Za-z] in a UTF-8 locale).
-    printf '%s\n' "$raw_cmd" | LC_ALL=C grep -Exq -e "zcd (--version|ls$arg|audit$arg|doctor$arg|killswitch status$arg|secret ls$arg|plan show [0-9a-f]{8,64}$arg)"
+    printf '%s\n' "$raw_cmd" | LC_ALL=C grep -Exq -e "zcd(\.exe)? (--version|ls$arg|audit$arg|doctor$arg|killswitch status$arg|secret ls$arg|plan show [0-9a-f]{8,64}$arg)"
 }
 
 if [ -z "$parts" ] && [ "$apply_unsummarized" -eq 0 ]; then

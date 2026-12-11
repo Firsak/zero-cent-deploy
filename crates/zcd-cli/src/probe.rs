@@ -62,6 +62,7 @@ pub struct SystemProbe;
 
 #[async_trait]
 impl Probe for SystemProbe {
+    #[cfg(unix)]
     fn which(&self, program: &str) -> Option<PathBuf> {
         let path = std::env::var_os("PATH")?;
         std::env::split_paths(&path)
@@ -70,8 +71,22 @@ impl Probe for SystemProbe {
             .find(|candidate| is_executable(candidate))
     }
 
+    /// On Windows `gcloud` is `gcloud.cmd`: the name is tried with each `PATHEXT` extension.
+    #[cfg(windows)]
+    fn which(&self, program: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        let pathext = std::env::var_os("PATHEXT");
+        zcd_core::host::windows_candidates(
+            std::ffi::OsStr::new(program),
+            std::env::split_paths(&path),
+            pathext.as_deref(),
+        )
+        .into_iter()
+        .find(|candidate| is_executable(candidate))
+    }
+
     async fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, String> {
-        let mut command = tokio::process::Command::new(program);
+        let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(program));
         command
             .args(args)
             .stdin(Stdio::null())
@@ -119,9 +134,11 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(unix))]
+/// Windows starts a file by name only when its extension is one of `PATHEXT`.
+#[cfg(windows)]
 fn is_executable(path: &Path) -> bool {
-    path.is_file()
+    let pathext = std::env::var_os("PATHEXT");
+    path.is_file() && zcd_core::host::has_executable_extension(path, pathext.as_deref())
 }
 
 #[cfg(test)]

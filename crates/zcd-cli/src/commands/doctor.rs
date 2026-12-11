@@ -335,7 +335,14 @@ fn registry_login_check(probe: &dyn Probe, has_docker: bool, region: Option<&str
             (host(app_region), app_images),
         ]
     };
-    let path = docker_config::config_path(probe.env("DOCKER_CONFIG"), probe.env("HOME"));
+    let path = docker_config::config_path(
+        probe.env("DOCKER_CONFIG"),
+        zcd_core::host::pick_home(
+            probe.env("HOME"),
+            probe.env("USERPROFILE"),
+            probe.os() == "windows",
+        ),
+    );
     let auth: Vec<RegistryAuth> = hosts
         .iter()
         .map(|(host, _)| {

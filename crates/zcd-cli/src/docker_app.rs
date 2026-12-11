@@ -281,8 +281,10 @@ impl AppImageBuilder for DockerAppBuilder {
         {
             return Ok(());
         }
-        let path =
-            docker_config::config_path(std::env::var_os("DOCKER_CONFIG"), std::env::var_os("HOME"));
+        let path = docker_config::config_path(
+            std::env::var_os("DOCKER_CONFIG"),
+            zcd_core::store::home_var(),
+        );
         registry_preflight(image, path.as_deref())
     }
 
@@ -300,7 +302,7 @@ impl AppImageBuilder for DockerAppBuilder {
             "building {} with docker buildx (linux/amd64)",
             build.image
         ));
-        let mut command = tokio::process::Command::new(&self.program);
+        let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(&self.program));
         command
             .args(app_build_args(build, &paths, &metadata))
             .stdin(Stdio::null())
@@ -469,7 +471,7 @@ impl DockerSmoke {
 
 /// Runs `program <args>` with a timeout and returns its trimmed stdout.
 async fn docker_output(program: &OsString, args: &[OsString]) -> Result<String, PortError> {
-    let mut command = tokio::process::Command::new(program);
+    let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(program));
     command
         .args(args)
         .stdin(Stdio::null())

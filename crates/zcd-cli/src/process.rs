@@ -6,7 +6,8 @@ use std::time::Duration;
 
 /// `ETXTBSY`: the executable is still open for writing in some process. This happens for a
 /// binary or script that was written moments ago while another thread forked (the child holds
-/// the write descriptor until it calls exec), so the spawn is simply tried again.
+/// the write descriptor until it calls exec), so the spawn is simply tried again. Unix only:
+/// Windows error 26 means something else.
 const ETXTBSY: i32 = 26;
 const ATTEMPTS: u32 = 5;
 
@@ -15,7 +16,7 @@ pub async fn output(command: &mut tokio::process::Command) -> io::Result<Output>
     let mut attempt = 1;
     loop {
         match command.output().await {
-            Err(err) if err.raw_os_error() == Some(ETXTBSY) && attempt < ATTEMPTS => {
+            Err(err) if cfg!(unix) && err.raw_os_error() == Some(ETXTBSY) && attempt < ATTEMPTS => {
                 tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))).await;
                 attempt += 1;
             }
@@ -42,6 +43,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_busy_program_is_retried_until_it_is_released() {
         use std::io::Write;

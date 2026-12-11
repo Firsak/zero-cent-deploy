@@ -16,7 +16,6 @@
 
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Read as _, Write as _};
-use std::os::fd::AsFd as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,7 +31,7 @@ use zcd_core::reconcile::app_secrets::{
 use zcd_core::reconcile::neon::app_runtime_account;
 use zcd_gcp::{IamRest, NetworkPolicy, ProjectsRest, QuotaProject, RunRest, SecretsRest};
 
-use crate::commands::ci::read_hidden_with;
+use crate::commands::ci::{read_hidden_with, terminal};
 use crate::commands::init::bootstrap_client;
 use crate::commands::route::{load_manifest, project_of};
 
@@ -339,7 +338,7 @@ fn read_value(app: &str, name: &str) -> Result<SecretValue, String> {
     );
     // A prompt that does not show is no reason to stop.
     let _ = io::stderr().flush();
-    let value = read_hidden_with(stdin.as_fd(), &mut stdin.lock(), typed);
+    let value = read_hidden_with(terminal(&stdin), &mut stdin.lock(), typed);
     // Echo is off, so Enter showed no new line.
     eprintln!();
     let value = value?;

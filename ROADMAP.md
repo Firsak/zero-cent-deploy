@@ -16,7 +16,7 @@ run every recipe at 0 € for 30 days in a row.
 |---|---|---|
 | [v0.1](#v01-google-cloud) | Google Cloud: Cloud Run behind Firebase Hosting, the budget kill switch, `audit`, the local dashboard, four recipes | ✅ Released (0.1.0, 2026-11-29) |
 | [v0.2](#v02-google-cloud-hardening) | Google Cloud hardening: state in Google Cloud, raised-budget reminders, macOS, app secrets | ✅ Released (0.2.0, 2026-12-04) |
-| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; Windows through WSL2 | 🔜 Next |
+| [v0.3](#v03-growing-past-0--graduation) | Growing past 0 €: a paid path for one app that outgrows the free tier; a native Windows build | 🔜 Next |
 | [v0.4](#v04-code-hosting-and-ci-beyond-github) | Code hosting and CI beyond GitHub | 📋 Planned |
 | [v0.5](#v05-a-provider-neutral-core) | A provider-neutral core (refactor, no new features) | 📋 Planned |
 | [v0.6](#v06-aws) | AWS | 📋 Planned |
@@ -145,10 +145,12 @@ so and shows what graduating would cost at the current traffic.
 - The real monthly cost of each paid option at a few traffic levels.
 - How to redirect from the shared site without losing search ranking.
 
-**Also in v0.3: Windows.** First through WSL2 with the Linux build, checked by a person on a Windows PC; a
-native Windows build (shim, consent hook, file permissions) after that. It moved here from v0.2: WSL2 could
-not be checked in a Windows virtual machine, because Windows' own hypervisor, which WSL2 needs, would not
-start inside one.
+**Also in v0.3: Windows.** A native Windows build (`x86_64-pc-windows-msvc`): the shim and the consent
+hook run in Git Bash, which Claude Code uses on Windows; zcd finds `gcloud.cmd`, hides typed secrets in the
+Windows console and relies on the user profile for file permissions. It is experimental and checked on
+GitHub's Windows runners; nobody has run a deploy from a Windows PC yet. WSL2 is no longer a step of its
+own: it could not be checked in a Windows virtual machine, because Windows' own hypervisor, which WSL2
+needs, would not start inside one. Inside WSL2 the Linux build is the one to use, unchecked.
 
 ### v0.4: Code hosting and CI beyond GitHub
 

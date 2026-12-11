@@ -11,12 +11,14 @@
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[cfg(unix)]
 use rustix::termios;
 
 use zcd_core::changes::{RepoFiles, RepoPath};
@@ -171,7 +173,7 @@ fn default_branch_name(symbolic: &str) -> Option<String> {
 
 /// Runs a local, read-only git command and returns its trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = Command::new(zcd_gcp::program::resolve("git"))
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -571,7 +573,7 @@ pub fn read_token(prompt: &str) -> Result<SecretValue, String> {
     eprint!("{prompt}");
     // A prompt that does not show is no reason to stop.
     let _ = io::stderr().flush();
-    let token = read_hidden(stdin.as_fd(), &mut stdin.lock());
+    let token = read_hidden(terminal(&stdin), &mut stdin.lock());
     // Echo is off, so Enter showed no new line.
     eprintln!();
     token
@@ -587,14 +589,37 @@ fn github_token(bytes: &[u8]) -> Result<SecretValue, String> {
 }
 
 /// [`read_hidden_with`] for a GitHub token.
-pub fn read_hidden(fd: BorrowedFd<'_>, input: &mut dyn io::Read) -> Result<SecretValue, String> {
-    read_hidden_with(fd, input, github_token)
+pub fn read_hidden(
+    terminal: Terminal<'_>,
+    input: &mut dyn io::Read,
+) -> Result<SecretValue, String> {
+    read_hidden_with(terminal, input, github_token)
+}
+
+/// The terminal whose echo [`read_hidden_with`] turns off: the descriptor of stdin.
+#[cfg(unix)]
+pub type Terminal<'a> = BorrowedFd<'a>;
+/// The console whose echo [`read_hidden_with`] turns off: stdin.
+#[cfg(windows)]
+pub type Terminal<'a> = &'a io::Stdin;
+
+/// The [`Terminal`] of `stdin`.
+#[cfg(unix)]
+pub fn terminal(stdin: &io::Stdin) -> Terminal<'_> {
+    stdin.as_fd()
+}
+
+/// The [`Terminal`] of `stdin`.
+#[cfg(windows)]
+pub fn terminal(stdin: &io::Stdin) -> Terminal<'_> {
+    stdin
 }
 
 /// Reads one line from the terminal `fd` (through `input`) with echo, line editing and the
 /// signal keys off, and puts the terminal back as it was, whatever was read. Ctrl-C and
 /// Ctrl-D arrive as bytes and cancel ([`read_hidden_line_with`]): with `ISIG` on, Ctrl-C would
 /// kill zcd before it could turn the echo back on, and the shell would stay blind.
+#[cfg(unix)]
 pub fn read_hidden_with(
     fd: BorrowedFd<'_>,
     input: &mut dyn io::Read,
@@ -620,6 +645,38 @@ pub fn read_hidden_with(
     if let Err(err) = termios::tcsetattr(fd, termios::OptionalActions::Now, &saved) {
         crate::note(format!(
             "cannot restore the terminal ({err}); run `stty sane`"
+        ));
+    }
+    token
+}
+
+/// Reads one line from the Windows console `stdin` (through `input`) with echo, line input and
+/// Ctrl-C processing off, and puts the console mode back as it was, whatever was read. Ctrl-C
+/// arrives as a byte and cancels ([`read_hidden_line_with`]), so zcd is never stopped with the
+/// echo still off. A terminal that is not a Windows console (mintty without a pseudo console)
+/// cannot hide the input, so nothing is read there.
+#[cfg(windows)]
+pub fn read_hidden_with(
+    stdin: Terminal<'_>,
+    input: &mut dyn io::Read,
+    check: InputCheck,
+) -> Result<SecretValue, String> {
+    use winapi_util::console;
+    // ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT of the console input mode.
+    const COOKED: u32 = 0x0001 | 0x0002 | 0x0004;
+    let saved = console::mode(stdin).map_err(|err| {
+        format!(
+            "cannot hide the input in this terminal ({err}): run zcd in Windows Terminal, \
+             PowerShell or cmd (mintty, Git Bash's own window, is not a Windows console)"
+        )
+    })?;
+    console::set_mode(stdin, saved & !COOKED)
+        .map_err(|err| format!("cannot turn off the console echo: {err}"))?;
+    let token = read_hidden_line_with(input, check);
+    // Restore the console before anything else, whatever was read.
+    if let Err(err) = console::set_mode(stdin, saved) {
+        crate::note(format!(
+            "cannot restore the console mode ({err}); close this window"
         ));
     }
     token
@@ -1261,6 +1318,7 @@ mod tests {
 
     /// A pseudo-terminal: Ctrl-C typed into the hidden prompt cancels it and leaves the
     /// terminal exactly as it was (echo and signal keys on again).
+    #[cfg(unix)]
     #[test]
     fn ctrl_c_in_the_hidden_prompt_restores_the_terminal() {
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};

@@ -149,7 +149,7 @@ impl DirDnsBackups {
     pub fn from_env() -> Option<Self> {
         let plans = default_plan_dir(
             std::env::var_os("XDG_STATE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+            zcd_core::store::home_var().as_deref(),
         )?;
         Some(Self::new(plans.parent()?.join("dns-backups")))
     }

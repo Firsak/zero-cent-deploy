@@ -15,6 +15,7 @@
 //! * [`detect`]: stack detection (node, python, go, static) from marker files;
 //! * [`dockerize`]: a Dockerfile from the embedded templates when the repository has none;
 //! * [`git_remote`]: GitHub remote parsing, including SSH host aliases;
+//! * [`host`]: program lookup and the home directory where Windows differs (pure rules);
 //! * [`killswitch_image`]: kill-switch sources embedded at build time, `src-<hash>` tag;
 //! * [`ks_guard`]: deploy guard (exit 20/21) and `zcd doctor --repair-state`;
 //! * [`ks_state`]: the kill-switch state object shared with the Python kill switch;
@@ -31,6 +32,7 @@ pub mod detect;
 pub mod dockerize;
 pub mod domain;
 pub mod git_remote;
+pub mod host;
 pub mod inventory;
 pub mod killswitch_image;
 pub mod ks_guard;

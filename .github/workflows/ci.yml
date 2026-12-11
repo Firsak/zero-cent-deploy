@@ -50,6 +50,10 @@ jobs:
   macos:
     uses: ./.github/workflows/macos.yml
 
+  # The Windows release build (experimental): its own workflow too, for the same reason.
+  windows:
+    uses: ./.github/workflows/windows.yml
+
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -200,7 +204,7 @@ jobs:
 
   # Unit tests must never talk to Google Cloud.
   no-gcp-guard:
-    needs: [rust, python, macos]
+    needs: [rust, python, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -211,11 +215,11 @@ jobs:
       - name: grep test logs for googleapis.com
         run: |
           ls -R logs
-          # Guard against a vacuous pass: every test log must be present (Rust on Linux and on
-          # both macOS runners, Python).
+          # Guard against a vacuous pass: every test log must be present (Rust on Linux, on
+          # both macOS runners and on Windows, Python).
           count=$(find logs -name '*-test.log' | wc -l)
-          if [ "$count" -ne 4 ]; then
-            echo "::error::expected 4 test logs, found $count"
+          if [ "$count" -ne 5 ]; then
+            echo "::error::expected 5 test logs, found $count"
             exit 1
           fi
           if grep -R -n "googleapis.com" logs; then

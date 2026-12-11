@@ -789,15 +789,24 @@ mod tests {
     #[test]
     fn default_plan_dir_follows_xdg() {
         let os = |s: &'static str| Some(OsStr::new(s));
+        // An absolute path on this host (Windows needs a drive).
+        let abs = |path: &str| {
+            if cfg!(windows) {
+                format!("C:{path}")
+            } else {
+                path.to_owned()
+            }
+        };
+        let (state, home) = (abs("/state"), abs("/home/u"));
         assert_eq!(
-            default_plan_dir(os("/state"), os("/home/u")),
-            Some(PathBuf::from("/state/zcd/plans"))
+            default_plan_dir(Some(OsStr::new(&state)), Some(OsStr::new(&home))),
+            Some(PathBuf::from(abs("/state/zcd/plans")))
         );
         // Unset, empty or relative XDG_STATE_HOME falls back to ~/.local/state.
         for xdg in [None, os(""), os("relative/state")] {
             assert_eq!(
-                default_plan_dir(xdg, os("/home/u")),
-                Some(PathBuf::from("/home/u/.local/state/zcd/plans"))
+                default_plan_dir(xdg, Some(OsStr::new(&home))),
+                Some(PathBuf::from(abs("/home/u/.local/state/zcd/plans")))
             );
         }
         assert_eq!(default_plan_dir(None, None), None);

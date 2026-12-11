@@ -20,9 +20,6 @@ workspace = true
 anstream = "1.0.0"
 async-trait = "0.1.92"
 clap = { version = "4.6.7", features = ["derive"] }
-# Turns terminal echo off while `zcd ci --set-github-token` reads the token; opens the file
-# ZCD_DIST_BINARY names without following a symlink or blocking on a FIFO.
-rustix = { version = "1.1.6", features = ["fs", "termios"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
@@ -32,13 +29,24 @@ zcd-dashboard = { path = "../zcd-dashboard" }
 zcd-ext = { path = "../zcd-ext" }
 zcd-gcp = { path = "../zcd-gcp" }
 
+[target.'cfg(unix)'.dependencies]
+# Turns terminal echo off while `zcd ci --set-github-token` reads the token; opens the file
+# ZCD_DIST_BINARY names without following a symlink or blocking on a FIFO.
+rustix = { version = "1.1.6", features = ["fs", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+# Turns console echo off while a token or key is typed: safe wrappers of Get/SetConsoleMode.
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 insta = "1.49.0"
 # `zcd dashboard`: a real listener started and stopped in a test.
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+zcd-testkit = { path = "../zcd-testkit" }
+
+[target.'cfg(unix)'.dev-dependencies]
 # A pseudo-terminal for the hidden token prompt's tests.
 rustix = { version = "1.1.6", features = ["termios", "pty", "fs"] }
-zcd-testkit = { path = "../zcd-testkit" }
 
 [package.metadata.dist]
 # publish = false (zcd is not published to crates.io) hides the binary from dist unless enabled explicitly.

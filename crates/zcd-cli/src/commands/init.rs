@@ -341,6 +341,7 @@ fn read_regular_file(file: &Path, limit: u64) -> Result<Vec<u8>, String> {
 /// `file` opened for reading without following a symlink and without blocking (a FIFO swapped
 /// in after [`read_regular_file`]'s first check cannot hang zcd); `Err` unless the opened file
 /// itself is a regular file.
+#[cfg(unix)]
 fn open_regular(file: &Path) -> Result<std::fs::File, String> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -350,6 +351,31 @@ fn open_regular(file: &Path) -> Result<std::fs::File, String> {
     let meta = opened
         .metadata()
         .map_err(|err| format!("cannot be read: {err}"))?;
+    if !meta.is_file() {
+        return Err("is not a regular file".to_owned());
+    }
+    Ok(opened)
+}
+
+/// `file` opened for reading without following a symbolic link or junction: with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` a link swapped in after [`read_regular_file`]'s first check
+/// opens as the link itself, which is then refused. `Err` unless the opened file itself is a
+/// regular file.
+#[cfg(windows)]
+fn open_regular(file: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(file)
+        .map_err(|err| format!("cannot be read: {err}"))?;
+    let meta = opened
+        .metadata()
+        .map_err(|err| format!("cannot be read: {err}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("is a symbolic link".to_owned());
+    }
     if !meta.is_file() {
         return Err("is not a regular file".to_owned());
     }
@@ -857,22 +883,28 @@ mod tests {
             assert!(err.contains("zcd.sha256"), "{text:?}: {err}");
         }
         // A symbolic link as the sha256 file is refused, even to the right content.
-        let real = dir.path().join("real.sha256");
-        std::fs::write(&real, &sha).expect("write");
-        std::fs::remove_file(&sidecar).expect("remove");
-        std::os::unix::fs::symlink(&real, &sidecar).expect("symlink");
-        let err = from_env(&file, DARWIN).expect_err("symlinked sha file");
-        assert!(err.contains("symbolic link"), "{err}");
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.sha256");
+            std::fs::write(&real, &sha).expect("write");
+            std::fs::remove_file(&sidecar).expect("remove");
+            std::os::unix::fs::symlink(&real, &sidecar).expect("symlink");
+            let err = from_env(&file, DARWIN).expect_err("symlinked sha file");
+            assert!(err.contains("symbolic link"), "{err}");
+        }
     }
 
     #[test]
     fn dist_binary_must_be_a_regular_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = write_binary(&dir, &musl_build());
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&file, &link).expect("symlink");
-        let err = from_env(&link, DARWIN).expect_err("symlink");
-        assert!(err.contains("symbolic link"), "{err}");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&file, &link).expect("symlink");
+            let err = from_env(&link, DARWIN).expect_err("symlink");
+            assert!(err.contains("symbolic link"), "{err}");
+        }
         let err = from_env(dir.path(), DARWIN).expect_err("directory");
         assert!(err.contains("not a regular file"), "{err}");
         let err = from_env(&dir.path().join("missing"), DARWIN).expect_err("missing");
@@ -887,6 +919,7 @@ mod tests {
         assert!(err.contains("larger than 10 bytes"), "{err}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn dist_binary_open_refuses_what_was_swapped_in_after_the_first_check() {
         // `open_regular` is what runs after `read_regular_file`'s symlink check: a symlink or a

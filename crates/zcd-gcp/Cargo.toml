@@ -22,6 +22,12 @@ tokio = { version = "1.54", features = ["rt", "time", "process", "sync"] }
 url = "2.5"
 zcd-core = { path = "../zcd-core" }
 
+[target.'cfg(windows)'.dependencies]
+# Not used directly. aws-lc-sys (the TLS crypto under reqwest and google-cloud-auth) assembles its
+# x86_64 code with NASM; on a Windows machine without NASM this feature makes it use the
+# prebuilt objects that ship with the crate, so `cargo build` needs only Visual Studio's tools.
+aws-lc-sys = { version = "0.47.0", features = ["prebuilt-nasm"] }
+
 [dev-dependencies]
 tokio = { version = "1.54", features = ["macros", "rt", "rt-multi-thread", "time", "process", "sync"] }
 wiremock = "0.6"

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tempfile::TempDir;
 use zcd_core::changes::{
-    ChangeError, ChangeSet, FileChange, Proposed, RepoError, RepoFiles, RepoPath, RepoState,
+    ChangeError, ChangeSet, FileChange, Proposed, RepoFiles, RepoPath, RepoState,
     apply_repo_changes, plan_repo_changes, protected_paths,
 };
 use zcd_core::manifest::Manifest;
@@ -527,7 +527,7 @@ fn symlinks_inside_the_repo_are_not_followed() {
             matches!(
                 result,
                 Err(PlanError::Changes(ChangeError::Repo(
-                    RepoError::Symlink { .. }
+                    zcd_core::changes::RepoError::Symlink { .. }
                 )))
             ),
             "{target}: {result:?}"
