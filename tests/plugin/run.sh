@@ -1387,8 +1387,8 @@ for tool in sh cat awk tr grep sed head sleep mktemp rm; do
     ln -s "$(command -v "$tool")" "$notimeout/$tool"
 done
 # Git Bash's tools load their msys DLLs from their own folder or PATH; give the copies theirs.
-case "${OSTYPE:-}" in
-    msys* | cygwin*) cp /usr/bin/msys-*.dll "$notimeout/" ;;
+case "$(command -p uname -s 2>/dev/null)" in
+    MINGW* | MSYS* | CYGWIN*) cp /usr/bin/msys-*.dll "$notimeout/" ;;
 esac
 run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
 expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
