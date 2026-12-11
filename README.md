@@ -157,6 +157,10 @@ The plugin puts a `zcd` shim on the PATH of Claude Code's Bash tool. On first us
 pinned zcd release from GitHub Releases and checks it against the sha256 pinned in the shim; on a mismatch
 it stops and runs nothing. The download needs no GitHub login.
 
+The plugin's consent hook fails closed: if it crashes, cannot start or runs out of time, Claude Code
+blocks the command instead of letting it run. This needs Claude Code v2.1.295 or later; older versions
+let the command through when the hook fails.
+
 A few commands you run yourself in your own terminal, so that a value stays out of the chat (`zcd secret
 set`, the Neon and GitHub keys). Claude Code puts the shim on the PATH of its Bash tool only, and the
 plugin's folder changes with each version. To use `zcd` in your own terminal, ask the agent to install the
@@ -227,8 +231,9 @@ deploy from a Windows PC yet.
 
 - **Git for Windows (Git Bash) is required for the plugin.** Claude Code runs its Bash tool and plugin
   hooks with Git Bash; the shim and the consent hook are shell scripts. Without Git Bash the plugin does
-  not work, and the hook is set to block a command it cannot check. The hook also checks `zcd` commands of
-  Claude Code's PowerShell tool (`zcd.exe`, or zcd behind a Windows path).
+  not work, and the hook fails closed, as everywhere: a command it cannot check is blocked. The hook
+  also checks `zcd` commands of Claude Code's PowerShell tool (`zcd.exe` and the other names Windows runs,
+  or zcd behind a Windows path).
 - **Docker Desktop with Linux containers** (its default) and buildx, for the `linux/amd64` images.
 - **Google Cloud CLI for Windows.** It installs `gcloud.cmd`; zcd finds it through `PATH` and `PATHEXT`.
   zcd reads the Application Default Credentials where gcloud writes them on Windows
@@ -236,9 +241,10 @@ deploy from a Windows PC yet.
 - **unzip or PowerShell.** The shim unpacks the release `.zip` with `unzip`, or with PowerShell's
   `Expand-Archive` when Git Bash has no `unzip`. On Windows the shim also caches the Linux musl build that
   `zcd init` uploads for CI, which needs `tar` with `xz`.
-- **Files and permissions.** zcd keeps its files in the same places under your home folder as on Linux
-  (`~/.config/zcd`, `~/.local/state/zcd`; the shim's cache in `~/.local/share/zcd`): `HOME` when it is an
-  absolute Windows path, else `%USERPROFILE%`. On Linux and macOS zcd makes the files that hold keys,
+- **Files and permissions.** zcd keeps its files in the same places under your user profile as on Linux
+  under your home folder (`%USERPROFILE%\.config\zcd`, `%USERPROFILE%\.local\state\zcd`), even when `HOME`
+  points elsewhere; it reads Docker's login config from `%USERPROFILE%\.docker`, as Docker does. The shim
+  keeps its cache in `~/.local/share/zcd` of Git Bash. On Linux and macOS zcd makes the files that hold keys,
   passwords and plans readable only by you (modes 600 and 700). On Windows it sets no permissions of its
   own and relies on the default access rules of your user profile, which keep it to you and the
   administrators of the PC.

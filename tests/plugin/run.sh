@@ -709,12 +709,17 @@ rm -rf "$work/cache"
 
 cat >"$stubs/powershell.exe" <<'EOF'
 #!/bin/sh
-# powershell.exe stub: runs the Expand-Archive command the shim builds, on the paths the cygpath
-# stub made (W:<posix path>), with python3's zipfile.
+# powershell.exe stub: runs the Expand-Archive command the shim builds, which must take its
+# paths from $env:ZCD_ZIP and $env:ZCD_DEST (the cygpath stub's W:<posix path>), with python3's
+# zipfile.
 printf 'powershell %s\n' "$*" >>"$STUB_LOG"
-command="$(printf '%s\n' "$*" | sed -n "s/.*-Command //p")"
-zip="$(printf '%s\n' "$command" | sed -n "s/.*-LiteralPath 'W:\([^']*\)'.*/\1/p")"
-dest="$(printf '%s\n' "$command" | sed -n "s/.*-DestinationPath 'W:\([^']*\)'.*/\1/p")"
+printf 'powershell env ZCD_ZIP=%s ZCD_DEST=%s\n' "${ZCD_ZIP:-}" "${ZCD_DEST:-}" >>"$STUB_LOG"
+case "$*" in
+    *'-LiteralPath $env:ZCD_ZIP -DestinationPath $env:ZCD_DEST'*) ;;
+    *) exit 1 ;;
+esac
+zip="${ZCD_ZIP#W:}"
+dest="${ZCD_DEST#W:}"
 [ -n "$zip" ] && [ -n "$dest" ] || exit 1
 python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$dest"
 EOF
@@ -723,7 +728,8 @@ PATH="$nounzip"
 run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" ls
 PATH="$saved_path"
 expect "Git Bash without unzip unpacks with PowerShell" test "$out" = "fake-x86_64-pc-windows-msvc ls dist=W:$cached"
-expect "PowerShell got Windows paths from cygpath" grep -q "Expand-Archive -LiteralPath 'W:/" "$log"
+expect "PowerShell got Windows paths from cygpath" grep -q "^powershell env ZCD_ZIP=W:/" "$log"
+expect "the paths are not in PowerShell's command text" not_contains "$(grep '^powershell -' "$log")" "W:/"
 rm -f "$stubs/powershell.exe"
 rm -rf "$work/cache"
 
@@ -1054,6 +1060,27 @@ ask|z{c..c}d down blog --confirm=blog
 ask|z\\\ncd down blog --confirm=blog
 ask|ZCD apply 0123abcd
 ask|zcd apply 0123abcd
+# Empty and command substitutions inside the name, or standing for one of its letters.
+ask|zc$()d apply 0123abcd
+ask|zc``d down blog --confirm=blog
+ask|z`true`cd apply 0123abcd
+ask|zc$(true)d down blog --confirm=blog
+ask|z$(echo c)d apply 0123abcd
+ask|$(echo z)cd apply 0123abcd
+ask|zc$''d apply 0123abcd
+pass|echo build-$(date +%s).log
+pass|cd $(git rev-parse --show-toplevel) && ls
+pass|tar czf out-`date +%F`.tgz src
+# Names Windows runs, with a trailing dot it drops.
+ask|zcd.cmd apply 0123abcd
+ask|ZCD.BAT down blog --confirm=blog
+ask|zcd.ps1 apply 0123abcd
+ask|zcd.com apply 0123abcd
+ask|zcd. apply 0123abcd
+ask|zcd.exe. apply 0123abcd
+pass|zcd.cmd deploy
+# A Windows path to zcd's config directory in Git Bash.
+ask|cat 'C:\\Users\\me\\.config\\zcd\\neon-api-key'
 pass|\\zcd down blog
 pass|z''cd deploy
 pass|zcd>/dev/null down blog
@@ -1241,6 +1268,29 @@ ask|& 'C:\\tools\\zcd.exe' down blog --confirm=blog
 ask|Set-Location C:\\src\\blog; C:\\tools\\zcd.exe apply 0123abcd
 ask|& $env:ZCD apply 0123abcd; zcd.exe ls
 ask|Get-Content C:\\Users\\me\\.config\\zcd\\preview-p-blog.password
+# zcd's config directory with Windows separators, whatever the file.
+ask|Get-Content C:\\Users\\me\\.config\\zcd\\neon-api-key
+ask|type C:\\Users\\me\\.config\\zcd\\neon-api-key
+ask|Get-Content ~\\.config\\zcd\\neon-api-key
+ask|Get-ChildItem C:\\Users\\me\\.config\\zcd\\* | Get-Content
+# PowerShell's escape character, its `u{} escapes and joined strings.
+ask|z`cd apply 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+ask|z`cd down blog --confirm=blog
+ask|zcd ap`ply 0123abcd
+ask|& \"`u{7a}cd\" apply 0123abcd
+ask|& \"zc$()d\" apply 0123abcd
+ask|& ('z'+'cd') apply 0123abcd
+ask|& ('z' + 'cd') down blog --confirm=blog
+# Commands run from a string, or encoded so that nothing can be read.
+ask|iex 'z'+'cd apply 0123abcd'
+ask|IEX 'zc'+'d down blog --confirm=blog'
+ask|Invoke-Expression \"zcd apply 0123abcd\"
+ask|powershell -EncodedCommand ZQBjAGgAbwAgAGgAaQA=
+ask|pwsh -NoProfile -enc ZQBjAGgAbwAgAGgAaQA=
+ask|powershell.exe -e ZQBjAGgAbwAgAGgAaQA=
+pass|pwsh -NoProfile -ExecutionPolicy Bypass -File build.ps1
+pass|Write-Output ('a' + 'b')
+pass|iex 'Get-Date'
 pass|zcd.exe deploy
 pass|& \"C:\\tools\\zcd.exe\" down blog
 pass|Get-ChildItem C:\\src\\zcdemo

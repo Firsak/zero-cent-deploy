@@ -204,6 +204,7 @@ fn confirm_must_repeat_the_app_name() {
     let out = Command::new(env!("CARGO_BIN_EXE_zcd"))
         .args(["down", "blog", "--confirm=notes"])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("ZCD_OFFLINE", "1")
         .output()
         .expect("run zcd down");
@@ -229,6 +230,7 @@ fn the_app_manifest_names_the_project_of_down() {
             .args(["down", app])
             .current_dir(repo.path())
             .env("HOME", repo.path())
+            .env("USERPROFILE", repo.path())
             .env("ZCD_OFFLINE", "1")
             .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
             .output()
@@ -253,6 +255,7 @@ fn an_invalid_app_name_is_refused_before_any_request() {
     let out = Command::new(env!("CARGO_BIN_EXE_zcd"))
         .args(["down", "Not_An_App", "--project", "zcd-home-4f2a1c"])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("ZCD_OFFLINE", "1")
         .output()
         .expect("run zcd down");

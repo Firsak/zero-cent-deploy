@@ -142,12 +142,13 @@ fn read_small(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// `path` relative to `root` for messages.
+/// `path` relative to `root` for messages, with `/` on every platform (as the repository spells
+/// it); a path outside `root` as the system shows it.
 fn shown(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+    match path.strip_prefix(root) {
+        Ok(relative) => zcd_core::host::slash_path(relative),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 fn source(root: &Path, path: &Path) -> Result<Option<SourceFile>, String> {

@@ -530,6 +530,7 @@ pub async fn apply(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     use zcd_core::domain::{DnsBackup, ExistingRecord, FIREBASE_A, RecordData};
@@ -948,8 +949,9 @@ mod tests {
         assert_eq!(listed.len(), 1);
         let (file, location, origin) = &listed[0];
         assert_eq!(*origin, BackupOrigin::ThisMachine);
+        // A local path: compared by its parts, whatever separator the host uses.
         assert!(
-            location.ends_with(&format!("example.com/{}", file.name)),
+            Path::new(location.as_str()).ends_with(format!("example.com/{}", file.name)),
             "{location}"
         );
         let backup = DnsBackup::parse(&file.bytes, location).expect("backup");
@@ -1127,8 +1129,15 @@ mod tests {
         let copy = backups
             .save("example.com", &file("2.json"), BackupOrigin::StateBucket)
             .expect("copy");
-        assert!(own.ends_with("example.com/1.json"), "{own}");
-        assert!(copy.ends_with("example.com/from-bucket/2.json"), "{copy}");
+        // Local paths: compared by their parts, whatever separator the host uses.
+        assert!(
+            Path::new(own.as_str()).ends_with("example.com/1.json"),
+            "{own}"
+        );
+        assert!(
+            Path::new(copy.as_str()).ends_with("example.com/from-bucket/2.json"),
+            "{copy}"
+        );
         // Create only, in both places.
         for origin in [BackupOrigin::ThisMachine, BackupOrigin::StateBucket] {
             let name = if origin == BackupOrigin::ThisMachine {

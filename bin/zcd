@@ -243,12 +243,13 @@ unpack() { # archive dir
     if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v cygpath >/dev/null 2>&1; then
         die "cannot unpack $asset: neither unzip nor PowerShell (powershell.exe with cygpath) is on PATH; nothing was run"
     fi
-    # Windows paths as PowerShell literals: inside single quotes only ' itself needs doubling.
-    zip_path="$(cygpath -w "$1" | sed "s/'/''/g")" || return 1
-    dir_path="$(cygpath -w "$2" | sed "s/'/''/g")" || return 1
+    # The Windows paths reach PowerShell as environment variables, never as text of the command:
+    # PowerShell reads typographic quotes in a path (U+2018, U+2019, U+201C, U+201D) as quotes too.
+    zip_path="$(cygpath -w "$1")" || return 1
+    dir_path="$(cygpath -w "$2")" || return 1
     [ -n "$zip_path" ] && [ -n "$dir_path" ] || return 1
-    powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
-        "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '$zip_path' -DestinationPath '$dir_path' -Force" \
+    ZCD_ZIP="$zip_path" ZCD_DEST="$dir_path" powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+        "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath \$env:ZCD_ZIP -DestinationPath \$env:ZCD_DEST -Force" \
         </dev/null >/dev/null
 }
 

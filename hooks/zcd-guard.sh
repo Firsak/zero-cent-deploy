@@ -8,7 +8,8 @@
 # The command is matched as text on purpose: `zcd` is caught in any position, after an absolute
 # path, inside `sh -c "..."`, behind && / ; / | or a redirection, spelled with quotes, backslashes
 # or escapes (`\zcd`, `z''cd`, `$'\x7acd'`), or as a glob or brace word that can expand to it
-# (`zc?`, `z[c]d`), and as zcd.exe or behind a Windows path (`& "C:\Users\me\bin\zcd.exe"`).
+# (`zc?`, `z[c]d`), and as zcd.exe (or .cmd, .bat, .com, .ps1) or behind a Windows path
+# (`& "C:\Users\me\bin\zcd.exe"`), with PowerShell's escapes (z`cd) or joined strings ('z'+'cd').
 # Over-asking is acceptable; under-asking is not: a command line that builds its zcd arguments at
 # run time is asked as well.
 set -u
@@ -98,13 +99,29 @@ norm="$(printf '%s' "$cmd" | awk '
         }
         printf "%s", out s
     }' | tr -d "\\\\'\"")"
-# The command with each backslash read as a Windows path separator instead of an escape, and the
-# quotes removed: `& "C:\tools\zcd.exe" apply` names zcd.exe after a /, which the copy above
-# (C:toolszcd.exe) does not show.
-norm_win="$(printf '%s' "$cmd" | tr "\\\\" '/' | tr -d "'\"")"
+# The command as PowerShell and Windows read it: each backslash a path separator instead of an
+# escape (`& "C:\tools\zcd.exe" apply` names zcd.exe after a /, which the copy above,
+# C:toolszcd.exe, does not show), PowerShell's escapes `u{HEX} of printable ASCII characters
+# decoded, and the quotes and PowerShell's escape character ` removed (z`cd runs zcd there).
+norm_win="$(printf '%s' "$cmd" | tr "\\\\" '/' | awk '
+    { text = text sep $0; sep = "\n" }
+    END {
+        s = text
+        out = ""
+        while (match(s, /`u[{][0-9A-Fa-f]+[}]/)) {
+            out = out substr(s, 1, RSTART - 1)
+            esc = substr(s, RSTART, RLENGTH)
+            s = substr(s, RSTART + RLENGTH)
+            code = 0
+            for (i = 4; i < length(esc); i++) code = code * 16 + index("0123456789abcdef", tolower(substr(esc, i, 1))) - 1
+            if (code >= 32 && code < 127) out = out sprintf("%c", code)
+            else out = out esc
+        }
+        printf "%s", out s
+    }' | tr -d "'\"" | tr -d '`')"
 
-has() { # ERE, on the normalized command
-    printf '%s\n' "$norm" | grep -Eq -e "$1"
+has() { # ERE, on both normalized copies of the command
+    printf '%s\n%s\n' "$norm" "$norm_win" | grep -Eq -e "$1"
 }
 
 # A word that the shell expands (glob characters * ? [ ], or braces) and that can expand to a
@@ -165,31 +182,54 @@ globbed() {
 }
 
 # 2. Does the command mention a zcd executable at all? A word boundary before it is the start,
-#    a space or one of / ; & | ( ` : = { , < >, and after it the end, a space or one of
-#    ; & | ) ` } , < >, in any case. A command line that builds words at run time ($ with a
-#    name, $( ${ $' $", `, eval, xargs, \u escapes) is asked whenever "zcd" appears anywhere in
-#    it, in any case (ZCD=zc; ${ZCD}d ...), and so is a glob or brace word that can expand to
-#    zcd: the plugin cannot tell what such a line runs.
+#    a space or one of / ; & | ( ` : = { , < >, then zcd with or without an extension Windows
+#    runs (.exe .cmd .bat .com .ps1) and a trailing dot (Windows drops it), and after it the
+#    end, a space or one of ; & | ) ` } , < >, in any case. A command line that builds words at
+#    run time ($ with a name, $( ${ $' $", `, eval, xargs, \u escapes; in PowerShell also
+#    iex / Invoke-Expression and strings joined with +) is asked whenever "zcd" appears in it,
+#    in any case (ZCD=zc; ${ZCD}d ...), also once empty or command substitutions inside the
+#    name are taken out (zc$()d, z`true`cd) or the + of joined strings is ('z'+'cd'), and when
+#    a substitution stands for one letter of it (z$(echo c)d). So is a glob or brace word that
+#    can expand to zcd, and an encoded PowerShell command (-EncodedCommand), which cannot be
+#    read at all: the plugin cannot tell what such a line runs.
+#    The limit: this is text matching, not a shell. A name with two or more of its letters
+#    coming from a substitution or a variable ($(echo zc)d, X=zc; ${X}d, [char]122+'cd') is not
+#    seen unless "zcd" shows up elsewhere in the line.
 built=0
+encoded=0
+# The command with substitutions $(...) and `...` (not nested) and every $ taken out, and the
+# PowerShell copy with the + of joined strings taken out: where they glue a name together.
+# shellcheck disable=SC2016 # $ and the backticks are literal characters of the sed script
+stripped="$(printf '%s\n' "$norm" | sed 's/\$([^()]*)//g; s/`[^`]*`//g; s/\$//g')"
+joined="$(printf '%s\n' "$norm_win" | sed 's/[[:space:]]*+[[:space:]]*//g')"
+# shellcheck disable=SC2016 # $ and the backticks are literal characters of the patterns
+sub='(\$\([^()]*\)|`[^`]*`)'
 # shellcheck disable=SC2016 # $ and the backticks are literal characters of the pattern
-if printf '%s\n' "$cmd" | grep -Eq -e '\$[A-Za-z0-9_{(@*"'"'"']|`|\\u|(^|[^A-Za-z0-9_-])(eval|xargs)([^A-Za-z0-9_-]|$)' &&
-    printf '%s\n' "$norm" | grep -iq -e 'zcd'; then
+if { printf '%s\n' "$cmd" | grep -Eq -e '\$[A-Za-z0-9_{(@*"'"'"']|`|\\u|(^|[^A-Za-z0-9_-])(eval|xargs)([^A-Za-z0-9_-]|$)' ||
+    printf '%s\n' "$cmd" | grep -iEq -e '(^|[^A-Za-z0-9_-])(iex|invoke-expression)([^A-Za-z0-9_-]|$)' ||
+    printf '%s\n' "$cmd" | grep -Eq -e "[\"'][[:space:]]*[+]|[+][[:space:]]*[\"']"; } &&
+    { printf '%s\n%s\n%s\n%s\n' "$norm" "$norm_win" "$stripped" "$joined" | grep -iq -e 'zcd' ||
+        printf '%s\n' "$norm" | grep -iEq -e "${sub}cd|z${sub}d|zc${sub}"; }; then
     built=1
 elif globbed; then
     built=1
 fi
-# A command line that may read a preview password file zcd saved is asked as well, zcd or not:
-# its output would put the password into the transcript. Any reader counts (cat, less, head,
-# grep -r, find -exec), so the line is asked when it names zcd's config directory
-# (~/.config/zcd, $XDG_CONFIG_HOME/zcd, zcd/ before a glob) or anything ending in .password.
+if printf '%s\n' "$cmd" | grep -iEq -e '(^|[^A-Za-z0-9_-])(powershell|pwsh)(\.exe)?([[:space:]].*)?[[:space:]](-|--|/)(e|ec|enc[a-z]*)([[:space:]:]|$)'; then
+    encoded=1
+fi
+# A command line that may read a file zcd saved a secret in is asked as well, zcd or not: its
+# output would put a preview password or a key into the transcript. Any reader counts (cat,
+# less, head, grep -r, find -exec, Get-Content, type), so the line is asked when it names zcd's
+# config directory (~/.config/zcd, $XDG_CONFIG_HOME/zcd, zcd/ before a glob, with / or a Windows
+# \) or anything ending in .password.
 password_file=0
 if has '\.config/zcd|XDG_CONFIG_HOME[}]?/zcd|zcd/[*?[{]|\.password'; then
     password_file=1
 fi
-if [ "$built" -eq 0 ] && [ "$password_file" -eq 0 ]; then
+if [ "$built" -eq 0 ] && [ "$encoded" -eq 0 ] && [ "$password_file" -eq 0 ]; then
     # shellcheck disable=SC2016 # the backticks are literal characters of the pattern
     printf '%s\n%s\n' "$norm" "$norm_win" |
-        grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd(\.exe)?([[:space:];&|)`},<>]|$)' || exit 0
+        grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd(\.(exe|cmd|bat|com|ps1))?\.?([[:space:];&|)`},<>]|$)' || exit 0
 fi
 
 # 3. What runs a change right away. Everything else zcd does either only reads or only prints a
@@ -214,7 +254,10 @@ if [ "$unreadable" -eq 1 ]; then
     add "the plugin could not read the command from the hook input, so it cannot tell what this zcd command changes."
 fi
 if [ "$built" -eq 1 ]; then
-    add "this command line builds its zcd command at run time (substitution, variables, eval, xargs, escapes or a glob), so the plugin cannot tell what it changes."
+    add "this command line builds its zcd command at run time (substitution, variables, eval, xargs, Invoke-Expression, joined strings, escapes or a glob), so the plugin cannot tell what it changes."
+fi
+if [ "$encoded" -eq 1 ]; then
+    add "this command line runs an encoded PowerShell command (-EncodedCommand), which the plugin cannot read: it may run any zcd command."
 fi
 
 # `zcd plan show <id>` of the plugin's binary, stopped after $show_timeout seconds. The shim runs
@@ -325,14 +368,16 @@ if has '--rotate-password'; then
     add "\`--rotate-password\` draws a new preview password while deploying; the old one stops working."
 fi
 if [ "$password_file" -eq 1 ]; then
-    add "this command line names a preview password file of zcd (preview-<project>-<app>.password): whatever it reads lands in this chat's transcript. View the password yourself in your own terminal, not through Claude Code."
+    add "this command line names zcd's config directory, where zcd keeps saved keys, or a preview password file of zcd (preview-<project>-<app>.password): whatever it reads lands in this chat's transcript. View them yourself in your own terminal, not through Claude Code."
 fi
 if has '--print-password'; then
     add "\`--print-password\` prints the new preview password, so it lands in this chat's transcript. Without it zcd saves the password in a file only you can read and prints only the path."
 fi
 # A literal key on the command line (not a variable or a substitution): asking does not stop it
-# from reaching the transcript, but the reason tells the user to replace that key.
-if has '(^|[^A-Za-z0-9_])NEON_API_KEY=[^$`[:space:];&|)]'; then
+# from reaching the transcript, but the reason tells the user to replace that key. Read on the
+# first copy only: the PowerShell copy drops backticks, so NEON_API_KEY=`cat f` would look literal.
+# shellcheck disable=SC2016 # $ and the backtick are literal characters of the pattern
+if printf '%s\n' "$norm" | grep -Eq -e '(^|[^A-Za-z0-9_])NEON_API_KEY=[^$`[:space:];&|)]'; then
     add "this command line holds a Neon API key (NEON_API_KEY=...): it is now in this chat's transcript and may land in your shell history. Revoke that key in the Neon console, create a new one and run \`zcd neon login\` yourself in your own terminal, where the input is hidden."
 fi
 if has 'neon[[:space:]"'"'"'\\]+login'; then

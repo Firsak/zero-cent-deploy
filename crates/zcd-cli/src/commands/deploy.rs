@@ -354,24 +354,24 @@ impl EmbeddedAudit for CliAudit {
     }
 }
 
-/// Preview passwords from the operating system's random source (`/dev/urandom`); never a
-/// weaker fallback.
+/// Preview passwords from the operating system's random source (`getrandom` on Linux,
+/// `ProcessPrng` on Windows); never a weaker fallback.
 pub struct OsPasswords;
 
 impl OsPasswords {
     /// `count` characters of `alphabet`, uniformly (rejection sampling, no modulo bias).
     fn draw(alphabet: &[u8], count: usize) -> Result<String, PortError> {
-        use std::io::Read as _;
-        let unavailable = |err: std::io::Error| PortError::Unavailable {
-            message: format!("cannot read /dev/urandom for a preview password: {err}"),
+        let unavailable = |err: getrandom::Error| PortError::Unavailable {
+            message: format!(
+                "no random bytes for a preview password from the operating system: {err}"
+            ),
         };
-        let mut random = std::fs::File::open("/dev/urandom").map_err(unavailable)?;
         // Largest multiple of the alphabet size that fits a byte.
         let limit = 256 - 256 % alphabet.len();
         let mut out = String::with_capacity(count);
         let mut buffer = [0u8; 64];
         while out.len() < count {
-            random.read_exact(&mut buffer).map_err(unavailable)?;
+            getrandom::fill(&mut buffer).map_err(unavailable)?;
             for byte in buffer {
                 if usize::from(byte) < limit && out.len() < count {
                     out.push(char::from(alphabet[usize::from(byte) % alphabet.len()]));

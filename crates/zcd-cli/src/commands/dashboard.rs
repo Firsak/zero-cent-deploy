@@ -1,7 +1,7 @@
 //! `zcd dashboard`: the local read-only dashboard (`zcd_dashboard`) over the Google adapters.
 //!
 //! * Listens on `127.0.0.1` on a free port, prints the URL and serves until Ctrl-C. The URL
-//!   carries a token drawn for this run (32 bytes from `/dev/urandom`); this line is the only
+//!   carries a token drawn for this run (32 bytes from the operating system's random source); this line is the only
 //!   place it is printed. Requests without it, or without the cookie it turns into, get 403.
 //! * The user's credentials, exactly as every other command: the token chain over ADC, with the
 //!   same `GOOGLE_APPLICATION_CREDENTIALS` policy; no service-account key of its own.
@@ -147,8 +147,9 @@ pub async fn run(network: NetworkPolicy) -> Result<(), String> {
         .local_addr()
         .map_err(|err| format!("cannot read the listening port: {err}"))?
         .port();
-    let token = AccessToken::generate()
-        .map_err(|err| format!("cannot read /dev/urandom for the dashboard's token: {err}"))?;
+    let token = AccessToken::generate().map_err(|err| {
+        format!("no random bytes for the dashboard's token from the operating system: {err}")
+    })?;
     let mut stdout = io::stdout();
     let _ = writeln!(
         stdout,

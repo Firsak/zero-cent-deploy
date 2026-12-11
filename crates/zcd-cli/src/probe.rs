@@ -190,10 +190,11 @@ pub mod fake {
             }
         }
 
-        /// `program` is installed at `/usr/bin/<program>`.
+        /// `program` is installed at `/usr/bin/<program>` (spelled out, so that the path reads
+        /// the same on a Windows test host).
         pub fn program(mut self, program: &str) -> Self {
             self.programs
-                .insert(program.into(), PathBuf::from("/usr/bin").join(program));
+                .insert(program.into(), PathBuf::from(format!("/usr/bin/{program}")));
             self
         }
 

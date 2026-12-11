@@ -13,7 +13,7 @@ use crate::changes::{RepoError, RepoFiles, RepoPath};
 use crate::plan::{PlanId, PlanStore, default_plan_dir};
 
 /// The user's home directory for zcd's own files (`~/.config/zcd`, `~/.local/state/zcd`): `HOME`;
-/// on Windows `USERPROFILE` when `HOME` is unset or not absolute ([`crate::host::pick_home`]).
+/// on Windows `USERPROFILE`, and `HOME` only without it ([`crate::host::pick_home`]).
 pub fn home_var() -> Option<std::ffi::OsString> {
     crate::host::pick_home(
         env::var_os("HOME"),

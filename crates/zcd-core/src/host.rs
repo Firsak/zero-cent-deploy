@@ -40,7 +40,9 @@ pub fn has_executable_extension(path: &Path, pathext: Option<&OsStr>) -> bool {
 /// The files Windows would try, in order, for the program `name` in the directories `dirs` (the
 /// entries of `PATH`): `name` with each extension of `pathext` in turn, or `name` alone when it
 /// already ends in one of them. A name with a path separator is not looked up: it is the only
-/// candidate. The current directory is not searched.
+/// candidate. Neither the current directory nor a relative entry of `PATH` (`.`, `bin`, `C:bin`)
+/// is searched: zcd runs in app repositories it does not trust, and a `.\gcloud.cmd` there must
+/// not run in place of gcloud.
 pub fn windows_candidates(
     name: &OsStr,
     dirs: impl IntoIterator<Item = PathBuf>,
@@ -53,10 +55,8 @@ pub fn windows_candidates(
     if text.contains(['/', '\\']) {
         return vec![PathBuf::from(name)];
     }
-    let dirs: Vec<PathBuf> = dirs
-        .into_iter()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .collect();
+    // A root (`C:\x`, `\x`, `/x`) makes an entry independent of the current directory.
+    let dirs: Vec<PathBuf> = dirs.into_iter().filter(|dir| dir.has_root()).collect();
     if has_executable_extension(Path::new(name), pathext) {
         return dirs.iter().map(|dir| dir.join(name)).collect();
     }
@@ -73,8 +73,10 @@ pub fn windows_candidates(
 }
 
 /// The user's home directory from the values of `HOME` and `USERPROFILE`. Outside Windows it is
-/// `HOME`, as given. On Windows, `HOME` when it is set to an absolute path (Git Bash passes its
-/// own), else `USERPROFILE`; empty values count as unset.
+/// `HOME`, as given. On Windows it is `USERPROFILE`: the profile's access rules are what keep
+/// zcd's keys, passwords and plans to the user there, and the Docker CLI reads its config from
+/// the profile too. `HOME` (Git Bash passes its own) counts only when `USERPROFILE` is unset,
+/// and only as an absolute path; empty values count as unset.
 pub fn pick_home(
     home: Option<OsString>,
     userprofile: Option<OsString>,
@@ -83,8 +85,20 @@ pub fn pick_home(
     if !windows {
         return home;
     }
-    home.filter(|home| !home.is_empty() && Path::new(home).is_absolute())
-        .or_else(|| userprofile.filter(|profile| !profile.is_empty()))
+    userprofile
+        .filter(|profile| !profile.is_empty())
+        .or_else(|| home.filter(|home| !home.is_empty() && Path::new(home).is_absolute()))
+}
+
+/// A path relative to a repository, with `/` between its parts on every platform: zcd names
+/// repository files (`site/nginx.conf`) the same way in messages and findings everywhere, as the
+/// manifest spells them.
+pub fn slash_path(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -111,6 +125,18 @@ mod tests {
                 "/usr/bin/gcloud.CMD"
             ])
         );
+    }
+
+    #[test]
+    fn relative_path_entries_are_never_searched() {
+        let found = windows_candidates(
+            OsStr::new("gcloud"),
+            dirs(&[".", "bin", "C:bin", "..\\tools", "/sdk/bin"]),
+            Some(OsStr::new(".CMD")),
+        );
+        assert_eq!(found, dirs(&["/sdk/bin/gcloud.CMD"]));
+        let found = windows_candidates(OsStr::new("gcloud.cmd"), dirs(&[".", "/sdk/bin"]), None);
+        assert_eq!(found, dirs(&["/sdk/bin/gcloud.cmd"]));
     }
 
     #[test]
@@ -179,6 +205,17 @@ mod tests {
     }
 
     #[test]
+    fn repository_paths_are_shown_with_forward_slashes() {
+        let nested: PathBuf = ["site", "conf", "nginx.conf"].iter().collect();
+        assert_eq!(slash_path(&nested), "site/conf/nginx.conf");
+        assert_eq!(slash_path(Path::new("zcd.toml")), "zcd.toml");
+        assert_eq!(slash_path(Path::new("")), "");
+        if cfg!(windows) {
+            assert_eq!(slash_path(Path::new("site\\nginx.conf")), "site/nginx.conf");
+        }
+    }
+
+    #[test]
     fn home_is_home_outside_windows() {
         let home = Some(OsString::from("/home/me"));
         let profile = Some(OsString::from("/profile"));
@@ -191,31 +228,33 @@ mod tests {
     }
 
     #[test]
-    fn on_windows_an_unusable_home_falls_back_to_the_user_profile() {
+    fn on_windows_the_user_profile_wins_and_home_is_only_a_fallback() {
         let profile = Some(OsString::from("/profile"));
         // Absolute on the host that runs the test.
         let home = if cfg!(windows) {
-            "C:\\Users\\me"
+            "D:\\home\\me"
         } else {
             "/home/me"
         };
-        assert_eq!(
-            pick_home(Some(home.into()), profile.clone(), true),
-            Some(home.into())
-        );
-        // Git Bash's own form of a path is not absolute for Windows.
-        if cfg!(windows) {
-            assert_eq!(
-                pick_home(Some("/c/Users/me".into()), profile.clone(), true),
-                profile
-            );
-        }
+        // A HOME outside the profile does not move zcd's private files out of it.
+        assert_eq!(pick_home(Some(home.into()), profile.clone(), true), profile);
         assert_eq!(pick_home(None, profile.clone(), true), profile);
         assert_eq!(pick_home(Some("".into()), profile.clone(), true), profile);
-        assert_eq!(
-            pick_home(Some("relative".into()), profile.clone(), true),
-            profile
-        );
-        assert_eq!(pick_home(None, Some("".into()), true), None);
+        // Without a profile, an absolute HOME.
+        for unset in [None, Some(OsString::new())] {
+            assert_eq!(
+                pick_home(Some(home.into()), unset.clone(), true),
+                Some(home.into())
+            );
+            assert_eq!(
+                pick_home(Some("relative".into()), unset.clone(), true),
+                None
+            );
+            assert_eq!(pick_home(None, unset, true), None);
+        }
+        // Git Bash's own form of a path is not absolute for Windows.
+        if cfg!(windows) {
+            assert_eq!(pick_home(Some("/c/Users/me".into()), None, true), None);
+        }
     }
 }

@@ -401,11 +401,9 @@ fn running_binary() -> Result<DistBinary, String> {
 
 /// 6 random lowercase hex digits for a new `zcd-home-<suffix>` project ID.
 pub fn random_suffix() -> String {
-    use std::io::Read as _;
     let mut bytes = [0u8; 3];
-    let from_os = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if from_os.is_err() {
-        // No /dev/urandom: time and pid are unique enough for a project ID (a taken ID fails
+    if getrandom::fill(&mut bytes).is_err() {
+        // No random source: time and pid are unique enough for a project ID (a taken ID fails
         // the create step, and the next `zcd init` draws again).
         let seed = format!(
             "{:?}{}",
@@ -917,6 +915,34 @@ mod tests {
         );
         let err = read_regular_file(&file, 10).expect_err("over the limit");
         assert!(err.contains("larger than 10 bytes"), "{err}");
+    }
+
+    /// On Windows `open_regular` opens a symbolic link as the link itself and refuses it.
+    #[cfg(windows)]
+    #[test]
+    fn dist_binary_open_refuses_a_link_swapped_in_on_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = write_binary(&dir, &musl_build());
+        assert!(open_regular(&file).is_ok());
+        let link = dir.path().join("link");
+        match std::os::windows::fs::symlink_file(&file, &link) {
+            Ok(()) => {
+                assert_eq!(
+                    open_regular(&link).expect_err("symlink"),
+                    "is a symbolic link"
+                );
+                let err = from_env(&link, DARWIN).expect_err("symlink");
+                assert!(err.contains("symbolic link"), "{err}");
+            }
+            // A symbolic link needs Developer Mode or an administrator on Windows; GitHub's
+            // runners have the latter, so there the check always runs.
+            Err(err) => assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "cannot create a symbolic link on the runner: {err}"
+            ),
+        }
+        // A directory (what a junction leads to) is no regular file either.
+        assert!(open_regular(dir.path()).is_err());
     }
 
     #[cfg(unix)]

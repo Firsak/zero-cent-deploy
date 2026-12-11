@@ -1360,6 +1360,26 @@ mod tests {
     }
 
     #[test]
+    fn on_windows_the_docker_config_is_read_from_the_user_profile() {
+        let logins = r#"{"credHelpers": {"us-central1-docker.pkg.dev": "gcloud",
+            "europe-west1-docker.pkg.dev": "gcloud"}}"#;
+        // The Docker CLI reads %USERPROFILE%\.docker there, whatever HOME Git Bash passes.
+        let windows = FakeProbe::linux()
+            .os("windows")
+            .env("HOME", "/home/dev")
+            .env("USERPROFILE", "/Users/dev")
+            .file("/Users/dev/.docker/config.json", logins)
+            .file("/home/dev/.docker/config.json", "{}");
+        assert_eq!(registry_check(&windows).level, Level::Ok);
+        // Elsewhere it is HOME.
+        let linux = FakeProbe::linux()
+            .env("HOME", "/home/dev")
+            .env("USERPROFILE", "/Users/dev")
+            .file("/Users/dev/.docker/config.json", logins);
+        assert_eq!(registry_check(&linux).level, Level::Warn);
+    }
+
+    #[test]
     fn one_missing_registry_host_is_the_only_one_in_the_fix() {
         // The app host only (a machine that ran `zcd deploy` but never `zcd init`).
         let check = registry_check(&docker_logins(&["europe-west1-docker.pkg.dev"]));

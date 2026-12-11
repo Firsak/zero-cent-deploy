@@ -17,6 +17,9 @@ async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 # The CSP hash of the inline script.
 base64 = "0.23.1"
+# The access token from the operating system's random source on every platform (already in the
+# build through tempfile).
+getrandom = "0.4.3"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await-macro"] }
 # The machine's time zone for "as of 14:02:31" (already in the build through google-cloud-auth).
 jiff = "1.0.3"

@@ -40,13 +40,17 @@ jobs:
       # Code behind cfg(windows) is linted only here.
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Every later step runs even when an earlier one failed, and the tests do not stop at the
+      # first failing crate: one run shows every Windows problem.
       - name: test
+        if: ${{ !cancelled() }}
         env:
           ZCD_OFFLINE: "1"
         run: |
           set -o pipefail
-          cargo test --workspace 2>&1 | tee rust-test.log
+          cargo test --workspace --no-fail-fast 2>&1 | tee rust-test.log
       - name: zcd.exe names its Windows target
+        if: ${{ !cancelled() }}
         run: |
           out="$(cargo run --quiet -p zcd-cli -- --version)"
           echo "$out"
@@ -55,9 +59,11 @@ jobs:
             *) echo "::error::expected the target x86_64-pc-windows-msvc in: $out"; exit 1 ;;
           esac
       - name: consent hook tests (Git Bash)
+        if: ${{ !cancelled() }}
         run: ZCD_PLUGIN_TESTS=hook sh tests/plugin/run.sh
       # What the shim can rely on in Git Bash; printed for the record.
       - name: tools of Git Bash the shim uses
+        if: ${{ !cancelled() }}
         run: |
           uname -s; uname -m
           for tool in unzip powershell.exe cygpath tar xz sha256sum curl install; do
@@ -67,6 +73,7 @@ jobs:
       # x86_64-pc-windows-msvc"; afterwards it downloads, verifies and runs it. Both show that
       # Git Bash maps to the Windows build.
       - name: the shim maps Git Bash to the Windows build
+        if: ${{ !cancelled() }}
         env:
           ZCD_CACHE_DIR: ${{ runner.temp }}/zcd-cache
         run: |
