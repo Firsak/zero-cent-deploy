@@ -9,6 +9,7 @@
 //! * [`errors`]: Google error JSON → `PortError` (403 `SERVICE_DISABLED`, 404, ...);
 //! * [`lro`]: long-running operations with a polling deadline;
 //! * [`offline`]: the `ZCD_OFFLINE` policy;
+//! * [`program`]: the file to start for a local program by name (`gcloud.cmd` on Windows);
 //! * [`labels`]: label codec and read-modify-write merge;
 //! * [`enablement`]: waiting out 403 `SERVICE_DISABLED` right after an API was enabled;
 //! * `wire` (crate-private): shared codecs (IAM policy, protobuf durations/timestamps/int64,
@@ -56,6 +57,7 @@ pub mod logging;
 pub mod lro;
 pub mod monitoring;
 pub mod offline;
+pub mod program;
 pub mod projects;
 pub mod pubsub;
 pub mod run;

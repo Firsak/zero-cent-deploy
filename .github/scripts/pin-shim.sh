@@ -4,9 +4,11 @@
 #
 #   .github/scripts/pin-shim.sh <version> <sha256.sum> [shim]     (shim defaults to bin/zcd)
 #
-# sha256.sum lines look like `<64 hex>  zcd-cli-<target>.tar.xz` (`*` before the name is
-# accepted too). Every target pinned in the shim must be in the file, otherwise nothing changes:
-# a stale hash would make the shim refuse the new archive. Other lines are ignored.
+# sha256.sum lines look like `<64 hex>  zcd-cli-<target>.tar.xz` (`.zip` for Windows; `*` before
+# the name is accepted too). Every target pinned in the shim must be in the file, otherwise
+# nothing changes: a stale hash would make the shim refuse the new archive. A target whose pin is
+# empty (no release had a build for it yet) gets the hash when the file has one and stays empty
+# otherwise. Other lines are ignored.
 set -eu
 
 die() {
@@ -38,9 +40,9 @@ if ! awk -v version="$version" '
         name = $2
         sub(/^\*/, "", name)
         if (length(hash) != 64 || hash ~ /[^0-9a-f]/) next
-        if (name !~ /^zcd-cli-[A-Za-z0-9_.-]+\.tar\.xz$/) next
+        if (name !~ /^zcd-cli-[A-Za-z0-9_.-]+\.(tar\.xz|zip)$/) next
         sub(/^zcd-cli-/, "", name)
-        sub(/\.tar\.xz$/, "", name)
+        sub(/\.(tar\.xz|zip)$/, "", name)
         gsub(/-/, "_", name)
         sums[name] = hash
         next
@@ -50,6 +52,10 @@ if ! awk -v version="$version" '
         key = $0
         sub(/^ZCD_SHA256_/, "", key)
         sub(/=.*/, "", key)
+        if (!(key in sums) && $0 ~ /=""$/) {
+            print
+            next
+        }
         if (!(key in sums)) {
             print "pin-shim: no zcd-cli-<" key "> archive in the sums file" > "/dev/stderr"
             missing = 1

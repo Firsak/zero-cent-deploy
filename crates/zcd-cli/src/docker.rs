@@ -168,7 +168,7 @@ impl ImageBuilder for DockerBuildx {
         write_context(context, &root)
             .map_err(|err| local("cannot write the build context", err))?;
 
-        let mut command = tokio::process::Command::new(&self.program);
+        let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(&self.program));
         command
             .args(build_args(image, context.platform(), &metadata, &root))
             .stdin(Stdio::null())
@@ -202,9 +202,12 @@ impl ImageBuilder for DockerBuildx {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::PathBuf;
 
-    use zcd_core::ports::{BuildFile, ProjectId, RepositoryName};
+    #[cfg(unix)]
+    use zcd_core::ports::BuildFile;
+    use zcd_core::ports::{ProjectId, RepositoryName};
 
     use super::*;
 

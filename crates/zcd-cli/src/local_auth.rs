@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use zcd_core::ports::{CredentialKind, ProjectId};
 use zcd_gcp::auth::{
     ALLOW_CREDENTIALS_ENV, AdcFileInfo, CREDENTIALS_ENV, GITHUB_ACTIONS_ENV, UserAdc,
-    WELL_KNOWN_ADC, inspect_adc_json, parse_gcloud_account, source_label,
+    inspect_adc_json, parse_gcloud_account, source_label, well_known_adc,
 };
 use zcd_gcp::{CredentialsEnv, NetworkPolicy};
 
@@ -38,7 +38,7 @@ pub enum AdcFile {
     },
     /// No file; on Google infrastructure ADC uses the metadata server.
     MetadataServer,
-    /// No file (`path` is `None` when `HOME` is unset).
+    /// No file (`path` is `None` when `HOME`, on Windows `APPDATA`, is unset).
     Missing { path: Option<PathBuf> },
 }
 
@@ -85,9 +85,18 @@ pub struct LocalAuth {
 
 /// Reads the local facts through `probe`.
 pub async fn gather(probe: &dyn Probe, network: NetworkPolicy) -> LocalAuth {
-    let home = probe
-        .env("HOME")
-        .filter(|home| !home.is_empty())
+    let home = zcd_core::host::pick_home(
+        probe.env("HOME"),
+        probe.env("USERPROFILE"),
+        probe.os() == "windows",
+    )
+    .filter(|home| !home.is_empty())
+    .map(PathBuf::from);
+    // The directory of the well-known ADC file: HOME, on Windows APPDATA.
+    let (adc_root_env, adc_relative) = well_known_adc(probe.os());
+    let adc_root = probe
+        .env(adc_root_env)
+        .filter(|root| !root.is_empty())
         .map(PathBuf::from);
     let credentials_env = probe.env(CREDENTIALS_ENV).map(PathBuf::from);
     let credentials_policy = CredentialsEnv::from_env_values(
@@ -97,14 +106,15 @@ pub async fn gather(probe: &dyn Probe, network: NetworkPolicy) -> LocalAuth {
     let github_actions_wif = zcd_gcp::http::github_actions_wif(|name| probe.env(name));
     // The user's own file, as if the variable were unset: that is what `env -u` would give.
     let adc = match UserAdc::resolve(
-        home.clone().map(PathBuf::into_os_string),
+        adc_root.clone().map(PathBuf::into_os_string),
+        adc_relative,
         |path| probe.exists(path),
         probe.on_google_infrastructure(),
     ) {
         UserAdc::WellKnown(path) => read_adc_file(probe, path),
         UserAdc::MetadataServer => AdcFile::MetadataServer,
         UserAdc::Missing => AdcFile::Missing {
-            path: home.as_ref().map(|home| home.join(WELL_KNOWN_ADC)),
+            path: adc_root.as_ref().map(|root| root.join(adc_relative)),
         },
     };
     let gcloud_path = probe.which("gcloud");

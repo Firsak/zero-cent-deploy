@@ -174,6 +174,20 @@ else
     skipped="$skipped pip-audit"
 fi
 
+# What can be checked for Windows without Windows: clippy for the MSVC target. There is no MSVC
+# here, so the C build of aws-lc-sys is replaced by its links override (a check only: nothing is
+# linked or run). A newer aws-lc-sys has a new links name: rename aws_lc_0_47_0 below.
+step "Windows without Windows: clippy for x86_64-pc-windows-msvc (nothing linked)"
+if rustup target list --installed | grep -qx x86_64-pc-windows-msvc; then
+    cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc \
+        --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.rustc-cfg=["x86_64_pc_windows_msvc"]' \
+        --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.include="/nonexistent"' \
+        -- -D warnings
+else
+    echo "SKIPPED: the target is not installed (rustup target add x86_64-pc-windows-msvc)"
+    skipped="$skipped windows-clippy"
+fi
+
 # What can be checked for macOS without a Mac: cross-compiled clippy and bash 3.2 as /bin/sh.
 step "macOS without a Mac (scripts/check-macos.sh)"
 macos_status=0

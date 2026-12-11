@@ -1,0 +1,91 @@
+name: windows
+
+# The Windows release build (x86_64-pc-windows-msvc, experimental): Rust tests, the zcd.exe
+# version line, the consent hook under Git Bash (the shell Claude Code runs plugin hooks with on
+# Windows) and how the shim maps Git Bash to the Windows build. The runner has no Docker with
+# Linux containers, so no deploy runs here, and nothing here calls Google Cloud.
+#
+# ci.yml calls it on every push and pull request. A Windows minute costs about two Linux minutes
+# in a private repository, so there it can run alone, by hand:
+#   gh workflow run windows.yml --ref <branch>
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    # A cold build of the workspace on the Windows runner is slow.
+    timeout-minutes: 60
+    defaults:
+      run:
+        # Git Bash: the same shell as the plugin's shim and hook on Windows.
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows
+      # Code behind cfg(windows) is linted only here.
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Every later step runs even when an earlier one failed, and the tests do not stop at the
+      # first failing crate: one run shows every Windows problem.
+      - name: test
+        if: ${{ !cancelled() }}
+        env:
+          ZCD_OFFLINE: "1"
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee rust-test.log
+      - name: zcd.exe names its Windows target
+        if: ${{ !cancelled() }}
+        run: |
+          out="$(cargo run --quiet -p zcd-cli -- --version)"
+          echo "$out"
+          case "$out" in
+            *"(x86_64-pc-windows-msvc)"*) ;;
+            *) echo "::error::expected the target x86_64-pc-windows-msvc in: $out"; exit 1 ;;
+          esac
+      - name: consent hook tests (Git Bash)
+        if: ${{ !cancelled() }}
+        run: ZCD_PLUGIN_TESTS=hook sh tests/plugin/run.sh
+      # What the shim can rely on in Git Bash; printed for the record.
+      - name: tools of Git Bash the shim uses
+        if: ${{ !cancelled() }}
+        run: |
+          uname -s; uname -m
+          for tool in unzip powershell.exe cygpath tar xz sha256sum curl install; do
+            printf '%s: %s\n' "$tool" "$(command -v "$tool" || echo missing)"
+          done
+      # Until a release carries the Windows .zip, the shim refuses with "no build for
+      # x86_64-pc-windows-msvc"; afterwards it downloads, verifies and runs it. Both show that
+      # Git Bash maps to the Windows build.
+      - name: the shim maps Git Bash to the Windows build
+        if: ${{ !cancelled() }}
+        env:
+          ZCD_CACHE_DIR: ${{ runner.temp }}/zcd-cache
+        run: |
+          out="$(sh bin/zcd --version 2>&1)" || true
+          echo "$out"
+          case "$out" in
+            *"build for x86_64-pc-windows-msvc"* | *"(x86_64-pc-windows-msvc)"*) ;;
+            *) echo "::error::the shim did not pick x86_64-pc-windows-msvc in Git Bash"; exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-log-rust-windows
+          path: rust-test.log
+          retention-days: 3

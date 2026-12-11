@@ -117,7 +117,7 @@ pub fn checked_build_paths(
     let shown_context = if relative.as_os_str().is_empty() {
         ".".to_owned()
     } else {
-        relative.display().to_string()
+        zcd_core::host::slash_path(relative)
     };
     let lexical_context = root.join(relative);
     let context = std::fs::canonicalize(&lexical_context).map_err(|err| {
@@ -143,7 +143,7 @@ pub fn checked_build_paths(
     let lexical_dockerfile = lexical_join(&lexical_context, Path::new(&build.dockerfile));
     let shown_dockerfile = lexical_dockerfile
         .strip_prefix(&root)
-        .map(|path| path.display().to_string())
+        .map(zcd_core::host::slash_path)
         .map_err(|_| {
             refused(format!(
                 "the Dockerfile {} lies outside the repository {}",
@@ -281,8 +281,10 @@ impl AppImageBuilder for DockerAppBuilder {
         {
             return Ok(());
         }
-        let path =
-            docker_config::config_path(std::env::var_os("DOCKER_CONFIG"), std::env::var_os("HOME"));
+        let path = docker_config::config_path(
+            std::env::var_os("DOCKER_CONFIG"),
+            zcd_core::store::home_var(),
+        );
         registry_preflight(image, path.as_deref())
     }
 
@@ -300,7 +302,7 @@ impl AppImageBuilder for DockerAppBuilder {
             "building {} with docker buildx (linux/amd64)",
             build.image
         ));
-        let mut command = tokio::process::Command::new(&self.program);
+        let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(&self.program));
         command
             .args(app_build_args(build, &paths, &metadata))
             .stdin(Stdio::null())
@@ -469,7 +471,7 @@ impl DockerSmoke {
 
 /// Runs `program <args>` with a timeout and returns its trimmed stdout.
 async fn docker_output(program: &OsString, args: &[OsString]) -> Result<String, PortError> {
-    let mut command = tokio::process::Command::new(program);
+    let mut command = tokio::process::Command::new(zcd_gcp::program::resolve(program));
     command
         .args(args)
         .stdin(Stdio::null())

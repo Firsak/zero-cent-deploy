@@ -27,7 +27,6 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::io::{self, IsTerminal as _, Write as _};
-use std::os::fd::AsFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -50,7 +49,7 @@ use zcd_ext::neon::KEY_ENV;
 use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::{GcpClient, IamRest, NetworkPolicy, ProjectsRest, QuotaProject, SecretsRest};
 
-use crate::commands::ci::read_hidden_with;
+use crate::commands::ci::{read_hidden_with, terminal};
 use crate::commands::init::bootstrap_client;
 use crate::commands::route::project_of;
 
@@ -146,7 +145,7 @@ pub fn key_file_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> O
 pub fn key_file() -> Option<PathBuf> {
     key_file_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        zcd_core::store::home_var().as_deref(),
     )
 }
 
@@ -175,11 +174,24 @@ fn key_of(value: &SecretValue) -> Result<NeonKey, String> {
         .map_err(|_| "the Neon API key is not text".to_owned())
 }
 
+/// The mode bits of `file`.
+#[cfg(unix)]
+fn file_mode(file: &std::fs::File) -> io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(file.metadata()?.permissions().mode())
+}
+
+/// The mode bits of `file`. Windows has none: the key file there is as private as the user
+/// profile it lies in, so nothing is refused (0).
+#[cfg(not(unix))]
+fn file_mode(_file: &std::fs::File) -> io::Result<u32> {
+    Ok(0)
+}
+
 /// The stored key, `None` when there is no file. A file other users can read is refused (it
 /// holds a credential): fix its mode or log in again.
 pub fn read_key_file(path: &Path) -> Result<Option<NeonKey>, String> {
     use std::io::Read as _;
-    use std::os::unix::fs::PermissionsExt;
     let cannot = |err: io::Error| format!("cannot read {}: {err}", path.display());
     // One open: the mode checked is the mode of the file that is read.
     let mut file = match std::fs::File::open(path) {
@@ -187,7 +199,7 @@ pub fn read_key_file(path: &Path) -> Result<Option<NeonKey>, String> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(cannot(err)),
     };
-    let mode = file.metadata().map_err(cannot)?.permissions().mode();
+    let mode = file_mode(&file).map_err(cannot)?;
     let mut bytes = Vec::new();
     if let Err(err) = file.read_to_end(&mut bytes) {
         bytes.fill(0);
@@ -653,7 +665,7 @@ fn key_to_store() -> Result<NeonKey, String> {
     );
     // A prompt that does not show is no reason to stop.
     let _ = io::stderr().flush();
-    let value = read_hidden_with(stdin.as_fd(), &mut stdin.lock(), check_key_text);
+    let value = read_hidden_with(terminal(&stdin), &mut stdin.lock(), check_key_text);
     // Echo is off, so Enter showed no new line.
     eprintln!();
     key_of(&value?)
@@ -1105,7 +1117,6 @@ mod tests {
 
     #[test]
     fn the_key_comes_from_the_environment_then_the_private_file() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("zcd").join(KEY_FILE);
         assert_eq!(resolve_key_from(None, Some(&path)), Ok(None));
@@ -1123,27 +1134,44 @@ mod tests {
             Ok(Some(NeonKey::new(KEY))),
             "an empty variable counts as unset"
         );
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        let err = resolve_key_from(None, Some(&path)).expect_err("readable by others");
-        assert!(err.contains("chmod 600"), "{err}");
-        assert!(!err.contains("LEAKME"), "{err}");
+        // Windows has no mode bits: the user profile keeps the file private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            let err = resolve_key_from(None, Some(&path)).expect_err("readable by others");
+            assert!(err.contains("chmod 600"), "{err}");
+            assert!(!err.contains("LEAKME"), "{err}");
+        }
         std::fs::write(&path, "two words\n").expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
         let err = resolve_key_from(None, Some(&path)).expect_err("not a key");
         assert!(err.contains("zcd neon login"), "{err}");
     }
 
     #[test]
     fn the_key_file_lives_in_the_config_directory() {
-        let xdg = OsStr::new("/home/me/.cfg");
-        let home = OsStr::new("/home/me");
+        // An absolute path on this host (Windows needs a drive).
+        let abs = |path: &str| {
+            if cfg!(windows) {
+                format!("C:{path}")
+            } else {
+                path.to_owned()
+            }
+        };
+        let xdg = abs("/home/me/.cfg");
+        let home = abs("/home/me");
         assert_eq!(
-            key_file_path(Some(xdg), Some(home)),
-            Some(PathBuf::from("/home/me/.cfg/zcd/neon-api-key"))
+            key_file_path(Some(OsStr::new(&xdg)), Some(OsStr::new(&home))),
+            Some(PathBuf::from(abs("/home/me/.cfg/zcd/neon-api-key")))
         );
         assert_eq!(
-            key_file_path(Some(OsStr::new("relative")), Some(home)),
-            Some(PathBuf::from("/home/me/.config/zcd/neon-api-key"))
+            key_file_path(Some(OsStr::new("relative")), Some(OsStr::new(&home))),
+            Some(PathBuf::from(abs("/home/me/.config/zcd/neon-api-key")))
         );
         assert_eq!(key_file_path(None, Some(OsStr::new("rel"))), None);
         assert_eq!(key_file_path(None, None), None);
@@ -1151,7 +1179,6 @@ mod tests {
 
     #[test]
     fn login_stores_a_key_only_after_neon_accepted_it() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config/zcd").join(KEY_FILE);
         let neon = FakeNeon::new().with_project(
@@ -1175,8 +1202,12 @@ mod tests {
         let text = block_on(login(&neon, &key, &path)).expect("stored");
         assert!(text.contains("the key sees 1 Neon project;"), "{text}");
         assert!(!text.contains("LEAKME"), "{text}");
-        let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(read_key_file(&path), Ok(Some(key)));
 
         let out = logout(&path, true).expect("logout");

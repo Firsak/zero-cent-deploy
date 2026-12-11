@@ -4,7 +4,8 @@
 #
 # Where zcd comes from, first match wins:
 #   1. ZCD_BIN=<path>: a zcd you built yourself; it runs as is, without a hash check.
-#   2. The cache ${ZCD_CACHE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zcd}/<version>/<target>/zcd.
+#   2. The cache ${ZCD_CACHE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zcd}/<version>/<target>/zcd
+#      (zcd.exe on Windows).
 #      Every run checks it against zcd.sha256 next to it, the sha256 of the binary that the
 #      shim recorded when it installed it: a different, malformed or linked hash file stops
 #      everything. Without the file (a cache of an older shim) the release is downloaded and
@@ -21,11 +22,13 @@
 # and never downloads: without one it stops.
 #
 # After each release, .github/workflows/pin-shim.yml rewrites ZCD_VERSION and the ZCD_SHA256_*
-# lines (sha256 of the release .tar.xz) with .github/scripts/pin-shim.sh in a pull request.
+# lines (sha256 of the release .tar.xz, or .zip on Windows) with .github/scripts/pin-shim.sh in a
+# pull request. An empty pin means that release has no build for the target.
 # Builds: the static musl build on Linux x86_64, the macOS build on a Mac (Apple Silicon also
-# from an x86_64 shell under Rosetta). The musl build is also the one `zcd init` uploads to the
-# dist bucket for CI, which runs on Linux: on a Mac the shim installs it as well, verified the
-# same way, and passes its path to zcd in ZCD_DIST_BINARY (unless that is already set).
+# from an x86_64 shell under Rosetta), the Windows build (zcd.exe) in Git Bash on Windows x86_64.
+# The musl build is also the one `zcd init` uploads to the dist bucket for CI, which runs on
+# Linux: on a Mac or on Windows the shim installs it as well, verified the same way, and passes
+# its path to zcd in ZCD_DIST_BINARY (unless that is already set).
 set -eu
 
 ZCD_VERSION="0.2.1"
@@ -33,6 +36,7 @@ ZCD_REPO="Firsak/zero-cent-deploy"
 ZCD_SHA256_x86_64_unknown_linux_musl="94e18c5869d242fbe8968224d4c615dc29ba4e00d45e159092662a4a68e0ef20"
 ZCD_SHA256_x86_64_apple_darwin="09d4baf06206cb57c770e97436e2b441dc45e3603b6b9473826d2f8caf89b205"
 ZCD_SHA256_aarch64_apple_darwin="25d123fa961b455587a0f5629a02c4592cd926c51c9040bbb90d85ee49f8f320"
+ZCD_SHA256_x86_64_pc_windows_msvc=""
 
 die() {
     echo "zcd shim: $*" >&2
@@ -88,10 +92,20 @@ case "$(uname -s)-$(uname -m)" in
             target="x86_64-apple-darwin"
         fi
         ;;
-    *) die "no zcd release for $(uname -s)-$(uname -m) (releases cover Linux x86_64 and macOS); build zcd yourself and set ZCD_BIN
+    # Git Bash (Git for Windows) on Windows x86_64.
+    MINGW*-x86_64 | MSYS*-x86_64) target="x86_64-pc-windows-msvc" ;;
+    *) die "no zcd release for $(uname -s)-$(uname -m) (releases cover Linux x86_64, macOS and Windows x86_64); build zcd yourself and set ZCD_BIN
   cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
   export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\"" ;;
 esac
+
+# The release archive of a target ($archive_ext) and the name of zcd in it ($binary_name).
+names_of() { # target
+    case "$1" in
+        *-windows-*) archive_ext="zip" binary_name="zcd.exe" ;;
+        *) archive_ext="tar.xz" binary_name="zcd" ;;
+    esac
+}
 
 # The pinned archive sha256 of a target, in $pin; empty when this shim pins no build for it.
 pin_of() { # target
@@ -99,6 +113,7 @@ pin_of() { # target
         x86_64-unknown-linux-musl) pin="$ZCD_SHA256_x86_64_unknown_linux_musl" ;;
         x86_64-apple-darwin) pin="$ZCD_SHA256_x86_64_apple_darwin" ;;
         aarch64-apple-darwin) pin="$ZCD_SHA256_aarch64_apple_darwin" ;;
+        x86_64-pc-windows-msvc) pin="$ZCD_SHA256_x86_64_pc_windows_msvc" ;;
         *) pin="" ;;
     esac
     [ -n "$pin" ] || return 0
@@ -108,11 +123,13 @@ pin_of() { # target
     [ "${#pin}" -eq 64 ] || die "pinned sha256 for $1 is malformed"
 }
 
+names_of "$target"
+exe="$binary_name"
 pin_of "$target"
 want="$pin"
 [ -n "$want" ] || die "this shim pins no zcd $ZCD_VERSION build for $target (that release has none); update the plugin, or build zcd yourself and set ZCD_BIN
   cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
-  export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\""
+  export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/$exe\""
 
 # From stdin: the tools escape some file names in their output, and stdin has none.
 sha256_of() {
@@ -209,13 +226,41 @@ make_tmp() {
     trap 'rm -rf "$tmp"' EXIT
 }
 
+# Unpacks the verified archive $1 into the directory $2: a .tar.xz with tar, a .zip with unzip or,
+# in a Git Bash without unzip, with PowerShell's Expand-Archive.
+unpack() { # archive dir
+    case "$1" in
+        *.zip) ;;
+        *)
+            tar -xJf "$1" -C "$2"
+            return
+            ;;
+    esac
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$1" -d "$2" >/dev/null
+        return
+    fi
+    if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v cygpath >/dev/null 2>&1; then
+        die "cannot unpack $asset: neither unzip nor PowerShell (powershell.exe with cygpath) is on PATH; nothing was run"
+    fi
+    # The Windows paths reach PowerShell as environment variables, never as text of the command:
+    # PowerShell reads typographic quotes in a path (U+2018, U+2019, U+201C, U+201D) as quotes too.
+    zip_path="$(cygpath -w "$1")" || return 1
+    dir_path="$(cygpath -w "$2")" || return 1
+    [ -n "$zip_path" ] && [ -n "$dir_path" ] || return 1
+    ZCD_ZIP="$zip_path" ZCD_DEST="$dir_path" powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+        "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath \$env:ZCD_ZIP -DestinationPath \$env:ZCD_DEST -Force" \
+        </dev/null >/dev/null
+}
+
 # Downloads the release archive of target $1, checks it against the pinned sha256 $2 and installs
 # its zcd as $3, with the binary's own sha256 in $3.sha256. Returns 1 when no source worked; a
 # hash mismatch stops everything (nothing runs and no other source is tried). It runs as a
 # condition (`if`, `||`), where `set -e` does not apply, so every step checks its own result.
 install_target() { # target pinned-sha256 binary
     make_tmp
-    asset="zcd-cli-$1.tar.xz"
+    names_of "$1"
+    asset="zcd-cli-$1.$archive_ext"
     archive="$tmp/$asset"
     got=""
     for source in public gh token; do
@@ -231,9 +276,9 @@ install_target() { # target pinned-sha256 binary
     # Each archive unpacks into its own directory: a Mac installs two builds in one run.
     unpacked="$tmp/unpacked-$1"
     mkdir -p "$unpacked" || die "cannot create $unpacked; nothing was run"
-    tar -xJf "$archive" -C "$unpacked" || die "cannot unpack $asset; nothing was run"
-    found="$(find "$unpacked" -type f -name zcd | head -n 1)"
-    [ -n "$found" ] || die "archive $asset has no zcd binary"
+    unpack "$archive" "$unpacked" || die "cannot unpack $asset; nothing was run"
+    found="$(find "$unpacked" -type f -name "$binary_name" | head -n 1)"
+    [ -n "$found" ] || die "archive $asset has no $binary_name binary"
     mkdir -p "$(dirname "$3")" || die "cannot create the cache directory $(dirname "$3"); nothing was run"
     install -m 0755 "$found" "$3.partial.$$" || die "cannot write $3.partial.$$; nothing was run"
     # The binary's own sha256 for the check of every cached run, written before the binary
@@ -254,7 +299,7 @@ install_target() { # target pinned-sha256 binary
     fi
 }
 
-bin="$cache_root/$ZCD_VERSION/$target/zcd"
+bin="$cache_root/$ZCD_VERSION/$target/$exe"
 cache_only="${ZCD_SHIM_CACHE_ONLY:-}"
 downloaded=""
 if ! cached_ok "$bin"; then
@@ -263,16 +308,24 @@ if ! cached_ok "$bin"; then
   - gh auth login        (the shim then downloads with gh)
   - export ZCD_GITHUB_TOKEN=<token that can read $ZCD_REPO>
   - build zcd yourself:  cargo install --locked --path crates/zcd-cli --root \"\$HOME/.local/zcd-dev\"
-                         export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/zcd\""
+                         export ZCD_BIN=\"\$HOME/.local/zcd-dev/bin/$exe\""
     downloaded=1
 fi
 
-# On a Mac: the musl build of the same release for `zcd init`, which uploads it for CI. zcd checks
-# it against its zcd.sha256 whenever it reads it, so a cached one is not hashed here on every
-# run. Without it zcd still runs; only that upload is skipped, and the next run tries again.
+# On a Mac or on Windows: the musl build of the same release for `zcd init`, which uploads it
+# for CI. zcd checks it against its zcd.sha256 whenever it reads it, so a cached one is not
+# hashed here on every run. Without it zcd still runs; only that upload is skipped, and the next
+# run tries again.
 if [ "$target" != "$dist_target" ] && [ -z "${ZCD_DIST_BINARY:-}" ] && [ -z "$cache_only" ]; then
     dist_bin="$cache_root/$ZCD_VERSION/$dist_target/zcd"
-    if [ -x "$dist_bin" ] && [ -f "$dist_bin.sha256" ] && [ ! -L "$dist_bin.sha256" ]; then
+    # Git Bash never counts a Linux binary without an .exe name as executable, so there the
+    # installed file only has to be there; the shim never runs it.
+    dist_present=""
+    case "$target" in
+        *-windows-*) if [ -f "$dist_bin" ]; then dist_present=1; fi ;;
+        *) if [ -x "$dist_bin" ]; then dist_present=1; fi ;;
+    esac
+    if [ -n "$dist_present" ] && [ -f "$dist_bin.sha256" ] && [ ! -L "$dist_bin.sha256" ]; then
         :
     else
         pin_of "$dist_target"
@@ -285,13 +338,21 @@ if [ "$target" != "$dist_target" ] && [ -z "${ZCD_DIST_BINARY:-}" ] && [ -z "$ca
     fi
     if [ -n "$dist_bin" ]; then
         ZCD_DIST_BINARY="$dist_bin"
+        # zcd.exe reads Windows paths: C:\Users\... rather than Git Bash's /c/Users/...
+        case "$target" in
+            *-windows-*)
+                if command -v cygpath >/dev/null 2>&1; then
+                    ZCD_DIST_BINARY="$(cygpath -w "$dist_bin")" || ZCD_DIST_BINARY="$dist_bin"
+                fi
+                ;;
+        esac
         export ZCD_DIST_BINARY
     fi
 fi
 
 # The cache keeps at most two versions: this one and the newest other one, so going back one
 # release needs no download. Only what the shim itself put there is removed
-# (<version>/<target>/zcd, zcd.sha256 and their .partial files) and then the emptied
+# (<version>/<target>/zcd or zcd.exe, its .sha256 and their .partial files) and then the emptied
 # directories; a directory that holds anything else stays, and symbolic links are never
 # followed. Names must look like a version and a target, so a cache directory pointed at the
 # wrong place loses nothing else.
@@ -308,7 +369,7 @@ old_version_dir() { # dir
 # The binary of an old version, when it is a regular file the shim could have put there.
 old_binary() { # dir
     [ -d "$1/$target" ] && [ ! -L "$1/$target" ] || return 1
-    [ -f "$1/$target/zcd" ] && [ ! -L "$1/$target/zcd" ]
+    [ -f "$1/$target/$exe" ] && [ ! -L "$1/$target/$exe" ]
 }
 remove_version_dir() { # dir
     removed_target=""
@@ -321,7 +382,8 @@ remove_version_dir() { # dir
         esac
         removed=""
         for file in "$target_dir"/zcd "$target_dir"/zcd.partial.* "$target_dir"/zcd.sha256 \
-            "$target_dir"/zcd.sha256.partial.*; do
+            "$target_dir"/zcd.sha256.partial.* "$target_dir"/zcd.exe "$target_dir"/zcd.exe.partial.* \
+            "$target_dir"/zcd.exe.sha256 "$target_dir"/zcd.exe.sha256.partial.*; do
             [ -f "$file" ] && [ ! -L "$file" ] || continue
             case "$file" in
                 *.partial.*)
@@ -356,7 +418,7 @@ prune_cache() {
     for dir in "$cache_root"/*; do
         old_version_dir "$dir" || continue
         old_binary "$dir" || continue
-        if [ -z "$newest" ] || [ "$dir/$target/zcd" -nt "$newest/$target/zcd" ]; then
+        if [ -z "$newest" ] || [ "$dir/$target/$exe" -nt "$newest/$target/$exe" ]; then
             newest="$dir"
         fi
     done

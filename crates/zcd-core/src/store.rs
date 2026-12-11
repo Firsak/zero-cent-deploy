@@ -12,6 +12,16 @@ use std::path::{Path, PathBuf};
 use crate::changes::{RepoError, RepoFiles, RepoPath};
 use crate::plan::{PlanId, PlanStore, default_plan_dir};
 
+/// The user's home directory for zcd's own files (`~/.config/zcd`, `~/.local/state/zcd`): `HOME`;
+/// on Windows `USERPROFILE`, and `HOME` only without it ([`crate::host::pick_home`]).
+pub fn home_var() -> Option<std::ffi::OsString> {
+    crate::host::pick_home(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )
+}
+
 /// Plans as `<dir>/<plan-id>.json`. Directory and files are private to the user on Unix (plans
 /// can contain diffs of private repositories).
 #[derive(Debug, Clone)]
@@ -29,7 +39,7 @@ impl DirPlanStore {
     /// neither `XDG_STATE_HOME` nor `HOME` is a usable absolute path.
     pub fn from_env() -> Option<Self> {
         let xdg = env::var_os("XDG_STATE_HOME");
-        let home = env::var_os("HOME");
+        let home = home_var();
         default_plan_dir(xdg.as_deref(), home.as_deref()).map(Self::new)
     }
 

@@ -42,8 +42,22 @@ pub const ALLOW_CREDENTIALS_ENV: &str = "ZCD_ALLOW_CREDENTIALS_ENV";
 /// `GITHUB_ACTIONS=true` is set by GitHub Actions, where `google-github-actions/auth` (WIF) points
 /// [`CREDENTIALS_ENV`] at zcd's intended identity.
 pub const GITHUB_ACTIONS_ENV: &str = "GITHUB_ACTIONS";
-/// ADC file written by `gcloud auth application-default login`, relative to `$HOME`.
+/// ADC file written by `gcloud auth application-default login`, relative to `$HOME` (Linux,
+/// macOS).
 pub const WELL_KNOWN_ADC: &str = ".config/gcloud/application_default_credentials.json";
+/// The same file on Windows, relative to `%APPDATA%`.
+pub const WELL_KNOWN_ADC_WINDOWS: &str = "gcloud/application_default_credentials.json";
+
+/// Where the well-known ADC file lies on the OS `os` (`std::env::consts::OS`): the variable that
+/// names its directory and its path below that directory (AIP-4113, as google-cloud-auth
+/// resolves it).
+pub fn well_known_adc(os: &str) -> (&'static str, &'static str) {
+    if os == "windows" {
+        ("APPDATA", WELL_KNOWN_ADC_WINDOWS)
+    } else {
+        ("HOME", WELL_KNOWN_ADC)
+    }
+}
 /// OAuth scope zcd asks for (Cloud Run, Hosting, Billing, ... all accept it).
 pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 /// Host the real token sources talk to (named in offline refusals).
@@ -140,7 +154,8 @@ pub fn source_label(kind: CredentialKind) -> &'static str {
 /// resolved the way google-cloud-auth resolves it (AIP-4110).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserAdc {
-    /// `~/.config/gcloud/application_default_credentials.json`.
+    /// `~/.config/gcloud/application_default_credentials.json` (on Windows
+    /// `%APPDATA%\gcloud\application_default_credentials.json`).
     WellKnown(PathBuf),
     /// No file: google-cloud-auth would ask the GCE/Cloud Run metadata server.
     MetadataServer,
@@ -149,14 +164,17 @@ pub enum UserAdc {
 }
 
 impl UserAdc {
-    /// Pure resolution rule (tested without touching the real environment).
+    /// Pure resolution rule (tested without touching the real environment): `root` and
+    /// `relative` as [`well_known_adc`] names them (the value of `HOME` and [`WELL_KNOWN_ADC`]
+    /// outside Windows).
     pub fn resolve(
-        home: Option<OsString>,
+        root: Option<OsString>,
+        relative: &str,
         exists: impl Fn(&Path) -> bool,
         on_google: bool,
     ) -> Self {
-        if let Some(home) = home.filter(|home| !home.is_empty()) {
-            let path = PathBuf::from(home).join(WELL_KNOWN_ADC);
+        if let Some(root) = root.filter(|root| !root.is_empty()) {
+            let path = PathBuf::from(root).join(relative);
             if exists(&path) {
                 return Self::WellKnown(path);
             }
@@ -185,7 +203,7 @@ impl AdcLocation {
     pub fn detect() -> Self {
         Self::resolve(
             std::env::var_os(CREDENTIALS_ENV),
-            std::env::var_os("HOME"),
+            std::env::var_os(well_known_adc(std::env::consts::OS).0),
             |path| path.is_file(),
             on_google_infrastructure(),
         )
@@ -201,7 +219,12 @@ impl AdcLocation {
     ) -> Self {
         match credentials_env {
             Some(path) => Self::CredentialsEnv(PathBuf::from(path)),
-            None => Self::User(UserAdc::resolve(home, exists, on_google)),
+            None => Self::User(UserAdc::resolve(
+                home,
+                well_known_adc(std::env::consts::OS).1,
+                exists,
+                on_google,
+            )),
         }
     }
 }
@@ -490,7 +513,7 @@ impl GcloudTokenSource {
     }
 
     async fn run(&self, args: &[&str]) -> Result<Output, PortError> {
-        let mut command = tokio::process::Command::new(&self.program);
+        let mut command = tokio::process::Command::new(crate::program::resolve(&self.program));
         command
             .args(args)
             .kill_on_drop(true)
@@ -709,8 +732,7 @@ mod tests {
     #[test]
     fn adc_location_follows_aip_4110() {
         let home = Some(OsString::from("/home/dev"));
-        let well_known =
-            PathBuf::from("/home/dev/.config/gcloud/application_default_credentials.json");
+        let well_known = PathBuf::from("/home/dev").join(well_known_adc(std::env::consts::OS).1);
         let never = |path: &Path| -> bool { panic!("{} must not be checked", path.display()) };
         assert_eq!(
             AdcLocation::resolve(Some("/keys/sa.json".into()), home.clone(), never, false),
@@ -735,7 +757,7 @@ mod tests {
             AdcLocation::User(UserAdc::Missing)
         );
         assert_eq!(
-            UserAdc::resolve(None, |_| true, false),
+            UserAdc::resolve(None, WELL_KNOWN_ADC, |_| true, false),
             UserAdc::Missing,
             "no HOME, no well-known file"
         );

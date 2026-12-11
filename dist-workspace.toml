@@ -13,9 +13,10 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell"]
 # Target platforms to build apps for (Rust target-triple syntax)
-# Linux x86_64 (the static musl build is the one the plugin shim and CI run) and macOS on Intel and
-# Apple Silicon. dist picks GitHub's macOS runners for the macOS builds.
-targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin"]
+# Linux x86_64 (the static musl build is the one the plugin shim and CI run), macOS on Intel and
+# Apple Silicon, and Windows x86_64 (experimental; a .zip archive). dist picks GitHub's macOS and
+# Windows runners for those builds.
+targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
 # Where to host releases

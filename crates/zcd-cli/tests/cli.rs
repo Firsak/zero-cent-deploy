@@ -92,6 +92,7 @@ fn an_error_that_echoes_the_users_input_is_masked() {
             .args(["down", "blog", &format!("--confirm={confirm}")])
             .env("ZCD_OFFLINE", "1")
             .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
             .output()
             .expect("run zcd down");
         assert_eq!(out.status.code(), Some(1));
@@ -142,6 +143,7 @@ fn apply_and_repair_state_refuse_bad_input_before_any_request() {
     let out = zcd()
         .args(["apply", "../../etc/passwd"])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("ZCD_OFFLINE", "1")
         .output()
         .expect("run zcd apply");
@@ -178,6 +180,7 @@ fn deploy_needs_a_manifest_and_a_project_before_any_request() {
             .arg(dir)
             .env("ZCD_OFFLINE", "1")
             .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
             .env_remove("GITHUB_ACTIONS")
             .output()
             .expect("run zcd deploy")
@@ -230,6 +233,7 @@ fn route_and_domain_preview_refuse_bad_input_before_any_request() {
             .arg(&manifest)
             .env("ZCD_OFFLINE", "1")
             .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
             .env_remove("XDG_STATE_HOME")
             .output()
             .expect("run zcd")
@@ -372,6 +376,7 @@ fn preview_deploy(home: &std::path::Path, repo: &std::path::Path) -> std::proces
         .arg(repo)
         .env_clear()
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("ZCD_OFFLINE", "1")
         .output()
         .expect("run zcd deploy --preview")

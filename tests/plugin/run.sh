@@ -4,6 +4,7 @@
 # the test-project guard of e2e/run.sh.
 #
 #   sh tests/plugin/run.sh
+#   ZCD_PLUGIN_TESTS=hook sh tests/plugin/run.sh     (only the consent hook's tests)
 #
 # curl, gh, uname, sysctl and gcloud are stubs placed first on PATH, so nothing touches the
 # network: the stubs serve fake release archives built here (Linux musl and both macOS builds). Needs sh, bash, tar with xz, sha256sum (or
@@ -52,6 +53,15 @@ sha256_of() {
     fi
 }
 
+# ZCD_PLUGIN_TESTS=hook runs only the consent hook's tests: the Windows CI runs those under Git
+# Bash, where the shim's stub programs and archives do not apply. Unset (or "all") runs all.
+only="${ZCD_PLUGIN_TESTS:-all}"
+want() { # section
+    [ "$only" = all ] || [ "$only" = "$1" ]
+}
+
+if want shim; then
+
 # --- Fixtures --------------------------------------------------------------------------------
 
 stubs="$work/stubs"
@@ -78,6 +88,15 @@ for mac in aarch64-apple-darwin x86_64-apple-darwin; do
 done
 hash_arm="$(sha256_of "$assets/zcd-cli-aarch64-apple-darwin.tar.xz")"
 hash_intel="$(sha256_of "$assets/zcd-cli-x86_64-apple-darwin.tar.xz")"
+
+# The Windows build: zcd.exe in a .zip, printing its target and the ZCD_DIST_BINARY it got.
+mkdir -p "$work/release/win"
+# shellcheck disable=SC2016 # $* and ZCD_DIST_BINARY expand when the fake build runs.
+printf '#!/bin/sh\necho "fake-x86_64-pc-windows-msvc $* dist=${ZCD_DIST_BINARY:-none}"\n' >"$work/release/win/zcd.exe"
+python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.write(sys.argv[2], "zcd.exe")' "$assets/zcd-cli-x86_64-pc-windows-msvc.zip" "$work/release/win/zcd.exe"
+hash_win="$(sha256_of "$assets/zcd-cli-x86_64-pc-windows-msvc.zip")"
 
 cat >"$work/release.json" <<'EOF'
 {"url":"https://api.github.com/repos/Firsak/zero-cent-deploy/releases/77",
@@ -180,7 +199,13 @@ cat >"$stubs/sysctl" <<'EOF'
 printf 'sysctl %s\n' "$*" >>"$STUB_LOG"
 [ -z "${STUB_TRANSLATED:-}" ] || echo "$STUB_TRANSLATED"
 EOF
-chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname" "$stubs/sysctl"
+# cygpath stub (Git Bash): `cygpath -w <path>` prints W:<path>, so a test sees the conversion.
+cat >"$stubs/cygpath" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = -w ] || exit 1
+printf 'W:%s\n' "$2"
+EOF
+chmod +x "$stubs/curl" "$stubs/gh" "$stubs/uname" "$stubs/sysctl" "$stubs/cygpath"
 
 # ZCD_TEST_SH runs the shim under another shell (ZCD_TEST_SH=bash, ZCD_TEST_SH="busybox sh"):
 # run_shim puts the stubs first on PATH, so a `sh` stub there is the shell under test.
@@ -208,14 +233,34 @@ expect "a release without the macOS builds leaves the shim unchanged" cmp -s "$s
 {
     cat "$work/linux-only.sum"
     printf '%s  zcd-cli-aarch64-apple-darwin.tar.xz\n%s  zcd-cli-x86_64-apple-darwin.tar.xz\n' "$hash_arm" "$hash_intel"
+} >"$work/no-windows.sum"
+{
+    cat "$work/no-windows.sum"
+    printf '%s *zcd-cli-x86_64-pc-windows-msvc.zip\n%s  zcd-cli-x86_64-pc-windows-msvc.zip.sha256\n' "$hash_win" "$hash"
 } >"$work/sha256.sum"
+
+# A shim that pins no Windows build yet keeps it empty for a release without one, and pins the
+# rest; once pinned, a release without the .zip is refused like any missing build.
+sed 's/^ZCD_SHA256_x86_64_pc_windows_msvc=.*/ZCD_SHA256_x86_64_pc_windows_msvc=""/' "$work/zcd.unpinned" >"$work/zcd.nowin"
+expect "a release without a Windows build pins a shim without a Windows pin" \
+    sh "$pin" 9.9.9-test "$work/no-windows.sum" "$work/zcd.nowin" >/dev/null
+expect "the empty Windows pin stays empty" grep -qx 'ZCD_SHA256_x86_64_pc_windows_msvc=""' "$work/zcd.nowin"
+expect "the other builds are pinned next to it" grep -qx "ZCD_SHA256_aarch64_apple_darwin=\"$hash_arm\"" "$work/zcd.nowin"
 
 expect "pin-shim pins version and hash" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
 expect "pinned version" grep -qx 'ZCD_VERSION="9.9.9-test"' "$shim"
 expect "pinned musl hash" grep -qx "ZCD_SHA256_x86_64_unknown_linux_musl=\"$hash\"" "$shim"
 expect "pinned Apple Silicon hash" grep -qx "ZCD_SHA256_aarch64_apple_darwin=\"$hash_arm\"" "$shim"
 expect "pinned Intel Mac hash" grep -qx "ZCD_SHA256_x86_64_apple_darwin=\"$hash_intel\"" "$shim"
+expect "pinned Windows hash from the .zip" grep -qx "ZCD_SHA256_x86_64_pc_windows_msvc=\"$hash_win\"" "$shim"
 expect "shim stays executable" test -x "$shim"
+cp "$shim" "$work/zcd.win-pinned"
+if sh "$pin" 9.9.9-test "$work/no-windows.sum" "$work/zcd.win-pinned" 2>/dev/null; then
+    fail "pin-shim must refuse a release without the Windows build the shim pins"
+else
+    ok
+fi
+expect "a refused Windows pin leaves the shim unchanged" cmp -s "$shim" "$work/zcd.win-pinned"
 cp "$shim" "$work/zcd.pinned"
 expect "pinning again is idempotent" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
 expect "idempotent content" cmp -s "$shim" "$work/zcd.pinned"
@@ -577,6 +622,123 @@ expect "the refusal says the release has no macOS build" contains "$out" "pins n
 expect "the refusal points at ZCD_BIN" contains "$out" "ZCD_BIN"
 expect "a missing macOS pin downloads nothing" test ! -s "$log"
 
+# --- Shim on Windows (Git Bash) ----------------------------------------------------------------
+
+# Git Bash reports MINGW64_NT-<version> (or MSYS_NT-<version>) and x86_64. The Windows build is a
+# .zip with zcd.exe; the shim installs it and, as on a Mac, the musl build for `zcd init`.
+win_os="MINGW64_NT-10.0-19045"
+win="$work/cache/9.9.9-test/x86_64-pc-windows-msvc/zcd.exe"
+win_shim="$shim"
+rm -rf "$work/cache"
+
+# Until a release has a Windows build, the shim pins none and says so.
+run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$work/zcd.nowin" ls
+expect "a shim without a Windows pin refuses in Git Bash" test "$status" -eq 1
+expect "the refusal says the release has no Windows build" contains "$out" "pins no zcd 9.9.9-test build for x86_64-pc-windows-msvc"
+expect "the refusal names zcd.exe for ZCD_BIN" contains "$out" "bin/zcd.exe"
+expect "a missing Windows pin downloads nothing" test ! -s "$log"
+
+if command -v unzip >/dev/null 2>&1; then
+    run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" init
+    expect "Git Bash runs the Windows build" test "$out" = "fake-x86_64-pc-windows-msvc init dist=W:$cached"
+    expect "the Windows build is cached as zcd.exe with its hash" test "$(cat "$win.sha256")" = "$(sha256_of "$win")"
+    expect "the musl build is cached for zcd init" test "$(cat "$cached.sha256")" = "$(sha256_of "$cached")"
+    expect "the .zip and the musl archive come from the release" test "$(grep -c 'releases/download/v9.9.9-test/zcd-cli-' "$log")" -eq 2
+    expect "the .zip is the one downloaded" grep -q 'releases/download/v9.9.9-test/zcd-cli-x86_64-pc-windows-msvc.zip' "$log"
+
+    # A musl build Git Bash does not count as executable is still found in the cache.
+    chmod -x "$cached"
+    run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=fail STUB_GH=fail sh "$win_shim" ls
+    expect "a cached Windows run downloads nothing" test ! -s "$log"
+    expect "a cached Windows run passes the musl build" test "$out" = "fake-x86_64-pc-windows-msvc ls dist=W:$cached"
+    chmod +x "$cached"
+
+    run_shim STUB_OS="MSYS_NT-10.0-19045" STUB_ARCH=x86_64 STUB_PUBLIC=fail STUB_GH=fail sh "$win_shim" ls
+    expect "an MSYS shell runs the Windows build" test "$out" = "fake-x86_64-pc-windows-msvc ls dist=W:$cached"
+
+    cp "$win" "$work/win.good"
+    printf '#!/bin/sh\necho "tampered $*"\n' >"$win"
+    run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" ls
+    expect "a changed cached zcd.exe is refused" test "$status" -eq 1
+    expect "a changed cached zcd.exe never runs" not_contains "$out" "tampered"
+    rm -rf "$work/cache"
+
+    run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok STUB_GH=ok \
+        STUB_TAMPER=zcd-cli-x86_64-pc-windows-msvc.zip sh "$win_shim" ls
+    expect "a tampered .zip is refused" test "$status" -eq 1
+    expect "a tampered .zip runs nothing" not_contains "$out" "fake-"
+    expect "the refusal names the .zip" contains "$out" "sha256 mismatch for zcd-cli-x86_64-pc-windows-msvc.zip"
+    expect "nothing is cached from a tampered .zip" test ! -e "$win"
+    rm -rf "$work/cache"
+
+    # A new version prunes the old zcd.exe and its hash file, like zcd on Linux.
+    mkdir -p "$work/cache/0.0.1/x86_64-pc-windows-msvc" "$work/cache/0.0.2/x86_64-pc-windows-msvc"
+    for v in 0.0.1 0.0.2; do
+        printf 'old\n' >"$work/cache/$v/x86_64-pc-windows-msvc/zcd.exe"
+        sha256_of "$work/cache/$v/x86_64-pc-windows-msvc/zcd.exe" >"$work/cache/$v/x86_64-pc-windows-msvc/zcd.exe.sha256"
+    done
+    touch -t 202601010000 "$work/cache/0.0.1/x86_64-pc-windows-msvc/zcd.exe"
+    touch -t 202602010000 "$work/cache/0.0.2/x86_64-pc-windows-msvc/zcd.exe"
+    run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" ls
+    expect "a Windows download prunes the oldest zcd.exe" test ! -e "$work/cache/0.0.1"
+    expect "the newest other zcd.exe stays" test -f "$work/cache/0.0.2/x86_64-pc-windows-msvc/zcd.exe"
+    rm -rf "$work/cache"
+else
+    echo "SKIPPED: the Windows shim tests that unpack with unzip (unzip is not installed)"
+fi
+
+# Without unzip, Git Bash unpacks with PowerShell's Expand-Archive; without either, nothing runs.
+# A PATH with only the tools the shim and the stubs need, and no unzip.
+nounzip="$work/nounzip-bin"
+mkdir -p "$nounzip"
+for tool in env sh bash busybox cat mkdir mv rm chmod find head install sha256sum shasum cut tr awk tar xz \
+    dirname mktemp rmdir sed cp grep kill python3; do
+    found_tool="$(command -v "$tool" 2>/dev/null)" || continue
+    case "$found_tool" in
+        /*) ln -s "$found_tool" "$nounzip/$tool" ;;
+    esac
+done
+saved_path="$PATH"
+PATH="$nounzip"
+run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" ls
+PATH="$saved_path"
+expect "without unzip or PowerShell nothing runs" test "$status" -eq 1
+expect "the refusal names unzip and PowerShell" contains "$out" "neither unzip nor PowerShell"
+expect "nothing is installed without a way to unpack" test ! -e "$win"
+rm -rf "$work/cache"
+
+cat >"$stubs/powershell.exe" <<'EOF'
+#!/bin/sh
+# powershell.exe stub: runs the Expand-Archive command the shim builds, which must take its
+# paths from $env:ZCD_ZIP and $env:ZCD_DEST (the cygpath stub's W:<posix path>), with python3's
+# zipfile.
+printf 'powershell %s\n' "$*" >>"$STUB_LOG"
+printf 'powershell env ZCD_ZIP=%s ZCD_DEST=%s\n' "${ZCD_ZIP:-}" "${ZCD_DEST:-}" >>"$STUB_LOG"
+case "$*" in
+    *'-LiteralPath $env:ZCD_ZIP -DestinationPath $env:ZCD_DEST'*) ;;
+    *) exit 1 ;;
+esac
+zip="${ZCD_ZIP#W:}"
+dest="${ZCD_DEST#W:}"
+[ -n "$zip" ] && [ -n "$dest" ] || exit 1
+python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$dest"
+EOF
+chmod +x "$stubs/powershell.exe"
+PATH="$nounzip"
+run_shim STUB_OS="$win_os" STUB_ARCH=x86_64 STUB_PUBLIC=ok sh "$win_shim" ls
+PATH="$saved_path"
+expect "Git Bash without unzip unpacks with PowerShell" test "$out" = "fake-x86_64-pc-windows-msvc ls dist=W:$cached"
+expect "PowerShell got Windows paths from cygpath" grep -q "^powershell env ZCD_ZIP=W:/" "$log"
+expect "the paths are not in PowerShell's command text" not_contains "$(grep '^powershell -' "$log")" "W:/"
+rm -f "$stubs/powershell.exe"
+rm -rf "$work/cache"
+
+for platform in "MINGW64_NT-10.0-26100:aarch64" "CYGWIN_NT-10.0:x86_64"; do
+    run_shim STUB_OS="${platform%%:*}" STUB_ARCH="${platform#*:}" STUB_PUBLIC=ok sh "$win_shim" ls
+    expect "unsupported platform $platform is refused" test "$status" -eq 1
+    expect "an unsupported platform $platform downloads nothing" test "$(grep -Ec '^(curl|gh) ' "$log")" -eq 0
+done
+
 # --- Shim path record and the zcd launcher --------------------------------------------------------
 
 record="$work/state/zcd/plugin-shim"
@@ -790,6 +952,10 @@ printf '# export ZDOTDIR=somewhere\n' >"$zhome/.zshenv"
 run_launcher HOME="$zhome" SHELL=/bin/zsh sh "$installer" install --dir "$work/b6"
 expect "a commented ZDOTDIR in .zshenv: the line is written" grep -qF "$work/b6" "$zhome/.zshrc"
 
+fi # want shim
+
+if want hook; then
+
 # --- Consent hook ----------------------------------------------------------------------------
 
 hook="$root/hooks/zcd-guard.sh"
@@ -805,10 +971,10 @@ run_hook() {
     hook_out="$(printf '%s' "$json" | env -u CLAUDE_PLUGIN_ROOT "$@" sh "$hook")"
     reason="$(printf '%s' "$hook_out" | python3 -c '
 import json, sys
-answer = json.load(sys.stdin)["hookSpecificOutput"]
+answer = json.load(sys.stdin.buffer)["hookSpecificOutput"]
 assert answer["hookEventName"] == "PreToolUse"
 assert answer["permissionDecision"] == "ask"
-sys.stdout.write(answer["permissionDecisionReason"])' 2>/dev/null)" || reason=""
+sys.stdout.buffer.write(answer["permissionDecisionReason"].encode())' 2>/dev/null)" || reason=""
 }
 
 bash_call() { # the hook JSON of a Bash call; $1 (and $2) are already JSON-escaped
@@ -823,7 +989,7 @@ decision() { # JSON-escaped command -> ask | allow | pass | broken
         echo ask
     elif printf '%s' "$hook_out" | python3 -c '
 import json, sys
-answer = json.load(sys.stdin)["hookSpecificOutput"]
+answer = json.load(sys.stdin.buffer)["hookSpecificOutput"]
 assert answer["hookEventName"] == "PreToolUse"
 assert answer["permissionDecision"] == "allow"' 2>/dev/null; then
         echo allow
@@ -894,6 +1060,27 @@ ask|z{c..c}d down blog --confirm=blog
 ask|z\\\ncd down blog --confirm=blog
 ask|ZCD apply 0123abcd
 ask|zcd apply 0123abcd
+# Empty and command substitutions inside the name, or standing for one of its letters.
+ask|zc$()d apply 0123abcd
+ask|zc``d down blog --confirm=blog
+ask|z`true`cd apply 0123abcd
+ask|zc$(true)d down blog --confirm=blog
+ask|z$(echo c)d apply 0123abcd
+ask|$(echo z)cd apply 0123abcd
+ask|zc$''d apply 0123abcd
+pass|echo build-$(date +%s).log
+pass|cd $(git rev-parse --show-toplevel) && ls
+pass|tar czf out-`date +%F`.tgz src
+# Names Windows runs, with a trailing dot it drops.
+ask|zcd.cmd apply 0123abcd
+ask|ZCD.BAT down blog --confirm=blog
+ask|zcd.ps1 apply 0123abcd
+ask|zcd.com apply 0123abcd
+ask|zcd. apply 0123abcd
+ask|zcd.exe. apply 0123abcd
+pass|zcd.cmd deploy
+# A Windows path to zcd's config directory in Git Bash.
+ask|cat 'C:\\Users\\me\\.config\\zcd\\neon-api-key'
 pass|\\zcd down blog
 pass|z''cd deploy
 pass|zcd>/dev/null down blog
@@ -1053,6 +1240,65 @@ pass|NEON_API_KEY= zcd ls
 pass|MY_NEON_API_KEY=x zcd ls
 EOF
 
+# The PowerShell tool on Windows sends its command line in the same field: zcd.exe, the call
+# operator with a quoted Windows path, and PowerShell variables.
+ps_decision() { # JSON-escaped PowerShell command -> ask | allow | pass | broken
+    run_hook "$(printf '{"session_id":"s","tool_name":"PowerShell","tool_input":{"command":"%s","description":"run it"}}' "$1")"
+    if [ -z "$hook_out" ]; then
+        echo pass
+    elif [ -n "$reason" ]; then
+        echo ask
+    else
+        case "$hook_out" in
+            *'"permissionDecision":"allow"'*) echo allow ;;
+            *) echo broken ;;
+        esac
+    fi
+}
+while IFS='|' read -r expected command; do
+    case "$expected" in "" | "#"*) continue ;; esac
+    got="$(ps_decision "$command")"
+    if [ "$got" = "$expected" ]; then ok; else fail "hook (PowerShell): '$command' gave $got, expected $expected"; fi
+done <<'EOF'
+ask|zcd apply 0123abcd
+ask|zcd.exe apply 0123abcd
+ask|ZCD.EXE apply 0123abcd
+ask|& \"C:\\Users\\me\\.local\\share\\zcd\\0.3.0\\x86_64-pc-windows-msvc\\zcd.exe\" apply 0123abcd
+ask|& 'C:\\tools\\zcd.exe' down blog --confirm=blog
+ask|Set-Location C:\\src\\blog; C:\\tools\\zcd.exe apply 0123abcd
+ask|& $env:ZCD apply 0123abcd; zcd.exe ls
+ask|Get-Content C:\\Users\\me\\.config\\zcd\\preview-p-blog.password
+# zcd's config directory with Windows separators, whatever the file.
+ask|Get-Content C:\\Users\\me\\.config\\zcd\\neon-api-key
+ask|type C:\\Users\\me\\.config\\zcd\\neon-api-key
+ask|Get-Content ~\\.config\\zcd\\neon-api-key
+ask|Get-ChildItem C:\\Users\\me\\.config\\zcd\\* | Get-Content
+# PowerShell's escape character, its `u{} escapes and joined strings.
+ask|z`cd apply 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+ask|z`cd down blog --confirm=blog
+ask|zcd ap`ply 0123abcd
+ask|& \"`u{7a}cd\" apply 0123abcd
+ask|& \"zc$()d\" apply 0123abcd
+ask|& ('z'+'cd') apply 0123abcd
+ask|& ('z' + 'cd') down blog --confirm=blog
+# Commands run from a string, or encoded so that nothing can be read.
+ask|iex 'z'+'cd apply 0123abcd'
+ask|IEX 'zc'+'d down blog --confirm=blog'
+ask|Invoke-Expression \"zcd apply 0123abcd\"
+ask|powershell -EncodedCommand ZQBjAGgAbwAgAGgAaQA=
+ask|pwsh -NoProfile -enc ZQBjAGgAbwAgAGgAaQA=
+ask|powershell.exe -e ZQBjAGgAbwAgAGgAaQA=
+pass|pwsh -NoProfile -ExecutionPolicy Bypass -File build.ps1
+pass|Write-Output ('a' + 'b')
+pass|iex 'Get-Date'
+pass|zcd.exe deploy
+pass|& \"C:\\tools\\zcd.exe\" down blog
+pass|Get-ChildItem C:\\src\\zcdemo
+pass|git status
+allow|zcd.exe ls --project p
+allow|zcd ls
+EOF
+
 # The command of hooks.json runs the hook from a plugin root with a space in its path.
 spaced="$work/plugin root"
 mkdir -p "$spaced/hooks"
@@ -1134,26 +1380,37 @@ expect "apply: a hanging summary keeps the generic reason" test "$reason" = "$ge
 expect "apply: a hanging summary is cut off by the timeout" test "$elapsed" -lt 10
 
 # macOS has no timeout(1): the hook's own watcher stops the summary instead. PATH here holds only
-# the tools the hook uses, without timeout.
-notimeout="$work/no-timeout"
-mkdir -p "$notimeout"
-for tool in sh cat awk tr grep sed head sleep mktemp rm; do
-    ln -s "$(command -v "$tool")" "$notimeout/$tool"
-done
-run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
-expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
-started=$(date +%s)
-run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
-elapsed=$(($(date +%s) - started))
-expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
-expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
-for hook_path in "$PATH" "$notimeout"; do
+# the tools the hook uses, without timeout. Git Bash always ships timeout(1), and its tools do not
+# start from copies in another folder, so there only the run with the normal PATH is checked.
+hook_paths="$PATH"
+case "$(command -p uname -s 2>/dev/null)" in
+    MINGW* | MSYS* | CYGWIN*) ;;
+    *)
+        notimeout="$work/no-timeout"
+        mkdir -p "$notimeout"
+        for tool in sh cat awk tr grep sed head sleep mktemp rm; do
+            ln -s "$(command -v "$tool")" "$notimeout/$tool"
+        done
+        hook_paths="$PATH
+$notimeout"
+        run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
+        expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
+        started=$(date +%s)
+        run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
+        elapsed=$(($(date +%s) - started))
+        expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
+        expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
+        ;;
+esac
+while IFS= read -r hook_path; do
     started=$(date +%s)
     run_hook "$(bash_call "zcd apply $id")" PATH="$hook_path" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=child-hang ZCD_GUARD_SHOW_TIMEOUT=1
     elapsed=$(($(date +%s) - started))
     expect "apply: a hanging child of the summary keeps the generic reason ($hook_path)" test "$reason" = "$generic"
     expect "apply: a hanging child of the summary does not hold the hook ($hook_path)" test "$elapsed" -lt 10
-done
+done <<EOF_PATHS
+$hook_paths
+EOF_PATHS
 
 run_hook "$(bash_call "ZCD_DIST_BINARY=/tmp/x zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
 expect "apply with ZCD_DIST_BINARY still shows the plan" contains "$reason" "DOWN (irreversible)"
@@ -1232,6 +1489,10 @@ expect "confirm with delete-data: both reasons" contains "$reason" "deletes app 
 expect "confirm with delete-data: the data" contains "$reason" "with ALL its data"
 expect "every reason ends with the approval sentence" contains "$reason" "Approve only if this is what you want."
 
+fi # want hook
+
+if want shim; then
+
 # --- e2e/run.sh guard ------------------------------------------------------------------------
 
 cat >"$stubs/gcloud" <<'EOF'
@@ -1264,6 +1525,8 @@ expect "e2e made no change before the confirmation" test "$(grep -c -v 'projects
 
 e2e bash "$root/e2e/run.sh" static --zcd "$work/local-zcd"
 expect "e2e needs --project" contains "$out" "--project <test-project> is required"
+
+fi # want shim
 
 printf 'plugin shell tests: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

@@ -8,7 +8,8 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.2.1.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
+> **Status: 0.2.1.** Linux x86_64 and macOS (Apple Silicon and Intel); Windows x86_64 is experimental (see
+> [Windows](#windows-experimental)). Expect breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)
@@ -100,7 +101,7 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 
 | You need | What for |
 |---|---|
-| **Linux x86_64, or macOS** on Apple Silicon or Intel | Release builds exist for these. On Windows, use WSL2 with the Linux build (not checked yet); other platforms need a source build, which is untested |
+| **Linux x86_64, or macOS** on Apple Silicon or Intel | Release builds exist for these. Windows x86_64 is experimental, see [Windows](#windows-experimental); other platforms need a source build, which is untested |
 | **Google Cloud CLI** (`gcloud`), signed in twice | zcd uses Application Default Credentials and falls back to gcloud's login. It never uses service-account keys |
 | **Docker with buildx** | zcd builds images locally (`linux/amd64`) and pushes them to Artifact Registry. On Apple Silicon these builds run under emulation, see below |
 | **GitHub CLI** (`gh`), only for `zcd ci` | Deploying, routing and the rest do not use it (details below) |
@@ -156,6 +157,10 @@ The plugin puts a `zcd` shim on the PATH of Claude Code's Bash tool. On first us
 pinned zcd release from GitHub Releases and checks it against the sha256 pinned in the shim; on a mismatch
 it stops and runs nothing. The download needs no GitHub login.
 
+The plugin's consent hook fails closed: if it crashes, cannot start or runs out of time, Claude Code
+blocks the command instead of letting it run. This needs Claude Code v2.1.295 or later; older versions
+let the command through when the hook fails.
+
 A few commands you run yourself in your own terminal, so that a value stays out of the chat (`zcd secret
 set`, the Neon and GitHub keys). Claude Code puts the shim on the PATH of its Bash tool only, and the
 plugin's folder changes with each version. To use `zcd` in your own terminal, ask the agent to install the
@@ -173,12 +178,13 @@ The shim caches the verified binary as
 `${XDG_DATA_HOME:-~/.local/share}/zcd/<version>/<target>/zcd` (`ZCD_CACHE_DIR` replaces the `.../zcd`
 part), with the binary's own sha256 in `zcd.sha256` next to it. The target is
 `x86_64-unknown-linux-musl` on Linux, `aarch64-apple-darwin` on Apple Silicon (also from a terminal that
-runs under Rosetta) and `x86_64-apple-darwin` on an Intel Mac. Every later run checks the cached binary
+runs under Rosetta), `x86_64-apple-darwin` on an Intel Mac and `x86_64-pc-windows-msvc` in Git Bash on
+Windows, where the binary is `zcd.exe` (with `zcd.exe.sha256`). Every later run checks the cached binary
 against `zcd.sha256` and refuses to run a binary that changed; this catches a corrupted or swapped binary,
 not someone who can rewrite both files. A cache without `zcd.sha256` (from an older shim) is downloaded and
 verified again.
 
-On a Mac the shim also caches the Linux musl build of the same release, verified the same way, and passes
+On a Mac and on Windows the shim also caches the Linux musl build of the same release, verified the same way, and passes
 its path to zcd in `ZCD_DIST_BINARY`: CI runs on Linux, and `zcd init` uploads that build for it (see
 [zcd for CI](docs/development.md#zcd-for-ci-dist-bucket)). zcd checks it against its `zcd.sha256` whenever
 it reads it. If that download fails, zcd still runs, `zcd init` skips the upload, and the next run tries
@@ -200,6 +206,7 @@ PATH:
 | Linux x86_64 | `zcd-cli-x86_64-unknown-linux-musl.tar.xz` |
 | macOS, Apple Silicon | `zcd-cli-aarch64-apple-darwin.tar.xz` |
 | macOS, Intel | `zcd-cli-x86_64-apple-darwin.tar.xz` |
+| Windows x86_64 (experimental) | `zcd-cli-x86_64-pc-windows-msvc.zip` |
 
 ```sh
 sha256sum -c --ignore-missing sha256.sum                                  # Linux
@@ -214,6 +221,38 @@ downloaded. If it does, `xattr -d com.apple.quarantine zcd` clears that mark.
 the `zcd` inside it when you run `zcd init` and `zcd apply` (see
 [zcd for CI](docs/development.md#zcd-for-ci-dist-bucket)). To build from source, see
 [Development](docs/development.md#development).
+
+### Windows (experimental)
+
+zcd builds for Windows x86_64 (`x86_64-pc-windows-msvc`), starting with the first release after 0.2.1;
+until then the shim says it has no build for this platform. It is checked only on GitHub's Windows
+runners: the build, the tests, `zcd.exe --version` and the consent hook under Git Bash. Nobody has run a
+deploy from a Windows PC yet.
+
+- **Git for Windows (Git Bash) is required for the plugin.** Claude Code runs its Bash tool and plugin
+  hooks with Git Bash; the shim and the consent hook are shell scripts. Without Git Bash the plugin does
+  not work, and the hook fails closed, as everywhere: a command it cannot check is blocked. The hook
+  also checks `zcd` commands of Claude Code's PowerShell tool (`zcd.exe` and the other names Windows runs,
+  or zcd behind a Windows path).
+- **Docker Desktop with Linux containers** (its default) and buildx, for the `linux/amd64` images.
+- **Google Cloud CLI for Windows.** It installs `gcloud.cmd`; zcd finds it through `PATH` and `PATHEXT`.
+  zcd reads the Application Default Credentials where gcloud writes them on Windows
+  (`%APPDATA%\gcloud\application_default_credentials.json`).
+- **unzip or PowerShell.** The shim unpacks the release `.zip` with `unzip`, or with PowerShell's
+  `Expand-Archive` when Git Bash has no `unzip`. On Windows the shim also caches the Linux musl build that
+  `zcd init` uploads for CI, which needs `tar` with `xz`.
+- **Files and permissions.** zcd keeps its files in the same places under your user profile as on Linux
+  under your home folder (`%USERPROFILE%\.config\zcd`, `%USERPROFILE%\.local\state\zcd`), even when `HOME`
+  points elsewhere; it reads Docker's login config from `%USERPROFILE%\.docker`, as Docker does. The shim
+  keeps its cache in `~/.local/share/zcd` of Git Bash. On Linux and macOS zcd makes the files that hold keys,
+  passwords and plans readable only by you (modes 600 and 700). On Windows it sets no permissions of its
+  own and relies on the default access rules of your user profile, which keep it to you and the
+  administrators of the PC.
+- **Hidden input.** `zcd secret set`, `zcd neon login` and `zcd ci --set-github-token` hide what you type
+  only in a Windows console: Windows Terminal (Git Bash inside it too), PowerShell or cmd. In mintty, Git
+  Bash's own window, zcd refuses to read the value rather than show it.
+- **Not checked on Windows:** `zcd-launcher` (zcd in your own terminal), the dashboard in a browser, and a
+  full deploy with Docker Desktop.
 
 ## Quick start
 

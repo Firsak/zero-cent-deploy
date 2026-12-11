@@ -1,0 +1,4 @@
+# Every text file keeps LF line endings in a checkout on Windows too, where Git for Windows
+# otherwise checks text out with CRLF: the plugin's shim, launcher and consent hook are shell
+# scripts that Git Bash cannot run with CRLF, and tests compare files byte for byte.
+* text=auto eol=lf

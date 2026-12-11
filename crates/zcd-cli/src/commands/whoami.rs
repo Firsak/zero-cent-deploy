@@ -174,6 +174,40 @@ mod tests {
     }
 
     #[test]
+    fn on_windows_the_adc_file_is_read_from_appdata() {
+        use crate::local_auth::{AdcFile, gather};
+        use std::path::PathBuf;
+
+        let windows_adc = "/Users/dev/AppData/Roaming/gcloud/application_default_credentials.json";
+        let windows = || {
+            host()
+                .os("windows")
+                .env("USERPROFILE", "/Users/dev")
+                .file(windows_adc, &adc_json("zcd-spike-1a2b3c"))
+                // The Linux place under HOME is not where gcloud writes on Windows.
+                .file(ADC_PATH, &adc_json("authors-other-project"))
+        };
+        let probe = windows().env("APPDATA", "/Users/dev/AppData/Roaming");
+        let local = block_on(gather(&probe, NetworkPolicy::Offline));
+        match &local.adc {
+            AdcFile::Present { path, info } => {
+                assert_eq!(*path, PathBuf::from(windows_adc));
+                assert_eq!(info.quota_project.as_deref(), Some("zcd-spike-1a2b3c"));
+            }
+            other => panic!("expected the APPDATA file, got {other:?}"),
+        }
+        assert!(
+            !probe.touched().contains(&PathBuf::from(ADC_PATH)),
+            "{:?}",
+            probe.touched()
+        );
+        // Without APPDATA there is no well-known file to look for.
+        let probe = windows();
+        let local = block_on(gather(&probe, NetworkPolicy::Offline));
+        assert_eq!(local.adc, AdcFile::Missing { path: None });
+    }
+
+    #[test]
     fn credentials_variable_is_reported_but_never_opened() {
         let probe = host()
             .env("GOOGLE_APPLICATION_CREDENTIALS", "/keys/foreign-sa.json")

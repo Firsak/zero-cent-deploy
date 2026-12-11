@@ -2,9 +2,9 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/zcd-guard.sh\"", "timeout": 90 }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/zcd-guard.sh\"", "timeout": 90, "shell": "bash", "onFailure": "block" }
         ]
       }
     ]

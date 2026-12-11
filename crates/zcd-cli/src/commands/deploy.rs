@@ -154,7 +154,7 @@ pub fn config_dir_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) ->
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        zcd_core::store::home_var().as_deref(),
     )
 }
 
@@ -354,24 +354,24 @@ impl EmbeddedAudit for CliAudit {
     }
 }
 
-/// Preview passwords from the operating system's random source (`/dev/urandom`); never a
-/// weaker fallback.
+/// Preview passwords from the operating system's random source (`getrandom` on Linux,
+/// `ProcessPrng` on Windows); never a weaker fallback.
 pub struct OsPasswords;
 
 impl OsPasswords {
     /// `count` characters of `alphabet`, uniformly (rejection sampling, no modulo bias).
     fn draw(alphabet: &[u8], count: usize) -> Result<String, PortError> {
-        use std::io::Read as _;
-        let unavailable = |err: std::io::Error| PortError::Unavailable {
-            message: format!("cannot read /dev/urandom for a preview password: {err}"),
+        let unavailable = |err: getrandom::Error| PortError::Unavailable {
+            message: format!(
+                "no random bytes for a preview password from the operating system: {err}"
+            ),
         };
-        let mut random = std::fs::File::open("/dev/urandom").map_err(unavailable)?;
         // Largest multiple of the alphabet size that fits a byte.
         let limit = 256 - 256 % alphabet.len();
         let mut out = String::with_capacity(count);
         let mut buffer = [0u8; 64];
         while out.len() < count {
-            random.read_exact(&mut buffer).map_err(unavailable)?;
+            getrandom::fill(&mut buffer).map_err(unavailable)?;
             for byte in buffer {
                 if usize::from(byte) < limit && out.len() < count {
                     out.push(char::from(alphabet[usize::from(byte) % alphabet.len()]));
@@ -559,7 +559,7 @@ pub fn run_context(
 
 /// `git rev-parse HEAD` of `dir`, if it is a git checkout.
 fn local_commit(dir: &Path) -> Option<String> {
-    let output = Command::new("git")
+    let output = Command::new(zcd_gcp::program::resolve("git"))
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "HEAD"])
@@ -1187,15 +1187,23 @@ mod tests {
     #[test]
     fn the_password_file_lives_next_to_the_neon_key_and_names_project_and_app() {
         let os = |text: &str| std::ffi::OsString::from(text);
+        // An absolute path on this host (Windows needs a drive).
+        let abs = |path: &str| {
+            if cfg!(windows) {
+                format!("C:{path}")
+            } else {
+                path.to_owned()
+            }
+        };
         assert_eq!(
-            config_dir_path(Some(&os("/xdg")), Some(&os("/home/u"))),
-            Some(PathBuf::from("/xdg/zcd"))
+            config_dir_path(Some(&os(&abs("/xdg"))), Some(&os(&abs("/home/u")))),
+            Some(PathBuf::from(abs("/xdg/zcd")))
         );
         // A relative or empty XDG_CONFIG_HOME is ignored, as the XDG spec says.
         for xdg in ["relative", ""] {
             assert_eq!(
-                config_dir_path(Some(&os(xdg)), Some(&os("/home/u"))),
-                Some(PathBuf::from("/home/u/.config/zcd")),
+                config_dir_path(Some(&os(xdg)), Some(&os(&abs("/home/u")))),
+                Some(PathBuf::from(abs("/home/u/.config/zcd"))),
                 "{xdg:?}"
             );
         }
@@ -1381,6 +1389,7 @@ mod tests {
         assert!(!temp.path().join("zcd").exists());
     }
 
+    #[cfg(unix)]
     fn preview_report(password: Option<&str>) -> DeployReport {
         DeployReport {
             service: ServiceName {

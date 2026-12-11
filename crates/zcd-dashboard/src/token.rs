@@ -9,7 +9,7 @@
 //! answer but the one `Set-Cookie` contains it.
 
 use std::fmt;
-use std::io::{self, Read as _};
+use std::io;
 
 /// Random bytes in a token.
 pub const TOKEN_BYTES: usize = 32;
@@ -23,11 +23,11 @@ pub const QUERY: &str = "token";
 pub struct AccessToken(String);
 
 impl AccessToken {
-    /// A fresh token from the operating system's random source (`/dev/urandom`); never a weaker
-    /// fallback.
+    /// A fresh token from the operating system's random source (`getrandom` on Linux,
+    /// `ProcessPrng` on Windows); never a weaker fallback.
     pub fn generate() -> io::Result<Self> {
         let mut bytes = [0u8; TOKEN_BYTES];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         Ok(Self::from_bytes(bytes))
     }
 
