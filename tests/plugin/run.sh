@@ -974,7 +974,7 @@ import json, sys
 answer = json.load(sys.stdin)["hookSpecificOutput"]
 assert answer["hookEventName"] == "PreToolUse"
 assert answer["permissionDecision"] == "ask"
-sys.stdout.write(answer["permissionDecisionReason"])' 2>/dev/null)" || reason=""
+sys.stdout.buffer.write(answer["permissionDecisionReason"].encode())' 2>/dev/null)" || reason=""
 }
 
 bash_call() { # the hook JSON of a Bash call; $1 (and $2) are already JSON-escaped
