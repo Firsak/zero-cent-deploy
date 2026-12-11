@@ -971,7 +971,7 @@ run_hook() {
     hook_out="$(printf '%s' "$json" | env -u CLAUDE_PLUGIN_ROOT "$@" sh "$hook")"
     reason="$(printf '%s' "$hook_out" | python3 -c '
 import json, sys
-answer = json.load(sys.stdin)["hookSpecificOutput"]
+answer = json.load(sys.stdin.buffer)["hookSpecificOutput"]
 assert answer["hookEventName"] == "PreToolUse"
 assert answer["permissionDecision"] == "ask"
 sys.stdout.buffer.write(answer["permissionDecisionReason"].encode())' 2>/dev/null)" || reason=""
@@ -989,7 +989,7 @@ decision() { # JSON-escaped command -> ask | allow | pass | broken
         echo ask
     elif printf '%s' "$hook_out" | python3 -c '
 import json, sys
-answer = json.load(sys.stdin)["hookSpecificOutput"]
+answer = json.load(sys.stdin.buffer)["hookSpecificOutput"]
 assert answer["hookEventName"] == "PreToolUse"
 assert answer["permissionDecision"] == "allow"' 2>/dev/null; then
         echo allow
@@ -1386,6 +1386,10 @@ mkdir -p "$notimeout"
 for tool in sh cat awk tr grep sed head sleep mktemp rm; do
     ln -s "$(command -v "$tool")" "$notimeout/$tool"
 done
+# Git Bash's tools load their msys DLLs from their own folder or PATH; give the copies theirs.
+case "${OSTYPE:-}" in
+    msys* | cygwin*) cp /usr/bin/msys-*.dll "$notimeout/" ;;
+esac
 run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
 expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
 started=$(date +%s)
