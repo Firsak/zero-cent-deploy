@@ -1380,30 +1380,37 @@ expect "apply: a hanging summary keeps the generic reason" test "$reason" = "$ge
 expect "apply: a hanging summary is cut off by the timeout" test "$elapsed" -lt 10
 
 # macOS has no timeout(1): the hook's own watcher stops the summary instead. PATH here holds only
-# the tools the hook uses, without timeout.
-notimeout="$work/no-timeout"
-mkdir -p "$notimeout"
-for tool in sh cat awk tr grep sed head sleep mktemp rm; do
-    ln -s "$(command -v "$tool")" "$notimeout/$tool"
-done
-# Git Bash's tools load their msys DLLs from their own folder or PATH; give the copies theirs.
+# the tools the hook uses, without timeout. Git Bash always ships timeout(1), and its tools do not
+# start from copies in another folder, so there only the run with the normal PATH is checked.
+hook_paths="$PATH"
 case "$(command -p uname -s 2>/dev/null)" in
-    MINGW* | MSYS* | CYGWIN*) cp /usr/bin/msys-*.dll "$notimeout/" ;;
+    MINGW* | MSYS* | CYGWIN*) ;;
+    *)
+        notimeout="$work/no-timeout"
+        mkdir -p "$notimeout"
+        for tool in sh cat awk tr grep sed head sleep mktemp rm; do
+            ln -s "$(command -v "$tool")" "$notimeout/$tool"
+        done
+        hook_paths="$PATH
+$notimeout"
+        run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
+        expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
+        started=$(date +%s)
+        run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
+        elapsed=$(($(date +%s) - started))
+        expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
+        expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
+        ;;
 esac
-run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin"
-expect "apply without timeout(1): the summary is still read" test "$reason" = "$want"
-started=$(date +%s)
-run_hook "$(bash_call "zcd apply $id")" PATH="$notimeout" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=hang ZCD_GUARD_SHOW_TIMEOUT=1
-elapsed=$(($(date +%s) - started))
-expect "apply without timeout(1): a hanging summary keeps the generic reason" test "$reason" = "$generic"
-expect "apply without timeout(1): a hanging summary is cut off" test "$elapsed" -lt 10
-for hook_path in "$PATH" "$notimeout"; do
+while IFS= read -r hook_path; do
     started=$(date +%s)
     run_hook "$(bash_call "zcd apply $id")" PATH="$hook_path" CLAUDE_PLUGIN_ROOT="$plugin" STUB_SHOW=child-hang ZCD_GUARD_SHOW_TIMEOUT=1
     elapsed=$(($(date +%s) - started))
     expect "apply: a hanging child of the summary keeps the generic reason ($hook_path)" test "$reason" = "$generic"
     expect "apply: a hanging child of the summary does not hold the hook ($hook_path)" test "$elapsed" -lt 10
-done
+done <<EOF_PATHS
+$hook_paths
+EOF_PATHS
 
 run_hook "$(bash_call "ZCD_DIST_BINARY=/tmp/x zcd apply $id")" CLAUDE_PLUGIN_ROOT="$plugin"
 expect "apply with ZCD_DIST_BINARY still shows the plan" contains "$reason" "DOWN (irreversible)"
