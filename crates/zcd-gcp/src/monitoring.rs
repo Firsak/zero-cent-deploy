@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use reqwest::Url;
 use serde::Deserialize;
 use zcd_core::ks_state::Timestamp;
-use zcd_core::ports::{MonitoringApi, PortError, ProjectId, RunMeter, ServiceName};
+use zcd_core::ports::{FirestoreMeter, MonitoringApi, PortError, ProjectId, RunMeter, ServiceName};
 
 use crate::http::{GcpClient, api_url, path_segment};
 use crate::wire::opt_int64;
@@ -46,6 +46,10 @@ pub const MEMORY_ALLOCATION_METRIC: &str = "run.googleapis.com/container/memory/
 /// Metric of bytes Firebase Hosting sent (DELTA, INT64).
 pub const HOSTING_SENT_BYTES_METRIC: &str =
     "firebasehosting.googleapis.com/network/sent_bytes_count";
+/// Metrics of Firestore document reads, writes and deletes (DELTA, INT64).
+pub const FIRESTORE_READ_METRIC: &str = "firestore.googleapis.com/document/read_count";
+pub const FIRESTORE_WRITE_METRIC: &str = "firestore.googleapis.com/document/write_count";
+pub const FIRESTORE_DELETE_METRIC: &str = "firestore.googleapis.com/document/delete_count";
 /// Shortest alignment period Monitoring accepts.
 const MIN_WINDOW: Duration = Duration::from_secs(60);
 
@@ -144,6 +148,16 @@ pub fn run_usage_filter(meter: RunMeter) -> String {
     format!("metric.type = \"{metric}\" AND resource.type = \"cloud_run_revision\"")
 }
 
+/// The `filter` of a Firestore operations query: one kind, every database of the project.
+pub fn firestore_ops_filter(meter: FirestoreMeter) -> String {
+    let metric = match meter {
+        FirestoreMeter::Reads => FIRESTORE_READ_METRIC,
+        FirestoreMeter::Writes => FIRESTORE_WRITE_METRIC,
+        FirestoreMeter::Deletes => FIRESTORE_DELETE_METRIC,
+    };
+    format!("metric.type = \"{metric}\"")
+}
+
 /// The `filter` of the heartbeat query: the requests of one Cloud Run service answered 2xx.
 pub fn success_count_filter(service: &ServiceName) -> Result<String, PortError> {
     Ok(format!(
@@ -200,6 +214,16 @@ impl MonitoringApi for MonitoringRest {
         window: Duration,
     ) -> Result<u64, PortError> {
         self.sum(project, &run_usage_filter(meter), window).await
+    }
+
+    async fn firestore_ops(
+        &self,
+        project: &ProjectId,
+        meter: FirestoreMeter,
+        window: Duration,
+    ) -> Result<u64, PortError> {
+        self.sum(project, &firestore_ops_filter(meter), window)
+            .await
     }
 }
 

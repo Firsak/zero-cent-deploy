@@ -32,6 +32,7 @@ use crate::reconcile::deploy::DeploySpec;
 use crate::reconcile::domain::DomainSpec;
 use crate::reconcile::down::DownSpec;
 use crate::reconcile::firestore::FirestoreSpec;
+use crate::reconcile::graduate::GraduateSpec;
 use crate::reconcile::init::InitSpec;
 use crate::reconcile::neon::NeonLinkSpec;
 use crate::reconcile::postgres::PostgresSpec;
@@ -129,12 +130,16 @@ pub enum PlanBody {
     PostgresInit(Box<PostgresSpec>),
     /// `zcd secret rm`: deletes one app secret.
     SecretRm(Box<SecretRmSpec>),
+    /// One stage of `zcd graduate`: moving an app to a paid project of its own.
+    Graduate(Box<GraduateSpec>),
+    /// One stage of `zcd downgrade`: moving it back.
+    Downgrade(Box<GraduateSpec>),
 }
 
 impl PlanBody {
     /// The serialised `kind` tag (`repo-changes`, `init`, `revive`, `down`, `deploy`, `route`,
-    /// `domain`, `ci`, `neon-link`, `firestore-init`, `postgres-init`, `secret-rm`), used to dispatch
-    /// `zcd apply`.
+    /// `domain`, `ci`, `neon-link`, `firestore-init`, `postgres-init`, `secret-rm`, `graduate`,
+    /// `downgrade`), used to dispatch `zcd apply`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::RepoChanges(_) => "repo-changes",
@@ -149,6 +154,8 @@ impl PlanBody {
             Self::FirestoreInit(_) => "firestore-init",
             Self::PostgresInit(_) => "postgres-init",
             Self::SecretRm(_) => "secret-rm",
+            Self::Graduate(_) => "graduate",
+            Self::Downgrade(_) => "downgrade",
         }
     }
 }

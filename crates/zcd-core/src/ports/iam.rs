@@ -87,6 +87,24 @@ impl IamPolicy {
     /// Removes `member` from the unconditional bindings of `role` and drops bindings left empty;
     /// `false` if it was not there. Conditional bindings are never touched.
     pub fn remove_member(&mut self, role: &str, member: &Principal) -> bool {
+        self.remove_members_matching(role, |candidate| candidate == member)
+    }
+
+    /// `true` if a member `matches` in the unconditional binding of `role`.
+    pub fn has_member_matching(&self, role: &str, matches: impl Fn(&Principal) -> bool) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.role == role
+                && binding.is_unconditional()
+                && binding.members.iter().any(&matches)
+        })
+    }
+
+    /// [`Self::remove_member`] for every member that `matches`.
+    pub fn remove_members_matching(
+        &mut self,
+        role: &str,
+        matches: impl Fn(&Principal) -> bool,
+    ) -> bool {
         let mut changed = false;
         for binding in self
             .bindings
@@ -94,7 +112,7 @@ impl IamPolicy {
             .filter(|binding| binding.role == role && binding.is_unconditional())
         {
             let before = binding.members.len();
-            binding.members.retain(|candidate| candidate != member);
+            binding.members.retain(|candidate| !matches(candidate));
             changed |= binding.members.len() != before;
         }
         self.bindings.retain(|binding| !binding.members.is_empty());

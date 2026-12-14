@@ -323,3 +323,33 @@ async fn an_answer_for_another_job_fails_closed() {
     ));
     h.server.verify().await;
 }
+
+#[tokio::test]
+async fn pause_and_resume_post_their_verb_with_an_empty_body() {
+    let h = Harness::start().await;
+    for (verb, state) in [("pause", "PAUSED"), ("resume", "ENABLED")] {
+        let mut answer = synthetic_body("scheduler_job.json");
+        answer["state"] = json!(state);
+        Mock::given(method("POST"))
+            .and(path(format!("{JOB}:{verb}")))
+            .and(body_json(json!({})))
+            .respond_with(json(200, answer))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+    }
+    let api = scheduler(&h);
+    let paused = api.pause_job(&name()).await.expect("paused");
+    assert_eq!(paused.state, JobState::Paused);
+    let resumed = api.resume_job(&name()).await.expect("resumed");
+    assert_eq!(resumed.state, JobState::Enabled);
+    let bad = JobName {
+        job: "a/../b".into(),
+        ..name()
+    };
+    assert!(matches!(
+        api.pause_job(&bad).await,
+        Err(PortError::InvalidArgument { .. })
+    ));
+    h.server.verify().await;
+}

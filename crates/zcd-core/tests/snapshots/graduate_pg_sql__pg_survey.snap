@@ -1,0 +1,65 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: the tables maintenance mode covers (changes nothing)
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+DO $zcd$
+DECLARE
+  r record;
+  tables int := 0;
+  fn text;
+  foreign_objects bigint;
+BEGIN
+  FOR r IN
+    SELECT c.oid::pg_catalog.regclass AS t,
+           c.relkind = 'p' AS partitioned,
+           EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                    WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                      AND d.objid = c.oid AND d.deptype = 'e') AS extension,
+           pg_has_role(c.relowner, 'MEMBER') AS owned,
+           has_table_privilege(c.oid, 'TRIGGER') AS can_trigger
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p')
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+     ORDER BY c.oid
+  LOOP
+    tables := tables + 1;
+    RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'survey-table', 'name', r.t::text,
+      'partitioned', r.partitioned, 'extension', r.extension, 'owned', r.owned,
+      'trigger', r.can_trigger);
+  END LOOP;
+  SELECT coalesce((
+        SELECT CASE encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex')
+                 WHEN '52ea38caf6981b626180ebb0f2197b40097ef8259edfc6fe02d9eba6283597ee' THEN 'on'
+                 WHEN '320b2a06125159fbebb4bc53f52697095d51a37f141de2189f4b78f45ad38ad7' THEN 'off'
+                 ELSE 'other' END
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'zcd_maintenance' AND p.proname = 'block' AND p.pronargs = 0),
+        'absent') INTO fn;
+  SELECT coalesce((
+        SELECT (SELECT count(*) FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid)
+             + (SELECT count(*) FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid)
+             + (SELECT count(*) FROM pg_catalog.pg_proc p
+                 WHERE p.pronamespace = n.oid AND NOT (p.proname = 'block' AND p.pronargs = 0))
+             + (SELECT count(*) FROM pg_catalog.pg_trigger tg
+                  JOIN pg_catalog.pg_proc p ON p.oid = tg.tgfoid
+                 WHERE p.pronamespace = n.oid AND tg.tgname <> 'zcd_maintenance_block')
+          FROM pg_catalog.pg_namespace n WHERE n.nspname = 'zcd_maintenance'), 0) INTO foreign_objects;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'survey-done', 'tables', tables,
+    'schema', to_regnamespace('zcd_maintenance') IS NOT NULL, 'function', fn,
+    'foreign_objects', foreign_objects,
+    'server_version_num', current_setting('server_version_num')::int,
+    'database_bytes', pg_database_size(current_database()));
+END $zcd$;
+ROLLBACK;

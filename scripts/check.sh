@@ -115,6 +115,9 @@ fi
     .venv/bin/python -m coverage report --include='zcd_killswitch/reconcile.py' --fail-under=90 >/dev/null
     .venv/bin/python -m coverage report --include='zcd_killswitch/state.py' --fail-under=90 >/dev/null
     .venv/bin/python -m coverage report --include='zcd_killswitch/dispatch.py' --fail-under=90 >/dev/null
+    .venv/bin/python -m coverage report --include='zcd_killswitch/prices.py' --fail-under=90 >/dev/null
+    .venv/bin/python -m coverage report --include='zcd_killswitch/mirrors.py' --fail-under=90 >/dev/null
+    .venv/bin/python -m coverage report --include='zcd_killswitch/probe.py' --fail-under=90 >/dev/null
 )
 
 step "no-gcp-guard: test logs never mention googleapis.com"

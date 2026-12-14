@@ -19,8 +19,10 @@
 //!   `api-firestore`, `api-postgres-micro`) or has app secrets.
 //! * [`app_secrets`]: `zcd secret set|ls|rm`, the app secrets in Secret Manager, and how a
 //!   deploy attaches them.
+//! * [`graduate`]: `zcd graduate` and `zcd downgrade`, moving one app to a paid project of its
+//!   own under a monthly ceiling, and back.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 
@@ -33,6 +35,7 @@ pub mod deploy;
 pub mod domain;
 pub mod down;
 pub mod firestore;
+pub mod graduate;
 pub mod init;
 pub mod neon;
 pub mod neon_key;
@@ -72,6 +75,14 @@ pub trait Pause: Send + Sync {
     /// ([`within`]). Test pauses return at once, so a limit cuts only a fake that never
     /// answers (the fakes answer on the first poll).
     async fn time_limit(&self, duration: Duration);
+}
+
+/// The current time, for steps that wait for a deadline across several calls (a domain that
+/// moves, a data copy). The CLI passes the system clock; tests pass a clock that advances only
+/// when a [`Pause`] waits.
+pub trait Clock: Send + Sync {
+    /// Now.
+    fn now(&self) -> SystemTime;
 }
 
 /// Returns at once (tests, fakes).

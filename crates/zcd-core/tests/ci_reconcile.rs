@@ -67,6 +67,8 @@ fn run_service(name: &str) -> Service {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -175,6 +177,7 @@ impl World {
                 labels: Labels::new(),
                 retention: None,
                 default_event_based_hold: false,
+                project_number: None,
             },
         );
         let world = Self {
@@ -1467,6 +1470,8 @@ impl World {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: Some(image),
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         });
         self.ar.push_image(
             &system_repository(&project()),

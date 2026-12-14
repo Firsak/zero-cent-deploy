@@ -561,7 +561,7 @@ fn the_inventory_only_reads_and_is_deterministic() {
             .objects
             .calls()
             .iter()
-            .all(|call| matches!(call, StateCall::Read(_)))
+            .all(|call| matches!(call, StateCall::Read(_) | StateCall::List { .. }))
     );
 }
 
@@ -585,6 +585,7 @@ fn each_project_is_read_with_itself_as_quota_project() {
     let quota = RecordingQuota::default();
     let ports = InventoryPorts {
         quota: &quota,
+        budgets: None,
         ..fakes.ports(true)
     };
     block_on(collect(ports, None, now()));
@@ -658,4 +659,161 @@ fn ports_per_project_give_the_same_document_and_name_projects_without_ports() {
     assert_eq!(warning.message, "cannot set up the adapters");
     assert!(inventory.services.iter().all(|s| s.project == SHARED));
     assert!(!inventory.nothing_read);
+}
+
+/// `shop` moved to a paid project of its own (the isolated project of the sample world stands in
+/// for it): its row carries the ceiling, the forecast, Google's spend cap, the mirror (the higher
+/// of the project label and its own kill switch), the move and a ceiling reached in alert mode;
+/// the zero-cost project lists the app by its pointer.
+#[test]
+fn a_paid_project_shows_its_ceiling_spend_cap_and_move() {
+    use zcd_core::inventory::SpendCapView;
+    use zcd_core::ks_state::{
+        Amount, CeilingAlert, GraduateState, HardStop, KsState, OnCeiling, Timestamp, state_object,
+    };
+    use zcd_core::ports::{
+        BillingAccountId, BillingInfo, BudgetsApi, CLOUD_RUN_SERVICE_ID, Money, ProjectNumber,
+        SpendCapBudgetSpec, SpendCapOutput,
+    };
+    use zcd_core::reconcile::graduate::create::spend_cap_display_name;
+    use zcd_core::reconcile::graduate::progress::{
+        Pointer, PointerStage, Progress, pointer_location, progress_location,
+    };
+    use zcd_core::reconcile::graduate::{BillingMode, Direction};
+    use zcd_testkit::FakeProjects;
+    use zcd_testkit::inventory::ISOLATED_NUMBER;
+
+    let mut fakes = InventoryFakes::two_projects();
+    let paid = project_id(ISOLATED);
+    let shared = project_id(SHARED);
+    let mut isolated = fakes.projects.project(&paid).expect("isolated");
+    isolated.labels.insert("zcd-graduate".into(), "shop".into());
+    isolated.labels.insert("zcd-ks-level".into(), "50".into());
+    fakes.projects = FakeProjects::new()
+        .with_project(fakes.projects.project(&shared).expect("shared"))
+        .with_project(isolated);
+    let ts = |text: &str| Timestamp::parse(text).expect("timestamp");
+    let mut state = KsState::fresh_graduate(
+        HardStop {
+            mode: zcd_core::ks_state::HardStopMode::Off,
+            consented_by: None,
+            consented_at: None,
+            project_id: ISOLATED.into(),
+        },
+        GraduateState {
+            app: "shop".into(),
+            ceiling: "20".parse().expect("ceiling"),
+            currency: "EUR".into(),
+            fixed_monthly: Amount::ZERO,
+            on_ceiling: OnCeiling::Alert,
+            budget_id: "b2".into(),
+            prices_sha256: "ab".repeat(32),
+            ceiling_alert: Some(CeilingAlert {
+                interval: ts("2026-11-01T07:00:00Z"),
+                cost: "21".parse().expect("cost"),
+                at: ts("2026-11-11T10:00:00Z"),
+            }),
+        },
+    );
+    state.trip_level = zcd_core::ks_state::TripLevel::L0;
+    fakes.objects.put(
+        &state_object(ISOLATED_NUMBER),
+        &state.to_canonical_bytes().expect("state"),
+    );
+    fakes.objects.put(
+        &zcd_testkit::inventory::history_object(ISOLATED_NUMBER),
+        zcd_testkit::inventory::history_line_at("6", false, "2026-11-09T21:40:00Z").as_bytes(),
+    );
+    let mut progress = Progress::start(
+        "shop",
+        Direction::Up,
+        shared.clone(),
+        paid.clone(),
+        BillingMode::Own,
+        ts("2026-11-02T09:00:00Z"),
+    );
+    progress.maintenance.on = true;
+    progress.maintenance.since = Some(ts("2026-11-11T09:00:00Z"));
+    fakes.objects.put(
+        &progress_location(ISOLATED_NUMBER),
+        &serde_json::to_vec(&progress).expect("progress"),
+    );
+    fakes.objects.put(
+        &pointer_location(SHARED_NUMBER, "shop"),
+        &serde_json::to_vec(&Pointer {
+            to_project: paid.clone(),
+            stage: PointerStage::Data,
+        })
+        .expect("pointer"),
+    );
+    let account = BillingAccountId("111111-111111-111111".into());
+    fakes.billing = zcd_testkit::FakeBilling::new().with_link(BillingInfo {
+        project: paid.clone(),
+        account: Some(account.clone()),
+        enabled: true,
+    });
+    let budget = block_on(fakes.budgets.create_spend_cap_budget(
+        &account,
+        &SpendCapBudgetSpec {
+            display_name: spend_cap_display_name(&paid),
+            amount: Money {
+                currency_code: "EUR".into(),
+                units: 15,
+                nanos: 0,
+            },
+            project: ProjectNumber(ISOLATED_NUMBER.0),
+            service: CLOUD_RUN_SERVICE_ID.into(),
+        },
+    ))
+    .expect("spend cap");
+    fakes
+        .budgets
+        .simulate_output(&budget.name, SpendCapOutput::Enforced);
+
+    let inventory = block_on(collect(fakes.ports(false), None, now()));
+    assert!(inventory.warnings.is_empty(), "{:?}", inventory.warnings);
+    let row = inventory
+        .projects
+        .iter()
+        .find(|row| row.project == ISOLATED)
+        .expect("paid row");
+    let graduate = row.graduate.as_ref().expect("graduate row");
+    assert_eq!(graduate.app, "shop");
+    assert_eq!(graduate.ceiling.as_deref(), Some("20.00 EUR"));
+    assert_eq!(graduate.on_ceiling.as_deref(), Some("alert"));
+    assert_eq!(graduate.spend_cap, SpendCapView::Enforced);
+    // 6 EUR in the first 11 days and 5 hours of a month of 30 days and 1 hour, rounded up.
+    assert_eq!(graduate.forecast.as_deref(), Some("16.09 EUR"));
+    assert_eq!(graduate.mirror_level, Some(50));
+    let progress = graduate.move_progress.as_ref().expect("move");
+    assert_eq!(
+        (progress.direction.as_str(), progress.stage.as_str()),
+        ("up", "create")
+    );
+    assert!(progress.maintenance);
+    let alert = graduate.ceiling_alert.as_ref().expect("alert");
+    assert_eq!(alert.cost, "21.00 EUR");
+    let shared_row = &inventory.projects[0];
+    assert!(shared_row.graduate.is_none());
+    assert_eq!(shared_row.moved_apps.len(), 1);
+    assert_eq!(shared_row.moved_apps[0].app, "shop");
+    assert_eq!(shared_row.moved_apps[0].to_project, ISOLATED);
+    assert_eq!(shared_row.moved_apps[0].stage, "data");
+    // The zero-cost project reads no budgets.
+    let json = serde_json::to_value(&inventory).expect("json");
+    assert_eq!(json["projects"][1]["graduate"]["spend_cap"], "enforced");
+    assert_eq!(json["projects"][0]["graduate"], serde_json::Value::Null);
+
+    // After a full downgrade the pointer says the app is back: it is not listed as moved.
+    fakes.objects.put(
+        &pointer_location(SHARED_NUMBER, "shop"),
+        &serde_json::to_vec(&Pointer {
+            to_project: paid.clone(),
+            stage: PointerStage::Back,
+        })
+        .expect("pointer"),
+    );
+    let inventory = block_on(collect(fakes.ports(false), None, now()));
+    assert!(inventory.warnings.is_empty(), "{:?}", inventory.warnings);
+    assert!(inventory.projects[0].moved_apps.is_empty());
 }

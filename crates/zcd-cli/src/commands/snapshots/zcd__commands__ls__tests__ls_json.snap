@@ -15,7 +15,9 @@ expression: output.text
       "kill_switch_level": 0,
       "cost_this_month": "0.05",
       "cost": "recorded",
-      "complete": true
+      "complete": true,
+      "graduate": null,
+      "moved_apps": []
     },
     {
       "project": "zcd-shop-7b1d2e",
@@ -26,7 +28,9 @@ expression: output.text
       "kill_switch_level": 0,
       "cost_this_month": null,
       "cost": "no-data",
-      "complete": true
+      "complete": true,
+      "graduate": null,
+      "moved_apps": []
     }
   ],
   "services": [

@@ -514,6 +514,8 @@ fn sample_template() -> zcd_core::ports::RevisionTemplate {
         env: Vec::new(),
         labels: Default::default(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 

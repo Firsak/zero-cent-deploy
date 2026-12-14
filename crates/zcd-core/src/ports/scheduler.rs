@@ -126,6 +126,24 @@ pub trait SchedulerApi: Send + Sync {
     ) -> Result<SchedulerJob, PortError>;
     /// Deletes a job.
     async fn delete_job(&self, name: &JobName) -> Result<(), PortError>;
+    /// Pauses a job (`:pause`): it keeps its settings and does not run until resumed.
+    async fn pause_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        Err(PortError::Unsupported {
+            message: format!(
+                "pausing the Cloud Scheduler job {} is not supported",
+                name.job
+            ),
+        })
+    }
+    /// Resumes a paused job (`:resume`).
+    async fn resume_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        Err(PortError::Unsupported {
+            message: format!(
+                "resuming the Cloud Scheduler job {} is not supported",
+                name.job
+            ),
+        })
+    }
 }
 
 #[cfg(test)]

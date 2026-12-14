@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use wiremock::Mock;
 use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::{Mock, ResponseTemplate};
 use zcd_core::ports::{
-    BillingAccountId, BudgetName, BudgetSpec, BudgetsApi, CreditTypesTreatment, Money, PortError,
-    ProjectNumber,
+    BillingAccountId, BudgetName, BudgetSpec, BudgetsApi, CLOUD_RUN_SERVICE_ID,
+    CreditTypesTreatment, Money, PortError, ProjectNumber, SpendCap, SpendCapBudgetSpec,
+    SpendCapInput, SpendCapOutput,
 };
 use zcd_gcp::enablement::Sleeper;
 use zcd_gcp::{BudgetsRest, EnablementWait};
@@ -292,4 +293,214 @@ async fn invalid_amounts_and_names_are_refused_locally() {
         Err(PortError::InvalidArgument { .. })
     ));
     assert!(h.requests().await.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Spend caps
+// ---------------------------------------------------------------------------------------------
+
+const CAP_NAME: &str =
+    "billingAccounts/000000-000000-000000/budgets/3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+
+fn cap_spec() -> SpendCapBudgetSpec {
+    SpendCapBudgetSpec {
+        display_name: "zcd spend cap zcd-shop-9b8c7d".into(),
+        amount: eur(20, 0),
+        project: ProjectNumber(100_000_000_077),
+        service: CLOUD_RUN_SERVICE_ID.into(),
+    }
+}
+
+/// The only form Google accepts: one project and service, no credits, 50/80/100 % of current
+/// spend, project-level recipients, no topic, cap configured.
+fn cap_wire() -> Value {
+    json!({
+        "displayName": "zcd spend cap zcd-shop-9b8c7d",
+        "budgetFilter": {
+            "projects": ["projects/100000000077"],
+            "services": ["services/152E-C115-5142"],
+            "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+            "calendarPeriod": "MONTH",
+        },
+        "amount": {"specifiedAmount": {"currencyCode": "EUR", "units": "20", "nanos": 0}},
+        "thresholdRules": [
+            {"thresholdPercent": 0.5, "spendBasis": "CURRENT_SPEND"},
+            {"thresholdPercent": 0.8, "spendBasis": "CURRENT_SPEND"},
+            {"thresholdPercent": 1.0, "spendBasis": "CURRENT_SPEND"},
+        ],
+        "notificationsRule": {"enableProjectLevelRecipients": true},
+        "spendCap": {"inputState": "CONFIGURED"},
+    })
+}
+
+#[tokio::test]
+async fn a_spend_cap_budget_is_created_in_the_one_accepted_form() {
+    let h = Harness::start().await;
+    Mock::given(method("POST"))
+        .and(path(BUDGETS_PATH))
+        .and(body_json(cap_wire()))
+        .respond_with(replay_synthetic("budgets_spend_cap_budget.json"))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let (api, _) = budgets(&h);
+    let created = api
+        .create_spend_cap_budget(&account(), &cap_spec())
+        .await
+        .expect("created");
+    assert_eq!(created.name, BudgetName(CAP_NAME.into()));
+    assert_eq!(created.threshold_percents, [50, 80, 100]);
+    assert_eq!(created.credit_types, CreditTypesTreatment::ExcludeAll);
+    assert_eq!(created.pubsub_topic, None);
+    let sent: Value = serde_json::from_slice(&h.requests().await[0].body).expect("json");
+    assert!(!contains_key(&sent, "pubsubTopic"), "{sent}");
+    assert!(
+        !contains_key(&sent, "monitoringNotificationChannels"),
+        "{sent}"
+    );
+    h.server.verify().await;
+    assert_auth_headers(&h.requests().await);
+}
+
+#[tokio::test]
+async fn bad_spend_cap_specs_are_refused_before_sending() {
+    let h = Harness::start().await;
+    let (api, _) = budgets(&h);
+    let negative = SpendCapBudgetSpec {
+        amount: eur(-1, 0),
+        ..cap_spec()
+    };
+    let service = SpendCapBudgetSpec {
+        service: "services/152E-C115-5142".into(),
+        ..cap_spec()
+    };
+    for bad in [negative, service] {
+        assert!(
+            matches!(
+                api.create_spend_cap_budget(&account(), &bad).await,
+                Err(PortError::InvalidArgument { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(h.requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn google_s_refusal_of_a_spend_cap_form_is_not_waited_out() {
+    let h = Harness::start().await;
+    Mock::given(method("POST"))
+        .and(path(BUDGETS_PATH))
+        .respond_with(replay_synthetic("budgets_error_400_spend_cap_topic.json"))
+        .mount(&h.server)
+        .await;
+    let (api, slept) = budgets(&h);
+    let refused = api.create_spend_cap_budget(&account(), &cap_spec()).await;
+    assert!(
+        matches!(&refused, Err(PortError::InvalidArgument { message }) if message.contains("PubSub")),
+        "{refused:?}"
+    );
+    assert_eq!(h.requests().await.len(), 1);
+    assert!(slept.lock().expect("log").is_empty());
+}
+
+#[tokio::test]
+async fn the_spend_cap_state_is_read_and_unknown_output_states_are_kept() {
+    let h = Harness::start().await;
+    let mut unknown = synthetic_body("budgets_spend_cap_budget.json");
+    unknown["spendCap"]["outputState"] = json!("SUSPENDED_FOR_REVIEW");
+    let mut plain = synthetic_body("budgets_spend_cap_budget.json");
+    plain.as_object_mut().expect("budget").remove("spendCap");
+    let mut no_output = synthetic_body("budgets_spend_cap_budget.json");
+    no_output["spendCap"] = json!({"inputState": "CONFIGURED", "reconciling": true});
+    for body in [
+        synthetic_body("budgets_spend_cap_budget.json"),
+        unknown,
+        plain,
+        no_output,
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/{CAP_NAME}")))
+            .respond_with(json(200, body))
+            .up_to_n_times(1)
+            .mount(&h.server)
+            .await;
+    }
+    let (api, _) = budgets(&h);
+    let name = BudgetName(CAP_NAME.into());
+    assert_eq!(
+        api.spend_cap(&name).await,
+        Ok(Some(SpendCap {
+            input: SpendCapInput::Configured,
+            output: SpendCapOutput::Enforced,
+        }))
+    );
+    assert_eq!(
+        api.spend_cap(&name).await,
+        Ok(Some(SpendCap {
+            input: SpendCapInput::Configured,
+            output: SpendCapOutput::Other("SUSPENDED_FOR_REVIEW".into()),
+        }))
+    );
+    assert_eq!(api.spend_cap(&name).await, Ok(None));
+    assert_eq!(
+        api.spend_cap(&name).await,
+        Ok(Some(SpendCap {
+            input: SpendCapInput::Configured,
+            output: SpendCapOutput::Other("STATE_UNSPECIFIED".into()),
+        }))
+    );
+}
+
+#[tokio::test]
+async fn lifting_a_cap_patches_only_its_input_state() {
+    let h = Harness::start().await;
+    let mut lifted = synthetic_body("budgets_spend_cap_budget.json");
+    lifted["spendCap"] = json!({"inputState": "AWAITING_NEXT_PERIOD", "outputState": "ENFORCED"});
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/{CAP_NAME}")))
+        .and(query_param("updateMask", "spendCap.inputState"))
+        .and(body_json(
+            json!({"spendCap": {"inputState": "AWAITING_NEXT_PERIOD"}}),
+        ))
+        .respond_with(json(200, lifted))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let (api, _) = budgets(&h);
+    assert_eq!(
+        api.set_spend_cap_input(
+            &BudgetName(CAP_NAME.into()),
+            SpendCapInput::AwaitingNextPeriod
+        )
+        .await,
+        Ok(SpendCap {
+            input: SpendCapInput::AwaitingNextPeriod,
+            output: SpendCapOutput::Enforced,
+        })
+    );
+    h.server.verify().await;
+}
+
+#[tokio::test]
+async fn delete_waits_out_a_fresh_enablement() {
+    let h = Harness::start().await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/v1/{CAP_NAME}")))
+        .respond_with(replay_synthetic("budgets_error_403_service_disabled.json"))
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/v1/{CAP_NAME}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let (api, slept) = budgets(&h);
+    api.delete_budget(&BudgetName(CAP_NAME.into()))
+        .await
+        .expect("deleted");
+    assert_eq!(*slept.lock().expect("log"), vec![Duration::from_secs(20)]);
+    h.server.verify().await;
 }

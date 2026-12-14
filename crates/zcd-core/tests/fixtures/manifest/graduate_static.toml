@@ -1,0 +1,9 @@
+# static manifest with a minimal [graduate] table: every other key takes its default.
+schema = 1
+name = "shop"
+recipe = "static"
+project = "zcd-shop-4f2a1c"
+isolated = true
+
+[graduate]
+ceiling = 20

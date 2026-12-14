@@ -300,3 +300,78 @@ async fn malformed_ids_are_refused() {
         Err(PortError::Unsupported { .. })
     ));
 }
+
+#[tokio::test]
+async fn account_permissions_are_tested_and_only_asked_ones_kept() {
+    let h = Harness::start().await;
+    let asked = [
+        "billing.resourceAssociations.create",
+        "billing.budgets.create",
+        "billing.budgets.configureSpendCap",
+    ];
+    let mut answer = synthetic_body("billing_test_permissions.json");
+    answer["permissions"]
+        .as_array_mut()
+        .expect("permissions")
+        .push(json!("billing.accounts.close"));
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/billingAccounts/{ACCOUNT}:testIamPermissions"
+        )))
+        .and(body_json(json!({ "permissions": asked })))
+        .respond_with(json(200, answer))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let held = billing(&h)
+        .test_account_permissions(&account(), &asked)
+        .await
+        .expect("tested");
+    assert_eq!(
+        held.into_iter().collect::<Vec<_>>(),
+        [
+            "billing.budgets.create",
+            "billing.resourceAssociations.create"
+        ]
+    );
+    h.server.verify().await;
+    assert_auth_headers(&h.requests().await);
+}
+
+#[tokio::test]
+async fn no_permission_held_is_an_empty_set_and_reads_are_retried() {
+    let h = Harness::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/billingAccounts/{ACCOUNT}:testIamPermissions"
+        )))
+        .respond_with(json(
+            503,
+            json!({"error": {"code": 503, "message": "try again"}}),
+        ))
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/billingAccounts/{ACCOUNT}:testIamPermissions"
+        )))
+        .respond_with(json(200, json!({})))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let api = billing(&h);
+    let held = api
+        .test_account_permissions(&account(), &["billing.budgets.configureSpendCap"])
+        .await
+        .expect("tested");
+    assert!(held.is_empty());
+    // Testing permissions only reads: repeated after a 5xx like a GET.
+    assert_eq!(h.requests().await.len(), 2);
+    assert_eq!(
+        api.test_account_permissions(&account(), &[]).await,
+        Ok(Default::default())
+    );
+    assert_eq!(h.requests().await.len(), 2);
+    h.server.verify().await;
+}

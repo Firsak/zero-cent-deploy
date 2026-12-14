@@ -1,0 +1,38 @@
+{
+  "currency": "EUR",
+  "fetched_at": "2026-12-11T09:00:00Z",
+  "items": {
+    "0000-0000-0001": {
+      "kind": "run-cpu-active",
+      "price": "0.000021853",
+      "unit": "s"
+    },
+    "0000-0000-0002": {
+      "kind": "run-memory-active",
+      "price": "0.000002276",
+      "unit": "GiBy.s"
+    },
+    "0000-0000-0003": {
+      "kind": "run-cpu-idle",
+      "price": "0.000002276",
+      "unit": "s"
+    },
+    "0000-0000-0004": {
+      "kind": "run-memory-idle",
+      "price": "0.000002276",
+      "unit": "GiBy.s"
+    },
+    "0000-0000-0005": {
+      "kind": "run-requests",
+      "price": "0.00000037",
+      "unit": "count"
+    },
+    "0000-0000-0006": {
+      "kind": "hosting-egress",
+      "price": "-0.1347",
+      "unit": "GiBy"
+    }
+  },
+  "reserve_min": "1",
+  "schema": 2
+}

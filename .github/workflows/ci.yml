@@ -94,6 +94,9 @@ jobs:
           python -m coverage report --include='zcd_killswitch/reconcile.py' --fail-under=90
           python -m coverage report --include='zcd_killswitch/state.py' --fail-under=90
           python -m coverage report --include='zcd_killswitch/dispatch.py' --fail-under=90
+          python -m coverage report --include='zcd_killswitch/prices.py' --fail-under=90
+          python -m coverage report --include='zcd_killswitch/mirrors.py' --fail-under=90
+          python -m coverage report --include='zcd_killswitch/probe.py' --fail-under=90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -102,6 +102,7 @@ impl World {
             scheduler: &self.scheduler,
             http: &self.http,
             firestore: Some(&self.firestore),
+            cloudsql: None,
         }
     }
 
@@ -185,6 +186,8 @@ fn template(min: u32, max: u32, account: &str) -> RevisionTemplate {
         env: Vec::new(),
         labels: Labels::new(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 
@@ -409,6 +412,7 @@ fn bucket(name: &str) -> Bucket {
         labels: Labels::new(),
         retention: None,
         default_event_based_hold: false,
+        project_number: None,
     }
 }
 

@@ -1,6 +1,6 @@
 ---
 name: zero-cent-deploy
-description: Deploy the current repository to Google Cloud for about 0 EUR with the zcd CLI, check what costs money and the budget kill switch, or remove a deployed app. Use whenever the user asks, in any language, to deploy, ship or publish this repo or app, asks what costs money or whether the kill switch is armed or has tripped, asks what is deployed (apps, URLs, domains, databases, this month's spend), or asks to remove, delete or take down a deployed app.
+description: Deploy the current repository to Google Cloud for about 0 EUR with the zcd CLI, check what costs money and the budget kill switch, or remove a deployed app. Use whenever the user asks, in any language, to deploy, ship or publish this repo or app, asks what costs money or whether the kill switch is armed or has tripped, asks what is deployed (apps, URLs, domains, databases, this month's spend), asks to remove, delete or take down a deployed app, or asks to move an app that outgrew the free tier to a paid project under a monthly ceiling (or back).
 ---
 
 # Zero Cent Deploy
@@ -26,6 +26,7 @@ summaries and the questions before `zcd apply`; quote zcd's commands and output 
 | what is deployed, which URLs, domains or databases ("what do I have running") | `zcd ls` | summarize the services with their URLs, the domains, the databases and each project's spend this month; name any WARNINGS line |
 | show it all in a browser: spend chart, free-tier use, services, databases, warnings ("open the dashboard") | `zcd dashboard`, in the background: it serves until stopped | give the user the whole `http://127.0.0.1:<port>/?token=...` URL it printed (the token is new each run, and without it the dashboard answers 403; do not repeat it anywhere else); it only reads: everything once at start, then each panel shows the last data with its age and a load reads again in the background when that data is 30 s old; stop it when the user is done |
 | remove, delete or take down an app ("remove blog") | `zcd down <app>` in the app's repository | see "Plans" below |
+| keep an app warm, give it more CPU, memory or a bigger database, pay for it under a monthly limit ("move blog to a paid project"), or move it back | `zcd graduate` / `zcd downgrade` in the app's repository | see "Paid project" below |
 
 The app name is `name` in the app's `zcd.toml`; `zcd down` takes the project from that file too.
 If the user names an app that `zcd down` finds nothing for, say so instead of guessing.
@@ -188,10 +189,72 @@ token is missing, invalid or about to expire:
 
 `scheduler = "github"` uses GitHub's own `on: schedule` instead (no token; GitHub may skip runs).
 
+## Paid project (`zcd graduate`, `zcd downgrade`)
+
+`zcd graduate` moves one app into a Google Cloud project of its own that pays for warm instances,
+more CPU or memory, or Cloud SQL, under a monthly ceiling in the billing account's currency.
+`zcd downgrade` moves it back. Details for you and the user: `../../docs/graduate.md` relative to this
+skill's base directory.
+
+1. **When to suggest it.** Only when the user's need goes past the free tier (cold starts they mind,
+   more CPU or memory, a bigger database) or `zcd audit` shows `ready-to-graduate`. Mention it once, in
+   one or two plain sentences, with the monthly price zcd printed; never push it. Staying at 0 € is
+   always fine.
+2. **Before the first stage**, tell the user plainly:
+   - it costs real money every month: the plan prints the price of each part, at Google's list price;
+   - the ceiling can be passed by up to about 10 %, because Google's billing data is 10-12 hours late;
+     a paid Neon plan is billed by Neon, outside the ceiling;
+   - at the ceiling (default `on_ceiling = "stop"`) the app stops: Google's spend cap shows its own bare
+     503 page on every service of the paid project, and zcd's kill switch closes it until
+     `zcd revive`;
+   - a second billing account is recommended (`--billing-account <ID>`, the full ID from the user):
+     the free tier is per account, and with `--share-billing-account` their zero-cost projects may
+     start paying and be closed by their kill switch. Add `--share-billing-account` only when the user
+     chose it after hearing that.
+   Then add `[graduate]` to `zcd.toml` with the `ceiling` the user named (never pick an amount
+   yourself); show it and write it only after they agree.
+3. **The stages** are `create`, `ci`, `data`, `switch`, `cleanup`. Each `zcd graduate` (or
+   `zcd downgrade`) plans the next unfinished stage and prints a plan id: handle it as in "Plans" below,
+   one stage at a time, and tell the user what the stage did before planning the next. After `ci`, the
+   user commits and pushes the change to `zcd.toml` and the workflow; zcd waits for it. After an
+   interruption, run it again (`--resume` is the same as a plain run; zcd's messages name it). Planning the `data` stage of a Postgres app runs one
+   read-only job in the old project that lists the tables; it changes nothing.
+4. **Maintenance mode** (`data` and `switch`, only when data moves between two databases): before
+   applying `data`, tell the user the window the plan printed and what their users see: pages and reads
+   work, saving gets a maintenance page (503, try again in a few minutes), and deploys are refused
+   (exit 23) until `switch` ends. The app gets `ZCD_MAINTENANCE=1` in its environment during the window;
+   offer to add a small banner that reads it ("saving is paused for a few minutes"), as a code change the
+   user agrees to. Read-only requests other than GET (a search by POST) go in
+   `[graduate].maintenance_allow`; an own page in `maintenance_page`. During the window, answer
+   "is it broken?" with: it is the move, reads work, writes come back after `switch`.
+5. **Address.** `switch` moves the domain and leaves a temporary redirect (302) on the old address. A
+   new domain may show certificate errors for about 30 minutes. `cleanup` makes the redirect permanent
+   (301) on the app's own domain: browsers keep a 301 forever. Tell the user to report the move in
+   Google Search Console themselves; zcd does not.
+6. **Taking it back.** `--abort` works until `switch` makes the new database writable; after that only
+   `--resume` and then `zcd downgrade`.
+7. **Never without the user's explicit yes for exactly that step:** `--confirm=<app>` (cleanup),
+   `--abort`, `--delete-data=<app>`, `--accept-hard-stop=<app>`, `--accept-downtime=<app>`,
+   `--no-maintenance=<app>`, `--no-maintenance-filter`, `--share-billing-account`,
+   `zcd revive --lift-spend-cap`. Start the message for `cleanup`, `--delete-data` and
+   `--accept-hard-stop` with `Irreversible:`, and for `--accept-downtime`, `--no-maintenance` and
+   `--lift-spend-cap` with `Warning:`. Never run the next stage just because the last one finished: ask
+   once per stage in a normal message, then plan it.
+8. **Exit 22** from `zcd deploy`: the app moved to its paid project; deploys to the old project are
+   refused. Point to the updated `zcd.toml` (commit and push the `ci` stage change) and deploy from it.
+   **Exit 23**: maintenance mode while the data moves; do not retry, wait for `switch`. A scheduled
+   rebuild that falls in the window fails the same way and its GitHub job turns red: expected,
+   nothing was deployed, the next slot after `switch` runs.
+9. While Google enforces the spend cap (zcd reports it; every service answers 503), `zcd revive` alone
+   does not help: `zcd revive --project <paid project> --lift-spend-cap` lifts it until next month,
+   only when the user asks; raising the ceiling is an edit of `ceiling` and a new
+   `zcd graduate --stage create` (no billing flag once the paid project exists). In a project the kill
+   switch closed, that plan only writes the ceiling and opens nothing; then `zcd revive`.
+
 ## Plans
 
 `zcd down`, `revive`, `init`, `route`, `ci`, `neon link`, `firestore init`, `postgres init`,
-`secret rm`,
+`secret rm`, `graduate`, `downgrade`,
 `domain` (for a domain that is not bound yet, and with `--apply-dns|--cutover|--rollback`)
 and a first `deploy` only print a plan and its id. Only `zcd apply <plan-id>` executes it, and Claude Code asks the user for permission first;
 that dialog shows the plan's summary and is the only confirmation the user gives.
@@ -220,7 +283,8 @@ before planning; that is not a plan confirmation.
 - Never add `--confirm`, `--accept-hard-stop`, `--accept-location`, `--accept-free-tier-vm`,
   `--delete-data`,
   `--keep-rules`, `--replace-rules`, `--apply-dns`, `--cutover`, `--rollback`,
-  `--rebuild`, `--repair-state`, `--adopt`, `--rotate-password`, `--print-password`, `--tripwire`
+  `--rebuild`, `--repair-state`, `--adopt`, `--rotate-password`, `--print-password`, `--tripwire`,
+  the flags of "Paid project" item 7, `--billing-account`
   or `--fast-alerts`
   (it costs money once Google charges for alerting), and never run `zcd revive` or
   `zcd killswitch test`, unless the user asked for exactly that. Apply only plans made for the
@@ -247,6 +311,8 @@ before planning; that is not a plan confirmation.
   and point to `zcd revive --project <project>` (run it when the user asks; it prints a plan).
 - Exit code 21: the kill-switch state is missing or damaged. Point to
   `zcd doctor --repair-state --project <project>` (the user approves it).
+- Exit code 22: the app moved to its paid project (see "Paid project"); deploy it there.
+- Exit code 23: the app is in maintenance mode while its data moves; wait for the `switch` stage.
 - `GOOGLE_APPLICATION_CREDENTIALS is set and refused`: that variable, often exported in a shell
   profile for another project, would make zcd act as someone else's key. Do not open the key file
   and do not work around it. Tell the user to start Claude Code without it

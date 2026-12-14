@@ -914,6 +914,8 @@ fn apply_dns_never_writes_while_the_kill_switch_is_tripped() {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     });
     let err = block_on(plan_domain(
         world.ports(),

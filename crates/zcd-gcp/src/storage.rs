@@ -21,7 +21,8 @@ use serde::Deserialize;
 use serde_json::json;
 use zcd_core::ports::{
     Bucket, BucketSpec, BucketsApi, Generation, IAM_POLICY_VERSION, IamPolicy, Labels, ObjectInfo,
-    ObjectName, PortError, ProjectId, RetentionPolicy, StateStore, StoredObject, WritePrecondition,
+    ObjectName, PortError, ProjectId, ProjectNumber, RetentionPolicy, StateStore, StoredObject,
+    WritePrecondition,
 };
 
 use crate::http::{GcpClient, api_url, encoded_segment, path_segment};
@@ -187,6 +188,23 @@ impl BucketsApi for StorageRest {
     ) -> Result<Generation, PortError> {
         self.upload(object, bytes, content_type, precondition).await
     }
+
+    async fn delete_bucket(&self, name: &str) -> Result<(), PortError> {
+        // A bucket goes only once it is empty: every object first (one page at a time).
+        for object in StateStore::list(self, name, "").await? {
+            match self
+                .client
+                .delete::<serde_json::Value>(self.object_url(&object)?)
+                .await
+            {
+                Ok(_) | Err(PortError::NotFound { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        let url = self.url(&format!("b/{}", bucket_segment(name)?))?;
+        let _: serde_json::Value = self.client.delete(url).await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -277,6 +295,8 @@ struct WireBucket {
     retention_policy: Option<WireRetentionPolicy>,
     #[serde(default)]
     default_event_based_hold: Option<bool>,
+    #[serde(default)]
+    project_number: Option<String>,
 }
 
 /// `retentionPolicy` of the bucket resource: `retentionPeriod` is an unsigned 64-bit count of
@@ -354,6 +374,11 @@ fn bucket_from_wire(wire: WireBucket) -> Bucket {
             locked: policy.is_locked.unwrap_or(false),
         }),
         default_event_based_hold: wire.default_event_based_hold.unwrap_or(false),
+        project_number: wire
+            .project_number
+            .as_deref()
+            .and_then(|number| number.parse().ok())
+            .map(ProjectNumber),
     }
 }
 

@@ -21,15 +21,19 @@ queried live by the kill switch since 2026-11-15):
 - `run.googleapis.com/container/cpu/allocation_time` (DELTA, DOUBLE, vCPU-seconds) and
   `run.googleapis.com/container/memory/allocation_time` (DELTA, DOUBLE, GiB-seconds): what
   Cloud Run bills as instance time (sampled every 60 s, visible up to 120 s later);
-- `run.googleapis.com/request_count` (DELTA, INT64).
+- `run.googleapis.com/request_count` (DELTA, INT64);
+- `firestore.googleapis.com/document/read_ops_count`, `.../document/write_ops_count` and
+  `.../document/delete_ops_count` (DELTA, INT64, `firestore.googleapis.com/Database`; the
+  official list names these for billing, read 2026-12-13): successful document operations.
+  Read and priced only for a graduated app.
 
 Reading them is free at this volume: Cloud Monitoring bills read API calls by time series
 returned, and the first 1 million time series returned per billing account and month are free
 (cloud.google.com/monitoring/pricing, "Monitoring API calls", effective 2025-10-02, read
-2026-11-13). Each query here is reduced to one series, so a budget message costs 5 series:
-about 72 messages a day, 30 days, 5 series = about 11,000 series a month. The allotment is
-per billing account, so other use of the account (dashboards outside the console, Grafana)
-shares it; beyond it Google charges $0.50 per million series returned.
+2026-11-13). Each query here is reduced to one series, so a budget message costs 5 series (8 for
+a graduated app): about 72 messages a day, 30 days, 5 series = about 11,000 series a month.
+The allotment is per billing account, so other use of the account (dashboards outside the
+console, Grafana) shares it; beyond it Google charges $0.50 per million series returned.
 
 Prices are constants in the billing account's currency, assumed EUR (the budget is 1 unit of
 it). Sources:
@@ -48,6 +52,13 @@ Free allowances are subtracted conservatively: only their share of one hour (360
 Hosting, the monthly free tier / 730 for Cloud Run), since the rest of the day or month may
 already have used them, and other projects of the billing account share the Cloud Run free tier.
 The estimate is a tripwire, not an invoice.
+
+A graduated app (state with `graduate`) uses no constant: `graduate_estimate` prices the same
+reading with the prices object of its project (`prices.py`: list prices in the billing
+account's currency, no free tier subtracted, Firestore operations included), and its threshold
+is a share of the ceiling (`graduate_threshold`). Every vCPU-second and GiB-second is priced as
+active, idle minimum instances included (that errs high), and Cloud Run egress to the internet
+at the Hosting egress price (higher than Cloud Run's own, measured in EUR).
 """
 
 from __future__ import annotations
@@ -57,6 +68,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_UP, Decimal
 from typing import Any
 
+from . import prices as pr
 from .ports import TrafficSample
 
 GIB = Decimal(1024**3)
@@ -146,6 +158,84 @@ def threshold(budget: Decimal, percent: int) -> Decimal:
     """Spend per hour that trips: `percent` of the budget, at least `MIN_THRESHOLD_PER_HOUR`."""
     share = budget * percent / 100 if budget > 0 else Decimal(0)
     return _up(max(share, MIN_THRESHOLD_PER_HOUR))
+
+
+# ---------------------------------------------------------------------------------------------
+# Graduated app: prices from the prices object
+# ---------------------------------------------------------------------------------------------
+
+# Kind → Catalog usage unit the estimate needs; a price in another unit is not used.
+GRADUATE_UNITS = {
+    pr.KIND_RUN_CPU_ACTIVE: "s",
+    pr.KIND_RUN_MEMORY_ACTIVE: "GiBy.s",
+    pr.KIND_RUN_REQUESTS: "count",
+    pr.KIND_HOSTING_EGRESS: "GiBy",
+    pr.KIND_FIRESTORE_READS: "count",
+    pr.KIND_FIRESTORE_WRITES: "count",
+    pr.KIND_FIRESTORE_DELETES: "count",
+}
+# Kinds every estimate needs, whatever the traffic.
+GRADUATE_REQUIRED = (pr.KIND_RUN_CPU_ACTIVE, pr.KIND_RUN_MEMORY_ACTIVE, pr.KIND_RUN_REQUESTS,
+                     pr.KIND_HOSTING_EGRESS)
+
+
+def _graduate_price(prices: pr.GraduatePrices, kind: str) -> Decimal | None:
+    """The price of `kind`; `None` when the object has none. `PricesInvalid` when its unit is
+    not the one the estimate multiplies by."""
+    item = prices.price_of(kind)
+    if item is None:
+        return None
+    if item.unit != GRADUATE_UNITS[kind]:
+        raise pr.PricesInvalid(f"price of {kind} is per {item.unit!r}, expected per "
+                               f"{GRADUATE_UNITS[kind]!r}")
+    return item.price
+
+
+def graduate_estimate(sample: TrafficSample, seconds: int,
+                      prices: pr.GraduatePrices) -> Estimate:
+    """Spend per hour of a graduated app if the traffic of `sample` went on, at the list prices
+    of `prices`. `PricesInvalid` when a price it needs is missing or in another unit: Cloud Run
+    and Hosting always, a Firestore operation only when the sample has some (an app without
+    Firestore has no Firestore prices)."""
+    price: dict[str, Decimal] = {}
+    for kind in GRADUATE_REQUIRED:
+        found = _graduate_price(prices, kind)
+        if found is None:
+            raise pr.PricesInvalid(f"the prices object has no price for {kind}")
+        price[kind] = found
+    per_hour = Decimal(3600) / Decimal(seconds)
+    hosting_h = Decimal(sample.hosting_bytes) * per_hour
+    run_egress_h = Decimal(sample.run_internet_bytes) * per_hour
+    vcpu_h = sample.run_vcpu_seconds * per_hour
+    gib_h = sample.run_gib_seconds * per_hour
+    requests_h = Decimal(sample.run_requests) * per_hour
+    rate = ((hosting_h + run_egress_h) / GIB * price[pr.KIND_HOSTING_EGRESS]
+            + vcpu_h * price[pr.KIND_RUN_CPU_ACTIVE]
+            + gib_h * price[pr.KIND_RUN_MEMORY_ACTIVE]
+            + requests_h * price[pr.KIND_RUN_REQUESTS])
+    operations = 0
+    for kind, count in ((pr.KIND_FIRESTORE_READS, sample.firestore_reads),
+                        (pr.KIND_FIRESTORE_WRITES, sample.firestore_writes),
+                        (pr.KIND_FIRESTORE_DELETES, sample.firestore_deletes)):
+        if count == 0:
+            continue
+        unit_price = _graduate_price(prices, kind)
+        if unit_price is None:
+            raise pr.PricesInvalid(f"Firestore was used, but the prices object has no price "
+                                   f"for {kind}")
+        operations += count
+        rate += Decimal(count) * per_hour * unit_price
+    rate = _up(rate)
+    detail = (f"per hour: Hosting {hosting_h / GIB:.3f} GiB, run.app {run_egress_h / GIB:.3f} "
+              f"GiB, {vcpu_h:.0f} vCPU-s, {gib_h:.0f} GiB-s, {requests_h:.0f} requests, "
+              f"{Decimal(operations) * per_hour:.0f} Firestore operations (over "
+              f"{seconds // 60} min): about {rate} {prices.currency} per hour at list prices")
+    return Estimate(rate, detail)
+
+
+def graduate_threshold(ceiling: Decimal, percent: int) -> Decimal:
+    """Spend per hour that trips a graduated app: `percent` of its monthly ceiling."""
+    return _up(ceiling * percent / 100)
 
 
 # ---------------------------------------------------------------------------------------------

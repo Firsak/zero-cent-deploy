@@ -1,5 +1,6 @@
 //! In-memory [`RunApi`] with Cloud Run's observable semantics: template
-//! patches never touch ingress and set the service-level scaling back to its default,
+//! patches never touch ingress and set the service-level scaling back to its default (or keep
+//! the minimum asked for), replace every container (sidecars as written, unknown ones gone),
 //! `set_labels` replaces the whole map, a missing service is `NotFound`. Every template write records an immutable revision (ready by default; a test
 //! can mark one failed to model a broken candidate image).
 
@@ -11,7 +12,7 @@ use async_trait::async_trait;
 use zcd_core::ports::{
     Ingress, Labels, NewService, PortError, Principal, ProjectId, Revision, RevisionName,
     RevisionReadiness, RevisionTemplate, RunApi, Service, ServiceName, ServiceScaling,
-    TemplateSummary, TrafficRevision, TrafficStatus, TrafficTarget,
+    ServiceScalingWrite, TemplateSummary, TrafficRevision, TrafficStatus, TrafficTarget,
 };
 
 use crate::record::{Recorder, lock, recording_api};
@@ -30,6 +31,7 @@ pub enum RunCall {
         name: ServiceName,
         template: RevisionTemplate,
         traffic: Vec<TrafficTarget>,
+        scaling: ServiceScalingWrite,
     },
     SetTraffic {
         name: ServiceName,
@@ -89,7 +91,10 @@ impl Entry {
             labels: template.labels.clone(),
             image: Some(template.image.clone()),
             created_at: Some(created),
-            env: template.env.clone(),
+            // What the REST adapter writes for the app container (`PORT` with sidecars).
+            env: template.app_env(),
+            sidecars: sidecar_names(template),
+            unexpected_containers: Vec::new(),
         });
     }
 }
@@ -108,7 +113,18 @@ fn seeded_history(service: &Service) -> Vec<Revision> {
             image: service.image.clone(),
             created_at: Some(UNIX_EPOCH),
             env: Vec::new(),
+            sidecars: service.sidecars.clone(),
+            unexpected_containers: service.unexpected_containers.clone(),
         })
+        .collect()
+}
+
+/// Container names of the template's sidecars, as reads report them.
+fn sidecar_names(template: &RevisionTemplate) -> Vec<String> {
+    template
+        .sidecars
+        .iter()
+        .map(|sidecar| sidecar.name.clone())
         .collect()
 }
 
@@ -239,6 +255,15 @@ impl FakeRun {
             .unwrap_or_default()
     }
 
+    /// Seeds the template of an existing service, as if zcd had written it (no call recorded).
+    pub fn seed_template(&self, name: &ServiceName, template: RevisionTemplate) {
+        if let Some(entry) = lock(&self.services).get_mut(name) {
+            entry.service.image = Some(template.image.clone());
+            entry.service.sidecars = sidecar_names(&template);
+            entry.template = Some(template);
+        }
+    }
+
     /// Simulates a template edit behind zcd's back, e.g. in the console (no call recorded).
     pub fn simulate_template_change(
         &self,
@@ -250,6 +275,7 @@ impl FakeRun {
         {
             change(template);
             entry.service.image = Some(template.image.clone());
+            entry.service.sidecars = sidecar_names(template);
         }
     }
 
@@ -307,6 +333,8 @@ impl RunApi for FakeRun {
             name: name.clone(),
             spec: spec.clone(),
         })?;
+        // Like the REST adapter: a template it would refuse is refused here too.
+        spec.template.check_sidecars()?;
         let mut services = lock(&self.services);
         if services.contains_key(name) {
             return Err(PortError::AlreadyExists {
@@ -333,6 +361,8 @@ impl RunApi for FakeRun {
             scaling: Default::default(),
             traffic: traffic_statuses(name, &latest_100()),
             image: Some(spec.template.image.clone()),
+            sidecars: sidecar_names(&spec.template),
+            unexpected_containers: Vec::new(),
         };
         let mut entry = Entry {
             service: service.clone(),
@@ -356,18 +386,34 @@ impl RunApi for FakeRun {
         name: &ServiceName,
         template: &RevisionTemplate,
         traffic: &[TrafficTarget],
+        scaling: ServiceScalingWrite,
     ) -> Result<Service, PortError> {
         self.recorder.enter(RunCall::UpdateTemplate {
             name: name.clone(),
             template: template.clone(),
             traffic: traffic.to_vec(),
+            scaling,
         })?;
+        // Like the REST adapter: the template is checked before anything changes.
+        template.check_sidecars()?;
+        let min_instances = template.kept_instances(scaling)?;
         if let Some(vpc) = &template.vpc_egress
             && lock(&self.services).contains_key(name)
         {
             self.holds.hold(name, &vpc.subnetwork);
         }
         self.with_entry(name, |entry| {
+            // Like the REST adapter: more kept instances than the service-level maximum are
+            // refused before anything changes.
+            if let Some(max) = entry.service.scaling.max_instances
+                && max < min_instances
+            {
+                return Err(PortError::InvalidArgument {
+                    message: format!(
+                        "{min_instances} kept instances exceed the service-level maximum {max}"
+                    ),
+                });
+            }
             entry.revisions += 1;
             let revision = template
                 .revision
@@ -376,14 +422,19 @@ impl RunApi for FakeRun {
             entry.record_revision(name, &revision, template);
             entry.template = Some(template.clone());
             entry.service.image = Some(template.image.clone());
+            // The whole template is replaced: containers zcd did not write are gone.
+            entry.service.sidecars = sidecar_names(template);
+            entry.service.unexpected_containers = Vec::new();
             entry.service.latest_ready_revision = Some(revision);
             // Like the REST adapter: an empty split keeps the current traffic.
             if !traffic.is_empty() {
                 entry.service.traffic = traffic_statuses(name, traffic);
             }
             // updateMask=template,scaling: the service-level scaling goes back to automatic with
-            // no instance kept; the adapter sends the maximum the service has back.
+            // the instances `scaling` keeps (none by default); the adapter sends the maximum the
+            // service has back.
             entry.service.scaling = ServiceScaling {
+                min_instances,
                 max_instances: entry.service.scaling.max_instances,
                 ..ServiceScaling::default()
             };
@@ -543,13 +594,20 @@ impl RunApi for FakeRun {
                     request_timeout: template.request_timeout,
                     memory: Some(template.memory.clone()),
                     cpu: Some(template.cpu.to_string()),
-                    // The REST adapter always writes request-based CPU (`cpuIdle: true`).
+                    // The REST adapter always writes request-based CPU (`cpuIdle: true`), in
+                    // every container.
                     cpu_idle: Some(true),
                     service_account: Some(template.service_account.clone()),
-                    env: template.env.clone(),
+                    env: template.app_env(),
+                    vpc_egress: template.vpc_egress.clone(),
+                    cloudsql_instances: template.cloudsql_instances.clone(),
+                    sidecars: sidecar_names(template),
+                    unexpected_containers: Vec::new(),
                 },
                 None => TemplateSummary {
                     image: entry.service.image.clone(),
+                    sidecars: entry.service.sidecars.clone(),
+                    unexpected_containers: entry.service.unexpected_containers.clone(),
                     ..TemplateSummary::default()
                 },
             }

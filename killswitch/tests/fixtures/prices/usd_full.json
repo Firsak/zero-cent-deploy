@@ -1,0 +1,73 @@
+{
+  "currency": "USD",
+  "fetched_at": "2026-12-11T09:30:00Z",
+  "items": {
+    "1000-0000-0001": {
+      "kind": "run-cpu-active",
+      "price": "0.000024",
+      "unit": "s"
+    },
+    "1000-0000-0002": {
+      "kind": "run-memory-active",
+      "price": "0.0000025",
+      "unit": "GiBy.s"
+    },
+    "1000-0000-0003": {
+      "kind": "run-cpu-idle",
+      "price": "0.0000025",
+      "unit": "s"
+    },
+    "1000-0000-0004": {
+      "kind": "run-memory-idle",
+      "price": "0.0000025",
+      "unit": "GiBy.s"
+    },
+    "1000-0000-0005": {
+      "kind": "run-requests",
+      "price": "0.0000004",
+      "unit": "count"
+    },
+    "1000-0000-0006": {
+      "kind": "hosting-egress",
+      "price": "0.15",
+      "unit": "GiBy"
+    },
+    "1000-0000-0007": {
+      "kind": "firestore-reads",
+      "price": "0.0000003",
+      "unit": "count"
+    },
+    "1000-0000-0008": {
+      "kind": "firestore-writes",
+      "price": "0.0000009",
+      "unit": "count"
+    },
+    "1000-0000-0009": {
+      "kind": "firestore-deletes",
+      "price": "0.0000001",
+      "unit": "count"
+    },
+    "1000-0000-0010": {
+      "kind": "firestore-storage",
+      "price": "0.15",
+      "unit": "GiBy.mo"
+    },
+    "1000-0000-0011": {
+      "kind": "sql-instance",
+      "price": "0.0105",
+      "unit": "h"
+    },
+    "1000-0000-0012": {
+      "kind": "sql-storage",
+      "price": "0.09",
+      "unit": "GiBy.mo"
+    },
+    "1000-0000-0013": {
+      "kind": "sql-backup",
+      "price": "0",
+      "unit": "GiBy.mo"
+    }
+  },
+  "reserve_min": "1.18",
+  "schema": 2
+}

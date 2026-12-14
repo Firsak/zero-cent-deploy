@@ -25,6 +25,7 @@ pub enum PanelId {
     FreeTier,
     Hosting,
     KillSwitch,
+    Paid,
     Services,
     Firestore,
     Vms,
@@ -35,11 +36,12 @@ pub enum PanelId {
 
 impl PanelId {
     /// Every panel, in page order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Spend,
         Self::FreeTier,
         Self::Hosting,
         Self::KillSwitch,
+        Self::Paid,
         Self::Services,
         Self::Firestore,
         Self::Vms,
@@ -51,7 +53,9 @@ impl PanelId {
     /// The screen the panel is on.
     pub fn screen(self) -> Screen {
         match self {
-            Self::Spend | Self::FreeTier | Self::Hosting | Self::KillSwitch => Screen::Overview,
+            Self::Spend | Self::FreeTier | Self::Hosting | Self::KillSwitch | Self::Paid => {
+                Screen::Overview
+            }
             Self::Services => Screen::Services,
             Self::Firestore | Self::Vms | Self::Neon => Screen::Data,
             Self::Findings | Self::NotRun => Screen::Warnings,
@@ -65,6 +69,7 @@ impl PanelId {
             Self::FreeTier => "/panel/overview/free-tier",
             Self::Hosting => "/panel/overview/hosting",
             Self::KillSwitch => "/panel/overview/kill-switch",
+            Self::Paid => "/panel/overview/paid",
             Self::Services => "/panel/services/services",
             Self::Firestore => "/panel/data/firestore",
             Self::Vms => "/panel/data/vms",
@@ -81,6 +86,7 @@ impl PanelId {
             Self::FreeTier => "Cloud Run free tier this month",
             Self::Hosting => "Firebase Hosting egress, last 24 h",
             Self::KillSwitch => "Kill switch",
+            Self::Paid => "Paid projects",
             Self::Services => "Cloud Run services",
             Self::Firestore => "Firestore",
             Self::Vms => "VMs",
@@ -150,6 +156,10 @@ pub async fn fragment(reader: &Arc<Reader>, panel: PanelId) -> String {
                 overview::kill_switch(&inventory.data, &heartbeat.data),
                 combined([&inventory.freshness, &heartbeat.freshness]),
             )
+        }
+        PanelId::Paid => {
+            let shown = reader.inventory_panel().await;
+            (overview::paid(&shown.data), shown.freshness)
         }
         PanelId::Services => {
             let shown = reader.services_panel().await;

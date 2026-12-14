@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use zcd_core::audit::HOSTING_FREE_BYTES_PER_DAY;
-use zcd_core::inventory::{CostView, Inventory, KillSwitchView, ProjectRow};
+use zcd_core::inventory::{CostView, Inventory, KillSwitchView, ProjectRow, SpendCapView};
 use zcd_core::ks_state::{AckMode, HardStopMode, Timestamp, degraded_since};
 use zcd_core::ports::RunMeter;
 
@@ -353,6 +353,116 @@ pub fn kill_switch(
             "Hard stop",
             "Traffic tripwire",
             "Budget raised",
+        ],
+        &rows,
+    ));
+    out
+}
+
+/// Apps in a paid project of their own: ceiling P, spend c, where the month is heading,
+/// Google's spend cap, the stage of the move (maintenance mode) and a ceiling reached in alert
+/// mode.
+pub fn paid(inventory: &Loaded<Arc<Inventory>>) -> String {
+    let mut out = String::from(
+        "<p class=\"note\">A paid project runs one app with a monthly ceiling: list prices without \
+         the free tier, in the billing account's currency. The forecast spreads this month's \
+         spend beyond the fixed costs over the rest of the month. Google's spend cap stops \
+         Cloud Run (503) at its amount; the guard in the app's old project stops the rest.</p>\n",
+    );
+    let inventory = match projects_of(inventory) {
+        Ok(inventory) => inventory,
+        Err(html) => return out + &html,
+    };
+    let rows: Vec<Vec<String>> = inventory
+        .projects
+        .iter()
+        .filter_map(|row| {
+            let graduate = row.graduate.as_ref()?;
+            let missing = || no_data("no readable kill-switch state");
+            let ceiling = graduate.ceiling.as_deref().map_or_else(missing, |ceiling| {
+                format!(
+                    "{} ({})",
+                    esc(ceiling),
+                    esc(graduate.on_ceiling.as_deref().unwrap_or("?"))
+                )
+            });
+            let spent = match (row.cost, row.cost_this_month.as_deref()) {
+                (CostView::Recorded, Some(cost)) => esc(cost),
+                (CostView::NoData, _) => no_data("no budget message this month"),
+                _ => no_data(
+                    failure(inventory, &row.project, "spend history")
+                        .unwrap_or("the spend history could not be read"),
+                ),
+            };
+            let forecast = match &graduate.ceiling_alert {
+                Some(alert) => format!(
+                    "{}; <span class=\"sev-error\">ceiling reached ({} at {})</span>",
+                    esc(graduate.forecast.as_deref().unwrap_or("-")),
+                    esc(&alert.cost),
+                    esc(&alert.at)
+                ),
+                None => graduate
+                    .forecast
+                    .as_deref()
+                    .map_or_else(|| no_data("no spend recorded"), esc),
+            };
+            let cap = match graduate.spend_cap {
+                SpendCapView::Configured => "<span class=\"ok\">configured</span>".to_owned(),
+                SpendCapView::Enforced => {
+                    "<span class=\"sev-error\">ENFORCED: Cloud Run answers 503</span>".to_owned()
+                }
+                SpendCapView::AwaitingNextPeriod => {
+                    "<span class=\"sev-warning\">lifted until next month</span>".to_owned()
+                }
+                SpendCapView::Other => "<span class=\"sev-error\">unknown state</span>".to_owned(),
+                SpendCapView::None => "none".to_owned(),
+                SpendCapView::NotRead => no_data("not read"),
+                SpendCapView::Unreadable => no_data(
+                    failure(inventory, &row.project, "spend cap")
+                        .unwrap_or("the budgets could not be read"),
+                ),
+            };
+            let stage = graduate.move_progress.as_ref().map_or_else(
+                || "-".to_owned(),
+                |progress| {
+                    let mut text = esc(&format!(
+                        "{} {} (from {})",
+                        progress.direction, progress.stage, progress.from_project
+                    ));
+                    if progress.maintenance {
+                        let _ = write!(
+                            text,
+                            "; <span class=\"sev-warning\">maintenance mode since {}</span>",
+                            esc(progress.maintenance_since.as_deref().unwrap_or("?"))
+                        );
+                    }
+                    text
+                },
+            );
+            Some(vec![
+                esc(&row.project),
+                esc(&graduate.app),
+                ceiling,
+                spent,
+                forecast,
+                cap,
+                stage,
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        out.push_str("<p>No paid project.</p>\n");
+        return out;
+    }
+    out.push_str(&table(
+        &[
+            "Project",
+            "App",
+            "Ceiling",
+            "Spent",
+            "Forecast",
+            "Spend cap",
+            "Move",
         ],
         &rows,
     ));

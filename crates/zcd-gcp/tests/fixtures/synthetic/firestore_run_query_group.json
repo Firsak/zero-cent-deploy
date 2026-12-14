@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": [
+    {"document": {"name": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/p1/comments/c1", "createTime": "2026-12-01T10:00:00.000000Z", "updateTime": "2026-12-01T10:00:00.000000Z"}, "readTime": "2026-12-13T09:00:00.000000Z"},
+    {"document": {"name": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/p2-removed/comments/c2", "createTime": "2026-12-01T10:00:00.000000Z", "updateTime": "2026-12-01T10:00:00.000000Z"}, "readTime": "2026-12-13T09:00:00.000000Z"},
+    {"document": {"name": "projects/zcd-home-4f2a1c/databases/(default)/documents/other/o1/comments/x1", "createTime": "2026-12-01T10:00:00.000000Z", "updateTime": "2026-12-01T10:00:00.000000Z"}, "readTime": "2026-12-13T09:00:00.000000Z", "skippedResults": 0},
+    {"readTime": "2026-12-13T09:00:00.000000Z"}
+  ]
+}

@@ -186,6 +186,8 @@ async fn a_post_error_is_redacted_too() {
             env: Vec::new(),
             labels: Default::default(),
             vpc_egress: None,
+            cloudsql_instances: Vec::new(),
+            sidecars: Vec::new(),
         },
         ingress: Ingress::All,
         labels: Default::default(),

@@ -1,0 +1,9 @@
+---
+source: crates/zcd-core/tests/graduate_filter.rs
+expression: "run.allow_map.expect(\"allow.map\")"
+---
+"POST /api/search" 1;
+"~^POST /api/query/" 1;
+"~^PUT /v1\.0/items/" 1;
+"~^DELETE /" 1;
+"PATCH /" 1;

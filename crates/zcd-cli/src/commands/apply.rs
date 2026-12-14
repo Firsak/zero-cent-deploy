@@ -21,7 +21,7 @@ use zcd_core::store::DirRepo;
 use zcd_gcp::NetworkPolicy;
 
 use crate::commands::{
-    ci, deploy, domain, down, firestore, init, neon, postgres, revive, route, secret,
+    ci, deploy, domain, down, firestore, graduate, init, neon, postgres, revive, route, secret,
 };
 
 /// A refused or failed apply: the process exit code and the message for stderr. Deploy, route and
@@ -148,6 +148,34 @@ pub async fn run(
             .map_err(|err| err.to_string())?;
             Ok(render_repo_changes(&changes.repository, &written))
         }
+        "graduate" => {
+            // A ci stage plan writes the app's repository and reads its pushed files.
+            let repo = graduate::ci::plan_repo(&plan)?;
+            let mut apis = graduate::create::google_apis(network, repo, Some(&plan.project))?;
+            // Cloudflare only for a switch plan that moves the app's domain.
+            graduate::switch::attach_cloudflare(&mut apis, &plan.body)?;
+            graduate::create::apply(&apis, store, &id, target, SystemTime::now())
+                .await
+                .map_err(|err| ApplyFailure {
+                    code: err.code,
+                    message: err.message,
+                })
+        }
+        "downgrade" => {
+            // Hosting is bound to the zero-cost project: its sites take the app back.
+            let PlanBody::Downgrade(spec) = &plan.body else {
+                return Err(format!("plan {id} is not a downgrade plan").into());
+            };
+            let repo = graduate::ci::plan_repo(&plan)?;
+            let mut apis = graduate::create::google_apis(network, repo, Some(&spec.from_project))?;
+            graduate::switch::attach_cloudflare(&mut apis, &plan.body)?;
+            graduate::create::apply_down(&apis, store, &id, target, SystemTime::now())
+                .await
+                .map_err(|err| ApplyFailure {
+                    code: err.code,
+                    message: err.message,
+                })
+        }
         other => Err(format!(
             "plan {id} is a `{other}` plan; `zcd apply` does not execute that kind"
         )
@@ -194,6 +222,60 @@ mod tests {
     use zcd_testkit::{MemoryPlanStore, block_on};
 
     use super::*;
+
+    #[test]
+    fn graduate_and_downgrade_plans_go_to_their_stage() {
+        use zcd_core::plan::{StateSnapshot, store_plan};
+        use zcd_core::reconcile::graduate::{
+            Direction, GraduateSpec, Stage, StageSteps, create, downgrade,
+        };
+        let store = MemoryPlanStore::new();
+        let project = ProjectId::parse("zcd-shop-9b8c7d").expect("project");
+        let spec = |direction, steps| GraduateSpec {
+            app: "shop".into(),
+            direction,
+            stage: Stage::Create,
+            from_project: ProjectId::parse("zcd-home-4f2a1c").expect("project"),
+            to_project: project.clone(),
+            steps,
+            cost_lines: Vec::new(),
+            warnings: Vec::new(),
+        };
+        for (body, kind) in [
+            (
+                PlanBody::Graduate(Box::new(spec(
+                    Direction::Up,
+                    StageSteps::Create(vec![create::Step::Mirrors]),
+                ))),
+                "graduate",
+            ),
+            (
+                PlanBody::Downgrade(Box::new(spec(
+                    Direction::Down,
+                    StageSteps::Downgrade(vec![downgrade::Step::DeleteGuard]),
+                ))),
+                "downgrade",
+            ),
+        ] {
+            let snapshot = StateSnapshot::of(&"observed").expect("snapshot");
+            let stored =
+                store_plan(&project, body, snapshot, &store, SystemTime::now()).expect("stored");
+            let err = block_on(run(
+                stored.id.as_str(),
+                None,
+                NetworkPolicy::Offline,
+                &store,
+            ))
+            .expect_err("not applied offline");
+            assert_eq!(err.code, 1);
+            // Both kinds go to their stage (here refused offline before any call).
+            assert!(
+                !err.message.contains("cannot execute it yet"),
+                "{kind}: {}",
+                err.message
+            );
+        }
+    }
 
     #[test]
     fn a_repository_change_plan_from_deploy_is_applied_and_asks_for_the_next_run() {

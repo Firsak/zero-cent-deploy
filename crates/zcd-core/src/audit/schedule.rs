@@ -650,6 +650,8 @@ mod tests {
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: Some("img".into()),
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             },
             template: Some(TemplateSummary {
                 service_account: Some(

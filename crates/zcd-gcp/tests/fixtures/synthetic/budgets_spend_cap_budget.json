@@ -1,0 +1,45 @@
+{
+  "status": 200,
+  "body": {
+    "name": "billingAccounts/000000-000000-000000/budgets/3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+    "displayName": "zcd spend cap zcd-shop-9b8c7d",
+    "budgetFilter": {
+      "projects": [
+        "projects/100000000077"
+      ],
+      "services": [
+        "services/152E-C115-5142"
+      ],
+      "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+      "calendarPeriod": "MONTH"
+    },
+    "amount": {
+      "specifiedAmount": {
+        "currencyCode": "EUR",
+        "units": "20"
+      }
+    },
+    "thresholdRules": [
+      {
+        "thresholdPercent": 0.5,
+        "spendBasis": "CURRENT_SPEND"
+      },
+      {
+        "thresholdPercent": 0.8,
+        "spendBasis": "CURRENT_SPEND"
+      },
+      {
+        "thresholdPercent": 1,
+        "spendBasis": "CURRENT_SPEND"
+      }
+    ],
+    "notificationsRule": {
+      "enableProjectLevelRecipients": true
+    },
+    "spendCap": {
+      "inputState": "CONFIGURED",
+      "outputState": "ENFORCED"
+    },
+    "etag": "1794300000000002"
+  }
+}

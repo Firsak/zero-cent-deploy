@@ -32,9 +32,9 @@ use zcd_core::reconcile::init::{HOST_SHARED, LABEL_HOST, QuotaScope};
 use zcd_ext::ReqwestProbe;
 use zcd_gcp::auth::{CREDENTIALS_ENV, GITHUB_ACTIONS_ENV};
 use zcd_gcp::{
-    ArRest, BillingRest, BudgetsRest, ComputeRest, FirestoreRest, GcpClient, HostingRest, IamRest,
-    LoggingRest, MonitoringRest, NetworkPolicy, ProjectsRest, RunRest, SchedulerRest, SecretsRest,
-    ServiceUsageRest, StorageRest, WifRest,
+    ArRest, BillingRest, BudgetsRest, CloudSqlRest, ComputeRest, FirestoreRest, GcpClient,
+    HostingRest, IamRest, LoggingRest, MonitoringRest, NetworkPolicy, ProjectsRest, RunRest,
+    SchedulerRest, SecretsRest, ServiceUsageRest, StorageRest, WifRest,
 };
 
 use crate::commands::init::{ClientQuota, bootstrap_client, local_dist_sha256};
@@ -307,7 +307,8 @@ pub fn render(report: &AuditReport, fail_on: Severity) -> String {
         report.project
     );
     let indent = LEVEL_WIDTH + RULE_WIDTH + 2;
-    let (mut ok, mut errors, mut warnings, mut skipped, mut unknown) = (0, 0, 0, 0, 0);
+    let (mut ok, mut errors, mut warnings, mut infos, mut skipped, mut unknown) =
+        (0, 0, 0, 0, 0, 0);
     for result in &report.results {
         let rule = result.rule.as_str();
         match &result.outcome {
@@ -325,6 +326,10 @@ pub fn render(report: &AuditReport, fail_on: Severity) -> String {
                         Severity::Warning => {
                             warnings += 1;
                             "WARN"
+                        }
+                        Severity::Info => {
+                            infos += 1;
+                            "INFO"
                         }
                     };
                     line(
@@ -353,8 +358,13 @@ pub fn render(report: &AuditReport, fail_on: Severity) -> String {
     let _ = writeln!(
         out,
         "\n{} rules: {ok} OK, {skipped} SKIPPED, {unknown} UNKNOWN; findings: {errors} ERROR, \
-         {warnings} WARN",
-        report.results.len()
+         {warnings} WARN{}",
+        report.results.len(),
+        if infos > 0 {
+            format!(", {infos} INFO")
+        } else {
+            String::new()
+        }
     );
     if report.fails(fail_on) {
         let _ = writeln!(
@@ -418,6 +428,7 @@ pub struct Apis {
     secrets: SecretsRest,
     scheduler: SchedulerRest,
     firestore: FirestoreRest,
+    cloudsql: CloudSqlRest,
     http: ReqwestProbe,
 }
 
@@ -463,6 +474,7 @@ impl Apis {
             secrets: SecretsRest::new(client.clone()),
             scheduler: SchedulerRest::new(client.clone()),
             firestore: FirestoreRest::new(client.clone()),
+            cloudsql: CloudSqlRest::new(client.clone()),
             http: ReqwestProbe::new(network, std::time::Duration::from_secs(30))?,
         })
     }
@@ -493,6 +505,7 @@ impl Apis {
             scheduler: &self.scheduler,
             http: &self.http,
             firestore: Some(&self.firestore),
+            cloudsql: Some(&self.cloudsql),
         }
     }
 }
@@ -744,6 +757,7 @@ Fix the ERROR and WARN lines (UNKNOWN: run again), then run `zcd audit --project
                 scheduler: &self.scheduler,
                 http: &self.http,
                 firestore: Some(&self.firestore),
+                cloudsql: None,
             }
         }
     }

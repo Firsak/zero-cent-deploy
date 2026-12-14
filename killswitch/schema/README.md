@@ -1,21 +1,31 @@
-# Kill switch state contract (schema 1)
+# Kill switch state contract (schema 1 and 2)
 
 `state.schema.json` (JSON Schema 2020-12) describes `gs://zcd-state-<projnum>/killswitch/state.json`,
 the single authority of the kill switch. Python (`zcd_killswitch/state.py`)
 and the Rust CLI must read and write it byte for byte the same way.
+`graduate-prices.schema.json` describes the prices object of a graduated app
+(`killswitch/graduate-prices.json`, Python `zcd_killswitch/prices.py`), with the same encoding.
+
+Schema 1 is the state of a zero-cost project. Schema 2 is the state of the paid project of a
+graduated app (`zcd graduate`): schema 1 plus the `graduate` object. Both readers accept both.
 
 ## Encoding
 
 - Canonical JSON: sorted keys, 2-space indent, `": "` and `","` separators, UTF-8 without ASCII
   escaping, trailing `\n`. Python: `json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=False)`.
 - Every field is always present; absent values are `null`. Unknown keys or a `schema` other than
-  the integer `1` (`1.0` included) make the object corrupt (the kill switch moves it aside and
+  the integer `1` or `2` (`1.0` included) make the object corrupt (the kill switch moves it aside and
   rebuilds it). Two exceptions: `scaling` of `intent` and `restore_pending`, and `alerted` of
   `intent`, are written only when they hold an entry, and both readers take a missing key as
   empty (`{}`, `[]`), so objects written before the keys existed stay valid in both directions.
 - `tripwire` (top level) is written only when it is set, and both readers take a missing key
   (or `null`) as the defaults: the traffic tripwire on at 10 % of the budget per hour, no fast
   alerts, never tripped. Inside it every field is always present.
+- `graduate` (top level): present exactly in schema 2. Schema 1 with a `graduate` object, or
+  schema 2 without one (missing or `null`), is corrupt; schema 1 with `"graduate": null` reads as
+  schema 1 without it. Writers derive `schema` from it, so the two never disagree. Inside it
+  every field is always present. JSON Schema compares numbers by value, so it accepts
+  `"schema": 2.0`; both readers refuse it.
 - Schema version: still `1`, although `intent.unlink_requested_at` (and its copy in
   `restore_pending`) was added after the first version of this contract. Nothing is released or
   deployed yet, so no object without the key exists. From v0.1 on, a new or changed
@@ -112,14 +122,50 @@ and the Rust CLI must read and write it byte for byte the same way.
   `zcd-tripwire` and `zcd-fast-alerts` mirrors (absent or invalid: the defaults). Only
   `zcd doctor --repair-state` clears it.
 
+- `graduate` (schema 2): written by `zcd graduate` in the paid project of `app`.
+  `ceiling` (> 0) is the monthly ceiling and `fixed_monthly` (>= 0) the fixed monthly cost a stop
+  does not remove (a database instance and disk, stored data), both in `currency`, the billing
+  account's ISO 4217 code in upper case. The kill switch takes the ceiling from here, never from
+  the `budgetAmount` of a message. `on_ceiling`: `alert` (nothing closes; `ceiling_alert`
+  records the message that reached the ceiling, `{interval, cost, at}`, with a CAS write),
+  `stop` (the default: reversible stop) or `unlink` (reversible stop, billing unlink at 100 %).
+  `hard_stop.mode` is `on` exactly when `on_ceiling` is `unlink`; anything else is corrupt, and
+  `hard_stop` is the authority. `budget_id`: the guard budget, whose messages carry it as the
+  `budgetId` attribute. `prices_sha256`: lower-case hex sha256 of the bytes of the prices object
+  the ceiling was planned with. The project labels `zcd-graduate=<app>` and
+  `zcd-grad-ceiling`, `zcd-grad-fixed` (minor units), `zcd-grad-currency` (lower case),
+  `zcd-grad-on-ceiling`, `zcd-grad-budget` and `zcd-grad-prices` (first 12 hex digits of the
+  hash) mirror it. `zcd downgrade` removes `graduate`, which writes schema 1 again.
+
+## Prices object of a graduated app
+
+`killswitch/graduate-prices.json` in the state bucket of the paid project: `{schema: 2, currency,
+fetched_at, reserve_min, items: {<Catalog SKU ID>: {kind, unit, price}}}`. The CLI writes it (create stage of
+`zcd graduate`, on every new plan of that stage) with list prices of the Cloud Billing Catalog
+API in the billing account's currency, without free tier; the traffic tripwire reads it. A
+separate object survives a corrupt `state.json`.
+
+- `kind` says what the SKU prices (`run-cpu-active`, `run-memory-active`, `run-cpu-idle`,
+  `run-memory-idle`, `run-requests`, `hosting-egress`, `firestore-reads`, `firestore-writes`,
+  `firestore-deletes`, `firestore-storage`, `sql-instance`, `sql-storage`, `sql-backup`); each
+  kind appears at most once (both readers check it, JSON Schema cannot). `unit` is the Catalog
+  usage unit, `price` the price of one unit, a money string >= 0. `items` is never empty.
+- `reserve_min` (schema 2): the smallest reserve of the ceiling for spend outside Cloud Run, 1 EUR
+  in the account's currency (the ratio of one Cloud Run SKU priced in EUR and in that currency,
+  rounded up to its minor unit), a money string > 0. The CLI refuses a ceiling plan without it.
+- Its sha256 over the canonical bytes is `graduate.prices_sha256`. A reader trusts the object
+  only when the hash of the bytes it read and the currency match the state; otherwise it must
+  not estimate spend from it (fail closed).
+
 ## Other objects in the bucket
 
 | Object | Written by | Content |
 |---|---|---|
 | `killswitch/state.corrupt-<YYYYMMDDTHHMMSSffffffZ>.json` | kill switch | raw bytes of an unparseable state |
 | `killswitch/trips/<ts>.json` | `zcd revive` | archived state when `restore_pending` is cleared |
-| `history/<YYYY-MM>.jsonl` | kill switch | one compact JSON line per new spend value; `YYYY-MM` of `costIntervalStart` in America/Los_Angeles; key `"<interval>\|<cost>"` |
+| `history/<YYYY-MM>.jsonl` | kill switch | one compact JSON line per new spend value; `YYYY-MM` of `costIntervalStart` in America/Los_Angeles; key `"<interval>\|<cost>"`; a graduated app's line has `rate` (spend per hour at list prices the ceiling threshold used) when one was estimated, and `zcd revive` checks the threshold with the newest one (none: 0, with a warning) |
 | `rejected/<YYYY-MM-DDTHH>Z.json` | kill switch | one malformed push body sample per UTC hour (≤ 64 KiB) |
+| `killswitch/graduate-prices.json` | `zcd graduate` | prices of a graduated app (above) |
 
 Label mirrors use the codec of `crates/zcd-gcp/src/labels.rs`: `zcd-ks-level=0|50|100`,
 `zcd-prev-ingress=all|internal-and-cloud-load-balancing` (never `internal`), `zcd-hard-stop=on|off`.
@@ -136,6 +182,12 @@ kept at the service level: their prior scaling in the intent; a template that ke
 in `alerted`), `restore_pending_scaling`, `tripped50_tripwire` (a tiny spend while Hosting
 serves 2 GiB an hour: the tripwire trips at 50), `revived_tripwire` (its revive: `acked_at`, no
 floor), `tripped50_alert` (an opened incident; settings percent 25 and fast alerts on) and
-`fresh_tripwire_off` (`zcd init --tripwire off`). `tests/test_golden.py` regenerates
+`fresh_tripwire_off` (`zcd init --tripwire off`); schema 2: `graduate_fresh` (`on_ceiling`
+stop), `graduate_tripped50` (9 of the ceiling 10 spent with a fixed cost of 8), `graduate_alert`
+(`ceiling_alert` recorded, nothing closed) and `graduate_unlink` (hard stop on, unlinked). Files
+named `corrupt_*` (`corrupt_v1_with_graduate`, `corrupt_v2_without`) must be refused by both
+readers. `../tests/fixtures/prices/*.json` are the prices goldens (`corrupt_*` refused), with
+their hashes in `SHA256SUMS`; `../tests/fixtures/graduate_states.jsonl` is a seeded corpus of
+valid and broken schema 2 objects that both readers must judge alike. `tests/test_golden.py` regenerates
 each one from a deterministic scenario run through the real reconciler and compares bytes. After an
 intended format change: `ZCD_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py --no-cov`.

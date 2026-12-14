@@ -36,8 +36,10 @@ others plan first and which act at once is in [Plans and consent](#plans-and-con
 | Command | What it does |
 |---|---|
 | `zcd down <name>` | Plans removing an app: its services, images, routes, secrets, CI access and schedule, and the database VM of an `api-postgres-micro` app. A Firestore database or a Postgres data disk stays; `--delete-data=<name>` deletes it with all its data |
-| `zcd revive --project <id>` | Plans bringing a project back after the kill switch tripped: link billing, re-arm, reopen; `--restore-earlier-episodes` also reopens what the kill switch closed in an earlier time it could not write its state |
+| `zcd revive --project <id>` | Plans bringing a project back after the kill switch tripped: link billing, re-arm, reopen; `--restore-earlier-episodes` also reopens what the kill switch closed in an earlier time it could not write its state; `--lift-spend-cap` lifts Google's spend cap of a paid project until the next month |
 | `zcd killswitch test --level 50\|100` | Sends a fake budget message; only in projects labelled `zcd-purpose=test` |
+| `zcd graduate [<app>]` | Plans the next stage (`create`, `ci`, `data`, `switch`, `cleanup`) of moving an app to a paid project of its own under `[graduate].ceiling`; the first needs `--billing-account <ID>` or `--share-billing-account`. `--stage`, `--resume`, `--abort`; `--confirm=<name>` for `cleanup`, `--delete-data=<name>`, `--accept-hard-stop=<name>`, `--accept-downtime=<name>`, `--no-maintenance=<name>`, `--no-maintenance-filter`. See [Growing past 0 €](graduate.md) |
+| `zcd downgrade [<app>]` | Plans moving a graduated app back to its zero-cost project in the same stages; `--database neon\|firestore` for a Cloud SQL database |
 
 More: [Removing things, and seeing the cost](removing-and-cost.md) and
 [Kill switch](kill-switch.md#kill-switch-and-traffic-tripwire).
@@ -179,7 +181,8 @@ zcd never changes your Dockerfile or entrypoint. In bundle mode your app loads `
 | `zcd apply <plan-id>` | Executes a plan |
 | `zcd plan show <plan-id>` | Read-only: summary of a stored plan |
 
-- **Commands that change something only plan.** `init`, `route`, `ci`, `down`, `revive`, `neon link`,
+- **Commands that change something only plan.** `init`, `route`, `ci`, `down`, `revive`, `graduate`,
+  `downgrade`, `neon link`,
   `firestore init`, `postgres init`, `domain` for a domain not bound yet or with `--apply-dns`, `--cutover`
   or `--rollback`, a first `deploy` and generated files only read and then print a plan with its id.
   `zcd apply <plan-id>` executes it.
@@ -189,7 +192,10 @@ zcd never changes your Dockerfile or entrypoint. In bundle mode your app loads `
   that changes something at once (`zcd down --confirm=<name>`, `zcd killswitch test`, `--rotate-password`,
   `--adopt`, `--repair-state`, `zcd ci --set-github-token`, `zcd neon login`, any command line with a
   literal `NEON_API_KEY=` value) and before every `zcd down --delete-data`, and shows the plan's summary in
-  that dialog.
+  that dialog. It also asks before the consent flags of `zcd graduate` and `zcd downgrade` (`--confirm`,
+  `--delete-data`, `--abort`, `--accept-hard-stop`, `--accept-downtime`, `--no-maintenance`,
+  `--no-maintenance-filter`) and `zcd revive --lift-spend-cap`, although these only plan; a plain stage plan
+  is not asked.
   A plain line that only reads (`zcd ls`, `zcd audit`, `zcd doctor`, `zcd killswitch status`,
   `zcd secret ls`, `zcd plan show <id>`, `zcd --version`, with plain arguments and nothing else on the line)
   runs without a question. Everything else goes through Claude Code's usual permission check.

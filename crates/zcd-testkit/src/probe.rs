@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use zcd_core::ports::{HttpProbe, HttpProbeRequest, HttpProbeResponse, PortError};
+use zcd_core::ports::{HttpProbe, HttpProbeRequest, HttpProbeResponse, PortError, SecretValue};
 
 use crate::record::{Recorder, lock, recording_api};
 
@@ -21,12 +21,16 @@ pub enum HttpProbeCall {
 struct Answers {
     anonymous: Option<HttpProbeResponse>,
     authenticated: Option<HttpProbeResponse>,
+    /// The answer to a GET with a bearer token (a closed Cloud Run service).
+    bearer: Option<HttpProbeResponse>,
 }
 
 /// In-memory HTTP probe.
 #[derive(Default)]
 pub struct FakeHttpProbe {
     answers: Mutex<BTreeMap<String, Answers>>,
+    /// URLs of the GETs with a bearer token, in order (the token is not kept).
+    bearer_urls: Mutex<Vec<String>>,
     recorder: Recorder<HttpProbeCall>,
 }
 
@@ -64,6 +68,19 @@ impl FakeHttpProbe {
             .or_default()
             .authenticated = Some(response);
     }
+
+    /// URLs of the GETs with a bearer token so far.
+    pub fn bearer_urls(&self) -> Vec<String> {
+        lock(&self.bearer_urls).clone()
+    }
+
+    /// What a GET of `url` with a bearer token answers from now on.
+    pub fn set_bearer_response(&self, url: &str, response: HttpProbeResponse) {
+        lock(&self.answers)
+            .entry(url.to_owned())
+            .or_default()
+            .bearer = Some(response);
+    }
 }
 
 #[async_trait]
@@ -78,5 +95,19 @@ impl HttpProbe for FakeHttpProbe {
         answer.ok_or_else(|| PortError::Unavailable {
             message: format!("no answer configured for {}", request.url),
         })
+    }
+
+    async fn get_with_bearer(
+        &self,
+        url: &str,
+        _token: &SecretValue,
+    ) -> Result<HttpProbeResponse, PortError> {
+        lock(&self.bearer_urls).push(url.to_owned());
+        lock(&self.answers)
+            .get(url)
+            .and_then(|answers| answers.bearer.clone())
+            .ok_or_else(|| PortError::Unavailable {
+                message: format!("no answer configured for {url} with a bearer token"),
+            })
     }
 }

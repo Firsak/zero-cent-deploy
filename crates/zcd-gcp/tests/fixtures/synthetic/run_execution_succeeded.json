@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/europe-west1/jobs/zcd-shop-restore/executions/zcd-shop-restore-x7k2p",
+    "job": "zcd-shop-restore",
+    "taskCount": 1,
+    "succeededCount": 1,
+    "startTime": "2026-12-13T10:00:05Z",
+    "completionTime": "2026-12-13T10:01:40Z",
+    "conditions": [
+      {
+        "type": "ResourcesAvailable",
+        "state": "CONDITION_SUCCEEDED"
+      },
+      {
+        "type": "Started",
+        "state": "CONDITION_SUCCEEDED"
+      },
+      {
+        "type": "Completed",
+        "state": "CONDITION_SUCCEEDED",
+        "message": "Execution completed successfully in 1m35s."
+      }
+    ]
+  }
+}

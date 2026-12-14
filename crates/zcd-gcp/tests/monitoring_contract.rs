@@ -11,7 +11,8 @@ use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, ResponseTemplate};
 use zcd_core::ports::{
-    EnvValue, EnvVar, MonitoringApi, PortError, RunApi, RunMeter, SecretName, ServiceName,
+    EnvValue, EnvVar, FirestoreMeter, MonitoringApi, PortError, RunApi, RunMeter, SecretName,
+    ServiceName,
 };
 use zcd_gcp::MonitoringRest;
 
@@ -218,6 +219,39 @@ async fn free_tier_meters_query_every_revision_of_the_project_since_the_month_st
         h.server.verify().await;
         assert_auth_headers(&h.requests().await);
     }
+}
+
+#[tokio::test]
+async fn firestore_operations_are_summed_per_kind_over_every_database() {
+    let h = Harness::start().await;
+    for (metric, count) in [("read_count", "1200"), ("write_count", "30")] {
+        Mock::given(method("GET"))
+            .and(path(TIME_SERIES))
+            .and(query_param(
+                "filter",
+                format!("metric.type = \"firestore.googleapis.com/document/{metric}\"").as_str(),
+            ))
+            .and(query_param("aggregation.crossSeriesReducer", "REDUCE_SUM"))
+            .respond_with(json(
+                200,
+                json!({"timeSeries": [{"points": [{"value": {"int64Value": count}}]}]}),
+            ))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+    }
+    let api = monitoring(&h);
+    let window = Duration::from_secs(30 * 86_400);
+    let reads = api
+        .firestore_ops(&home(), FirestoreMeter::Reads, window)
+        .await
+        .expect("reads");
+    let writes = api
+        .firestore_ops(&home(), FirestoreMeter::Writes, window)
+        .await
+        .expect("writes");
+    assert_eq!((reads, writes), (1200, 30));
+    h.server.verify().await;
 }
 
 #[tokio::test]

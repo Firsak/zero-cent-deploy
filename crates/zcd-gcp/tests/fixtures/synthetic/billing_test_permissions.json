@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "permissions": [
+      "billing.budgets.create",
+      "billing.resourceAssociations.create"
+    ]
+  }
+}

@@ -127,6 +127,7 @@ use super::ci::{
 };
 use super::deploy::build::{ArImage, parse_ar_image};
 use super::firestore::{self, DEFAULT_DATABASE, NATIVE_MODE, ROLE_OWNER};
+use super::graduate::sql_teardown;
 use super::init::{SA_RUN, SA_RUN_PREVIEW};
 use super::postgres;
 use super::revive::{parse_service_name, service_key};
@@ -143,11 +144,12 @@ use crate::plan::{
     StoredPlan, load_plan, sha256_hex, store_plan, verify_for_apply,
 };
 use crate::ports::{
-    ArApi, AssetApi, AssetRef, BucketsApi, ComputeApi, FirestoreApi, HostingApi, HostingConfig,
-    IamApi, IamPolicy, InstanceName, JobName, PortError, Principal, ProjectId, ProjectNumber,
-    ProjectsApi, ReleaseKind, RepositoryName, Rewrite, RunApi, SchedulerApi, SecretName,
-    SecretsApi, ServiceAccountName, ServiceState, ServiceUsageApi, SiteId, VersionName, WifState,
-    WorkloadIdentityApi, WorkloadIdentityPoolName, WorkloadIdentityProviderName,
+    ArApi, AssetApi, AssetRef, BucketsApi, CloudSqlApi, ComputeApi, FirestoreApi, HostingApi,
+    HostingConfig, IamApi, IamPolicy, InstanceName, JobName, PortError, Principal, ProjectId,
+    ProjectNumber, ProjectsApi, ReleaseKind, RepositoryName, Rewrite, RunApi, SchedulerApi,
+    SecretName, SecretsApi, ServiceAccountName, ServiceState, ServiceUsageApi, SiteId,
+    SqlInstanceName, StateStore, VersionName, WifState, WorkloadIdentityApi,
+    WorkloadIdentityPoolName, WorkloadIdentityProviderName,
 };
 use crate::preview::preview_service_name;
 use crate::routes::{RouteEdit, describe_rewrite, remove_service_rewrites};
@@ -207,6 +209,11 @@ pub struct DownPorts<'a> {
     pub asset: &'a dyn AssetApi,
     /// The app's Cloud Scheduler jobs (scheduled rebuilds).
     pub scheduler: &'a dyn SchedulerApi,
+    /// The Cloud SQL instance of an app's paid project (label `zcd-graduate`).
+    pub cloudsql: &'a dyn CloudSqlApi,
+    /// The state buckets: whether the app is in the middle of a move (`--delete-data` is refused
+    /// then).
+    pub objects: &'a dyn StateStore,
     /// Waits between Asset searches after apply.
     pub pause: &'a dyn Pause,
     /// The app's repository (workflow schedule); `None` leaves the workflow alone.
@@ -366,6 +373,13 @@ pub enum DownChange {
     DeleteSubnet { region: String, subnet: String },
     /// Deletes the zcd network (after the subnet).
     DeleteNetwork { network: String },
+    /// `--delete-data` in an app's paid project: exports the app's database of its Cloud SQL
+    /// instance as a SQL dump into a bucket of the project (it stays with the project).
+    ExportCloudSql { instance: String },
+    /// Turns off deletion protection of the Cloud SQL instance, after the export.
+    UnprotectCloudSql { instance: String },
+    /// Deletes the Cloud SQL instance with all its data.
+    DeleteCloudSql { instance: String },
 }
 
 /// `true` for the steps that may have to wait for Cloud Run to release the subnet.
@@ -626,6 +640,20 @@ impl DownSpec {
             DownChange::DeleteNetwork { network } => {
                 format!("delete the VPC network {network} (`zcd postgres init` creates it again)")
             }
+            DownChange::ExportCloudSql { instance } => format!(
+                "export the database of Cloud SQL instance {instance} as a SQL dump to a bucket \
+                 of {} (gs://zcd-sql-export-<project number>/, kept with the project)",
+                self.project
+            ),
+            DownChange::UnprotectCloudSql { instance } => format!(
+                "turn off deletion protection of Cloud SQL instance {instance}, so that the next \
+                 step can delete it"
+            ),
+            DownChange::DeleteCloudSql { instance } => format!(
+                "delete Cloud SQL instance {instance} of {} with ALL its data (the export above \
+                 is the only copy): this cannot be undone",
+                self.project
+            ),
         }
     }
 }
@@ -655,6 +683,18 @@ pub enum DownError {
     },
     #[error("refusing `zcd down {app}`: {reason}")]
     Refused { app: String, reason: String },
+    #[error(
+        "refusing `zcd down {app}`: {project} is the paid project of {app}, and its Cloud SQL \
+         instance {instance} is live (it is billed every hour, also with the app gone). {}",
+        cloud_sql_next(.project, .app, .instance, *.delete_data)
+    )]
+    CloudSqlLive {
+        project: ProjectId,
+        app: String,
+        instance: String,
+        /// `--delete-data` was given.
+        delete_data: bool,
+    },
     /// The app's repository (workflow schedule) is not the right one or cannot be used.
     #[error("{0}")]
     Repository(String),
@@ -690,6 +730,21 @@ pub enum DownError {
         done: String,
         failures: String,
     },
+}
+
+/// The way out of [`DownError::CloudSqlLive`].
+fn cloud_sql_next(project: &ProjectId, app: &str, instance: &str, delete_data: bool) -> String {
+    if delete_data {
+        format!(
+            "`zcd down {app} --project {project} --delete-data={app}` exports the database of \
+             {instance}, then deletes the instance"
+        )
+    } else {
+        format!(
+            "Delete it with its data: `zcd down {app} --project {project} --delete-data={app}`, \
+             or move the app back first with `zcd downgrade {app}`"
+        )
+    }
 }
 
 fn read(what: impl Into<String>) -> impl FnOnce(PortError) -> DownError {
@@ -2539,7 +2594,220 @@ fn handled(asset: &AssetRef) -> bool {
     HANDLED_ASSET_TYPES.contains(&asset.asset_type.as_str())
 }
 
-/// `zcd down <name>`: reads, decides and stores the plan. Writes nothing but the plan file.
+/// `--delete-data` while the app is in the middle of a move between projects (`zcd graduate`):
+/// the move may still need the data (an abort gives the old database back, the copy may not be
+/// compared yet). Refused while a service of the app carries `zcd-maintenance` or
+/// `zcd-graduated-to`, or a move of the app is recorded with steps done and not cleaned up: the
+/// pointer in this project (it is the zero-cost one) or the progress object of this project (it
+/// is the paid one). An object zcd cannot read refuses too.
+async fn refuse_mid_move(
+    ports: DownPorts<'_>,
+    project: &ProjectId,
+    app: &str,
+) -> Result<(), DownError> {
+    use super::graduate::labels::{LABEL_GRADUATED_TO, LABEL_MAINTENANCE};
+    use super::graduate::progress::{self, Progress, parse_progress, progress_location};
+    use super::graduate::{Direction, Stage};
+    // The command that takes the move back: `zcd graduate` or `zcd downgrade`, as recorded;
+    // both when no record says.
+    let refuse_in = |why: String, direction: Option<Direction>| DownError::Refused {
+        app: app.to_owned(),
+        reason: format!(
+            "{why}: {app} is in the middle of a move between projects, and --delete-data would \
+             delete data the move may still need. Finish the move (its cleanup stage deletes \
+             the old data with --delete-data={app}) or take it back with {} first",
+            match direction {
+                Some(direction) => format!("`zcd {} {app} --abort`", direction.command()),
+                None => format!(
+                    "`zcd graduate {app} --abort` (or `zcd downgrade {app} --abort` for a move \
+                     back)"
+                ),
+            }
+        ),
+    };
+    let refuse = |why: String| refuse_in(why, None);
+    let preview = preview_service_name(app);
+    let services = ports
+        .run
+        .list_services(project)
+        .await
+        .map_err(read(format!("the Cloud Run services of {project}")))?;
+    for service in &services {
+        if service.name.service != app && service.name.service != preview {
+            continue;
+        }
+        for label in [LABEL_MAINTENANCE, LABEL_GRADUATED_TO] {
+            if service.labels.contains_key(label) {
+                return Err(refuse(format!(
+                    "service {} carries the label {label}",
+                    service.name.service
+                )));
+            }
+        }
+    }
+    let unfinished = |progress: &Progress| {
+        progress.app == app
+            && !progress.done_steps.is_empty()
+            && !progress.stage_finished(Stage::Cleanup)
+    };
+    let moving = progress::load(ports.projects, ports.objects, project, app)
+        .await
+        .map_err(|err| refuse(format!("the record of its move cannot be read ({err})")))?;
+    if let Some(moving) = moving.as_ref().filter(|found| unfinished(found)) {
+        return Err(refuse_in(
+            format!("a move of {app} out of {project} is recorded"),
+            Some(moving.direction),
+        ));
+    }
+    let number = ports
+        .projects
+        .get_project(project)
+        .await
+        .map_err(read(format!("project {project}")))?
+        .map(|found| found.number);
+    if let Some(number) = number {
+        let at = progress_location(number);
+        let stored = ports
+            .objects
+            .read(&at)
+            .await
+            .map_err(read(format!("gs://{}/{}", at.bucket, at.object)))?;
+        if let Some(stored) = stored {
+            let recorded = parse_progress(&at, &stored.bytes)
+                .map_err(|err| refuse(format!("the record of its move cannot be read ({err})")))?;
+            if unfinished(&recorded) {
+                return Err(refuse_in(
+                    format!("a move of {app} into {project} is recorded"),
+                    Some(recorded.direction),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An app's paid project (label `zcd-graduate`) whose Cloud SQL instance still exists: refused
+/// before anything is planned without `--delete-data` (removing the app would leave the
+/// instance running and billed); with it, the instance to export and delete.
+async fn refuse_live_cloud_sql(
+    ports: DownPorts<'_>,
+    project: &ProjectId,
+    app: &str,
+    delete_data: bool,
+) -> Result<Option<String>, DownError> {
+    let paid = ports
+        .projects
+        .get_project(project)
+        .await
+        .map_err(read(format!("project {project}")))?
+        .is_some_and(|found| crate::ks_guard::is_paid_project(&found.labels));
+    if !paid {
+        return Ok(None);
+    }
+    let name = crate::reconcile::graduate::create::sql_instance_name(project, app);
+    let live = match ports.cloudsql.get_instance(&name).await {
+        Ok(found) => found.is_some(),
+        // Without the Cloud SQL Admin API there is no instance.
+        Err(PortError::ServiceDisabled { .. }) => false,
+        Err(err) => return Err(read(format!("Cloud SQL instance {}", name.instance))(err)),
+    };
+    if live && !delete_data {
+        return Err(DownError::CloudSqlLive {
+            project: project.clone(),
+            app: app.to_owned(),
+            instance: name.instance,
+            delete_data,
+        });
+    }
+    Ok(live.then_some(name.instance))
+}
+
+/// The changes with the end of the Cloud SQL instance (export, protection off, deletion) last:
+/// the services that used it are gone by then.
+fn with_cloud_sql(mut changes: Vec<DownChange>, instance: Option<String>) -> Vec<DownChange> {
+    if let Some(instance) = instance {
+        changes.push(DownChange::ExportCloudSql {
+            instance: instance.clone(),
+        });
+        changes.push(DownChange::UnprotectCloudSql {
+            instance: instance.clone(),
+        });
+        changes.push(DownChange::DeleteCloudSql { instance });
+    }
+    changes
+}
+
+/// What `zcd down <app>` would delete in `project` now, as a spec that is not stored and never
+/// reads the app's repository: the changes in order and the plan's notes. `zcd graduate` runs it
+/// on the project the app left (cleanup) and on the paid project (`--abort`), keeps the changes
+/// it wants and runs them with [`run_changes`]. With `own_cloud_sql` the caller handles the Cloud
+/// SQL instance itself: it is neither refused nor in the changes.
+pub async fn planned_changes(
+    ports: DownPorts<'_>,
+    project: &ProjectId,
+    app: &str,
+    delete_data: bool,
+    own_cloud_sql: bool,
+) -> Result<(DownSpec, Vec<String>), DownError> {
+    check_app(app)?;
+    let instance = if own_cloud_sql {
+        None
+    } else {
+        refuse_live_cloud_sql(ports, project, app, delete_data).await?
+    };
+    let observed = observe(ports, project, app, None, delete_data).await?;
+    let Decision { changes, notes } = decide(project, app, &observed, delete_data)?;
+    Ok((
+        DownSpec {
+            project: project.clone(),
+            app: app.to_owned(),
+            repository: None,
+            delete_data,
+            changes: with_cloud_sql(changes, instance),
+        },
+        notes,
+    ))
+}
+
+/// Runs the changes of `spec` (from [`planned_changes`], possibly fewer) in order, against what
+/// the project holds now; one line per change done. A network step that waits for Cloud Run to
+/// release the subnet is reported, not failed. Nothing is verified afterwards: the caller keeps
+/// some of the app's resources on purpose.
+pub async fn run_changes(
+    ports: DownPorts<'_>,
+    spec: &DownSpec,
+    now: SystemTime,
+) -> Result<Vec<String>, DownError> {
+    let observed = observe(ports, &spec.project, &spec.app, None, spec.delete_data).await?;
+    let mut done = Vec::new();
+    for change in &spec.changes {
+        let step = spec.describe(change);
+        match execute(ports, spec, &observed, None, change, now).await {
+            Ok(true) => done.push(step),
+            Ok(false) => {}
+            Err(DownError::Read { source, .. })
+                if is_network_step(change) && in_use(&source).is_some() =>
+            {
+                done.push(format!(
+                    "{step}: still in use ({}); {}",
+                    in_use(&source).unwrap_or_default(),
+                    subnet_later_text(&spec.app)
+                ));
+            }
+            Err(err) => {
+                return Err(DownError::Interrupted {
+                    app: spec.app.clone(),
+                    step,
+                    reason: err.to_string(),
+                    done: done_lines(&done),
+                    again: format!("zcd graduate {} --resume", spec.app),
+                });
+            }
+        }
+    }
+    Ok(done)
+}
+
 pub async fn plan_down(
     ports: DownPorts<'_>,
     request: &DownRequest,
@@ -2550,8 +2818,13 @@ pub async fn plan_down(
     let project = &request.project;
     check_app(app)?;
     let (repo, repo_note) = app_repository(ports.repo, app, request.repo_required)?;
+    if request.delete_data {
+        refuse_mid_move(ports, project, app).await?;
+    }
+    let instance = refuse_live_cloud_sql(ports, project, app, request.delete_data).await?;
     let observed = observe(ports, project, app, repo, request.delete_data).await?;
     let Decision { changes, mut notes } = decide(project, app, &observed, request.delete_data)?;
+    let changes = with_cloud_sql(changes, instance);
     if let Some(note) = repo_note {
         notes.push(note);
     }
@@ -2691,6 +2964,9 @@ pub async fn apply_down(
             spec.project, plan.project
         )));
     }
+    if spec.delete_data {
+        refuse_mid_move(ports, &spec.project, &spec.app).await?;
+    }
     let repo = spec_repository(ports.repo, spec)?;
     verify_for_apply(
         id,
@@ -2702,9 +2978,10 @@ pub async fn apply_down(
     .await?;
     let project = &plan.project;
     let app = spec.app.as_str();
+    let instance = refuse_live_cloud_sql(ports, project, app, spec.delete_data).await?;
     let observed = observe(ports, project, app, repo, spec.delete_data).await?;
     let decision = decide(project, app, &observed, spec.delete_data)?;
-    if decision.changes != spec.changes {
+    if with_cloud_sql(decision.changes, instance) != spec.changes {
         return Err(DownError::PlanRejected(format!(
             "its steps are not what `zcd down {app}` plans for the current state; run `zcd down \
              {app}` again"
@@ -2725,7 +3002,7 @@ pub async fn apply_down(
             waiting.push(change.clone());
             continue;
         }
-        match execute(ports, spec, &observed, repo, change).await {
+        match execute(ports, spec, &observed, repo, change, now).await {
             Ok(true) => done.push(step),
             Ok(false) => unchanged.push(step),
             Err(DownError::Read { source, .. })
@@ -2805,6 +3082,7 @@ async fn execute(
     observed: &Observed,
     repo: Option<&dyn RepoFiles>,
     change: &DownChange,
+    now: SystemTime,
 ) -> Result<bool, DownError> {
     let project = &spec.project;
     let gone = |result: Result<(), PortError>| match result {
@@ -3000,6 +3278,35 @@ async fn execute(
         ),
         DownChange::DeleteNetwork { network } => {
             gone(ports.compute.delete_network(project, network).await)
+        }
+        DownChange::ExportCloudSql { instance } => {
+            let name = sql_name(project, instance);
+            let number = ports
+                .projects
+                .get_project(project)
+                .await
+                .map_err(read(format!("project {project}")))?
+                .ok_or_else(|| DownError::Refused {
+                    app: spec.app.clone(),
+                    reason: format!("project {project} is gone"),
+                })?
+                .number;
+            let at = crate::ks_state::Timestamp::from_system_time(now);
+            sql_teardown::export(ports.cloudsql, ports.buckets, &name, number, &spec.app, &at)
+                .await
+                .map_err(read(format!("the export of Cloud SQL instance {instance}")))?;
+            Ok(true)
+        }
+        DownChange::UnprotectCloudSql { instance } => {
+            sql_teardown::unprotect(ports.cloudsql, &sql_name(project, instance))
+                .await
+                .map_err(read(format!("Cloud SQL instance {instance}")))?;
+            Ok(true)
+        }
+        DownChange::DeleteCloudSql { instance } => {
+            sql_teardown::delete(ports.cloudsql, &sql_name(project, instance))
+                .await
+                .map_err(read(format!("Cloud SQL instance {instance}")))
         }
         DownChange::RemoveSchedule { change } => {
             let repo = repo
@@ -3550,9 +3857,29 @@ async fn check_after(
                     format!("network {network} still exists"),
                 );
             }
+            DownChange::ExportCloudSql { .. } | DownChange::UnprotectCloudSql { .. } => {}
+            DownChange::DeleteCloudSql { instance } => {
+                let result = ports
+                    .cloudsql
+                    .get_instance(&sql_name(project, instance))
+                    .await
+                    .map(|found| found.is_none());
+                verdict(
+                    result,
+                    format!("Cloud SQL instance {instance}: gone"),
+                    format!("Cloud SQL instance {instance} still exists"),
+                );
+            }
         }
     }
     (checks, failures)
+}
+
+fn sql_name(project: &ProjectId, instance: &str) -> SqlInstanceName {
+    SqlInstanceName {
+        project: project.clone(),
+        instance: instance.to_owned(),
+    }
 }
 
 /// The job `job` in the dispatch region.

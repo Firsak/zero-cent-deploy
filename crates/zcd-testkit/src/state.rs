@@ -67,6 +67,11 @@ impl FakeStateStore {
         lock(&self.objects).store(object, bytes)
     }
 
+    /// Deletes an object (seeding; no call recorded).
+    pub fn remove(&self, object: &ObjectName) {
+        lock(&self.objects).objects.remove(object);
+    }
+
     /// Current object, if any.
     pub fn object(&self, object: &ObjectName) -> Option<StoredObject> {
         lock(&self.objects).objects.get(object).cloned()

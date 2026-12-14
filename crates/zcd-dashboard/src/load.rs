@@ -423,6 +423,8 @@ impl Reader {
                     local: self.backend.local_facts(),
                     firestore: true,
                     postgres: true,
+                    // The free-tier panel reads the same meters.
+                    free_tier: false,
                 };
                 Ok(Arc::new(audit::run(guarded.audit(), &input).await))
             }

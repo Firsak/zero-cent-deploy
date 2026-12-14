@@ -17,6 +17,7 @@ use zcd_core::ks_state::{HardStopMode, Timestamp};
 use zcd_core::plan::{Plan, PlanBody, PlanId, PlanStore, check_lifetime, load_plan};
 use zcd_core::reconcile::domain::{DomainAction, DomainStep};
 use zcd_core::reconcile::down::DownChange;
+use zcd_core::reconcile::graduate::Direction;
 use zcd_core::reconcile::init::InitChange;
 use zcd_core::reconcile::revive::money_text;
 
@@ -58,6 +59,8 @@ struct Outline {
     summary: Option<String>,
     /// A warning line under the header.
     warning: Option<String>,
+    /// More warning lines after it (a graduate plan may carry several).
+    more_warnings: Vec<String>,
 }
 
 /// A step that changes where an existing A, AAAA or CNAME record points, or deletes it.
@@ -83,6 +86,7 @@ fn outline(body: &PlanBody) -> Outline {
         steps,
         summary: None,
         warning: None,
+        more_warnings: Vec::new(),
     };
     match body {
         PlanBody::RepoChanges(changes) => plain(
@@ -141,6 +145,11 @@ fn outline(body: &PlanBody) -> Outline {
                 (false, None) => {
                     "re-arms the budget and reopens what the kill switch closed".to_owned()
                 }
+            };
+            let what = if spec.lift_spend_cap {
+                format!("{what}; lifts Google's spend cap until the next billing month")
+            } else {
+                what
             };
             Outline {
                 count: spec.changes.iter().filter(|c| c.is_change()).count(),
@@ -321,6 +330,23 @@ fn outline(body: &PlanBody) -> Outline {
             "changes",
             spec.changes.iter().map(|c| spec.describe(c)).collect(),
         ),
+        PlanBody::Graduate(spec) | PlanBody::Downgrade(spec) => Outline {
+            warning: spec.warnings.first().cloned(),
+            more_warnings: spec.warnings.iter().skip(1).cloned().collect(),
+            ..plain(
+                if spec.direction == Direction::Up {
+                    "GRADUATE"
+                } else {
+                    "DOWNGRADE"
+                },
+                format!(
+                    "stage {} of app {}, zero-cost project {}, paid project {}",
+                    spec.stage, spec.app, spec.from_project, spec.to_project
+                ),
+                "steps",
+                spec.steps.describe(),
+            )
+        },
     }
 }
 
@@ -414,7 +440,7 @@ pub fn render(id: &PlanId, plan: &Plan, now: SystemTime) -> String {
     if let Some(summary) = &outline.summary {
         let _ = writeln!(out, "{summary}");
     }
-    if let Some(warning) = &outline.warning {
+    for warning in outline.warning.iter().chain(&outline.more_warnings) {
         let _ = writeln!(out, "warning: {warning}");
     }
     let now = now
@@ -711,6 +737,46 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("with all 2 version(s)"), "{out}");
+    }
+
+    #[test]
+    fn a_graduate_plan_names_its_stage_and_both_projects() {
+        use zcd_core::reconcile::graduate::{GraduateSpec, Stage, StageSteps, create};
+        let store = MemoryPlanStore::new();
+        let plan = stored(
+            &store,
+            PlanBody::Graduate(Box::new(GraduateSpec {
+                app: "shop".into(),
+                direction: Direction::Up,
+                stage: Stage::Create,
+                from_project: project(),
+                to_project: ProjectId::parse("zcd-shop-9b8c7d").expect("project"),
+                steps: StageSteps::Create(vec![create::Step::Mirrors]),
+                cost_lines: Vec::new(),
+                warnings: vec![
+                    "billing account …0000 has 5 linked projects".into(),
+                    "This app will share billing account …0000".into(),
+                ],
+            })),
+        );
+        let out = show(plan.id.as_str(), &store, at(T0 + 60)).expect("summary");
+        assert!(
+            out.starts_with(
+                "GRADUATE in zcd-e2e-0a1b2c: stage create of app shop, zero-cost project \
+                 zcd-e2e-0a1b2c, paid project zcd-shop-9b8c7d, 1 steps"
+            ),
+            "{out}"
+        );
+        // Every warning, not only the first: the shared billing account may come second.
+        assert!(
+            out.contains("warning: billing account …0000 has 5 linked projects"),
+            "{out}"
+        );
+        assert!(
+            out.contains("warning: This app will share billing account"),
+            "{out}"
+        );
+        assert!(out.contains("mirror the ceiling settings"), "{out}");
     }
 
     #[test]

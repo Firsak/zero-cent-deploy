@@ -26,15 +26,16 @@ use serde::Serialize;
 
 use crate::manifest::Manifest;
 use crate::ports::{
-    ArApi, BillingApi, BucketsApi, BudgetsApi, ComputeApi, FirestoreApi, HostingApi, HttpProbe,
-    IamApi, LoggingApi, MonitoringApi, ProjectId, ProjectsApi, RunApi, SchedulerApi, SecretsApi,
-    ServiceUsageApi, StateStore, WorkloadIdentityApi, WorkloadIdentityPoolName,
+    ArApi, BillingApi, BucketsApi, BudgetsApi, CloudSqlApi, ComputeApi, FirestoreApi, HostingApi,
+    HttpProbe, IamApi, LoggingApi, MonitoringApi, ProjectId, ProjectsApi, RunApi, SchedulerApi,
+    SecretsApi, ServiceUsageApi, StateStore, WorkloadIdentityApi, WorkloadIdentityPoolName,
     WorkloadIdentityProviderName,
 };
 use crate::reconcile::ci::{POOL_ID, provider_id};
 
 mod costs;
 mod firestore;
+mod graduate;
 mod killswitch;
 mod local;
 mod observe;
@@ -47,6 +48,10 @@ mod snapshot;
 #[cfg(test)]
 mod fixtures;
 
+pub use graduate::{
+    CeilingCheck, PaidSizing, ceiling_alert_note, check_ceiling, guard_topic_id,
+    is_paid_app_service, paid_sizing_of,
+};
 pub use local::{
     WORKFLOW_SHA_KEY, WORKFLOW_VERSION_KEY, WorkflowPin, astro_base, prefix_rewrite, workflow_pins,
 };
@@ -58,8 +63,9 @@ pub(crate) use services::is_system;
 pub use services::planned_service_findings;
 pub use snapshot::{
     AccountKeys, AppAccount, AppSecretView, BucketPolicy, CacheProbe, DataAccess, DataGrant,
-    DatabaseSecret, DispatchView, DistObjects, FirestoreView, Observed, OwnAccount, PostgresView,
-    RefusedApp, RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateObject,
+    DatabaseSecret, DispatchView, DistObjects, ExternalGuard, FirestoreView, FreeTierUse,
+    GraduateView, GuardView, Observed, OwnAccount, PaidView, PostgresView, RefusedApp,
+    RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateObject,
 };
 
 /// Total Artifact Registry bytes across zcd projects above which `ar-total` warns: 0.4 GB, below
@@ -83,10 +89,12 @@ pub const MAX_LOG_RETENTION_DAYS: u32 = 30;
 // Rules, findings, outcomes
 // ---------------------------------------------------------------------------------------------
 
-/// How bad a finding is. Ordered: `Warning < Error`.
+/// How bad a finding is. Ordered: `Info < Warning < Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
+    /// Shown by the standalone audit, never fails it; a deploy does not print it.
+    Info,
     /// Shown, fails the standalone audit, never a deploy.
     Warning,
     /// Fails the standalone audit and the deploy.
@@ -96,6 +104,7 @@ pub enum Severity {
 impl fmt::Display for Severity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Info => "info",
             Self::Warning => "warning",
             Self::Error => "error",
         })
@@ -169,11 +178,24 @@ pub enum RuleId {
     VmFreeTier,
     VmNat,
     EarlierEpisodeItems,
+    GraduateCeiling,
+    SpendCapState,
+    GraduateInvariant,
+    GraduatePrices,
+    GraduateTemplateAlwaysOn,
+    GraduateUnlinkDb,
+    GraduateSharedBilling,
+    GuardDown,
+    GuardAtRisk,
+    GraduateMirror,
+    GraduateMaintenance,
+    CloudSqlDisk,
+    ReadyToGraduate,
 }
 
 impl RuleId {
-    /// Every rule, errors first, in report order.
-    pub const ALL: [RuleId; 52] = [
+    /// Every rule in report order: by [`Self::severity`], errors first.
+    pub const ALL: [RuleId; 65] = [
         Self::MinInstances,
         Self::MaxInstances,
         Self::CpuAlwaysAllocated,
@@ -200,6 +222,16 @@ impl RuleId {
         Self::PublicDispatch,
         Self::DatabaseSecret,
         Self::AppSecret,
+        Self::GraduateCeiling,
+        Self::SpendCapState,
+        Self::GraduateInvariant,
+        Self::GraduatePrices,
+        Self::GraduateTemplateAlwaysOn,
+        Self::GraduateUnlinkDb,
+        Self::GuardDown,
+        Self::GuardAtRisk,
+        Self::GraduateMirror,
+        Self::GraduateMaintenance,
         Self::Cost,
         Self::ArTotal,
         Self::Heartbeat,
@@ -226,6 +258,9 @@ impl RuleId {
         Self::VmFreeTier,
         Self::VmNat,
         Self::EarlierEpisodeItems,
+        Self::GraduateSharedBilling,
+        Self::CloudSqlDisk,
+        Self::ReadyToGraduate,
     ];
 
     /// The rule ID, e.g. `min-instances`.
@@ -283,10 +318,24 @@ impl RuleId {
             Self::VmFreeTier => "vm-free-tier",
             Self::VmNat => "vm-nat",
             Self::EarlierEpisodeItems => "earlier-episode-items",
+            Self::GraduateCeiling => "graduate-ceiling",
+            Self::SpendCapState => "spend-cap-state",
+            Self::GraduateInvariant => "graduate-invariant",
+            Self::GraduatePrices => "graduate-prices",
+            Self::GraduateTemplateAlwaysOn => "graduate-template-always-on",
+            Self::GraduateUnlinkDb => "graduate-unlink-db",
+            Self::GraduateSharedBilling => "graduate-shared-billing",
+            Self::GuardDown => "guard-down",
+            Self::GuardAtRisk => "guard-at-risk",
+            Self::GraduateMirror => "graduate-mirror",
+            Self::GraduateMaintenance => "graduate-maintenance",
+            Self::CloudSqlDisk => "cloud-sql-disk",
+            Self::ReadyToGraduate => "ready-to-graduate",
         }
     }
 
-    /// Severity of the rule's findings.
+    /// Severity of the rule's findings; a rule with findings of several levels has its highest
+    /// here, and each finding carries its own.
     pub fn severity(self) -> Severity {
         match self {
             Self::MinInstances
@@ -314,7 +363,17 @@ impl RuleId {
             | Self::NeonKeySecret
             | Self::PublicDispatch
             | Self::DatabaseSecret
-            | Self::AppSecret => Severity::Error,
+            | Self::AppSecret
+            | Self::GraduateCeiling
+            | Self::SpendCapState
+            | Self::GraduateInvariant
+            | Self::GraduatePrices
+            | Self::GraduateTemplateAlwaysOn
+            | Self::GraduateUnlinkDb
+            | Self::GuardDown
+            | Self::GuardAtRisk
+            | Self::GraduateMirror
+            | Self::GraduateMaintenance => Severity::Error,
             Self::Cost
             | Self::ArTotal
             | Self::Heartbeat
@@ -340,7 +399,10 @@ impl RuleId {
             | Self::DatastoreAccess
             | Self::VmFreeTier
             | Self::VmNat
-            | Self::EarlierEpisodeItems => Severity::Warning,
+            | Self::EarlierEpisodeItems
+            | Self::GraduateSharedBilling
+            | Self::CloudSqlDisk => Severity::Warning,
+            Self::ReadyToGraduate => Severity::Info,
         }
     }
 
@@ -449,6 +511,51 @@ impl RuleId {
                 "no service or VM carries the labels of an earlier time when the kill switch \
                  could not write its state"
             }
+            Self::GraduateCeiling => {
+                "a paid project's spend this month, and where it is heading, stays below 80% of \
+                 its ceiling"
+            }
+            Self::SpendCapState => {
+                "Google's spend cap of a paid project is configured and not enforced"
+            }
+            Self::GraduateInvariant => {
+                "a paid project's cap, fixed costs, reserve and cap tail fit under its ceiling at \
+                 the current prices and sizing"
+            }
+            Self::GraduatePrices => {
+                "a paid project's prices object exists, is at most 35 days old and matches its \
+                 state and labels"
+            }
+            Self::GraduateTemplateAlwaysOn => {
+                "a paid app keeps its minimum instances at the service level only, as planned, \
+                 with request-based CPU"
+            }
+            Self::GraduateUnlinkDb => {
+                "no paid project that unlinks billing at its ceiling holds a database"
+            }
+            Self::GraduateSharedBilling => {
+                "a paid project does not share the billing account (and its free tier) of the \
+                 zero-cost projects"
+            }
+            Self::GuardDown => {
+                "the kill switch guarding a paid project exists and answered budget messages in \
+                 the last 26 h"
+            }
+            Self::GuardAtRisk => {
+                "the project of a paid project's guard never unlinks its own billing (hard stop \
+                 off)"
+            }
+            Self::GraduateMirror => {
+                "the zcd-grad-* labels of a paid project mirror its kill-switch state"
+            }
+            Self::GraduateMaintenance => {
+                "maintenance mode, its filter, page and read-only databases exist only while a \
+                 move needs them"
+            }
+            Self::CloudSqlDisk => "the Cloud SQL disk of a paid project is at most 80% full",
+            Self::ReadyToGraduate => {
+                "an app stays well within the free tier (else a paid project may suit it)"
+            }
         }
     }
 }
@@ -493,6 +600,12 @@ impl Finding {
             fix: fix.into(),
             service: None,
         }
+    }
+
+    /// The same finding at another severity (rules whose findings differ in level).
+    pub(crate) fn at(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
     }
 
     /// The same finding, about service (or image package) `service`.
@@ -651,6 +764,10 @@ pub struct AuditInput {
     /// projects. A standalone audit always does; the audit inside a deploy only for an
     /// api-postgres-micro app.
     pub postgres: bool,
+    /// Read the Cloud Run free-tier meters over 30 days and the Hosting egress over 7 days for
+    /// `ready-to-graduate`. A standalone audit does; a deploy (which prints no hints) and the
+    /// dashboard (whose free-tier panel reads the same meters) do not.
+    pub free_tier: bool,
 }
 
 impl AuditInput {
@@ -666,6 +783,7 @@ impl AuditInput {
             },
             firestore: true,
             postgres: true,
+            free_tier: true,
         }
     }
 }
@@ -715,6 +833,9 @@ pub struct AuditPorts<'a> {
     pub firestore: Option<&'a dyn FirestoreApi>,
     /// Plain GET for `cache-headers`.
     pub http: &'a dyn HttpProbe,
+    /// Cloud SQL of a paid project (`cloud-sql-disk`, `graduate-unlink-db`); `None` where zcd
+    /// does not read it (those checks then skip it).
+    pub cloudsql: Option<&'a dyn CloudSqlApi>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -778,6 +899,19 @@ fn check(rule: RuleId, snapshot: &Snapshot) -> Checked {
         RuleId::DispatchRefused => schedule::dispatch_refused(snapshot),
         RuleId::PrefixMismatch => local::prefix_mismatch(snapshot),
         RuleId::DistMismatch => local::dist_mismatch(snapshot),
+        RuleId::GraduateCeiling => graduate::graduate_ceiling(snapshot),
+        RuleId::SpendCapState => graduate::spend_cap_state(snapshot),
+        RuleId::GraduateInvariant => graduate::graduate_invariant(snapshot),
+        RuleId::GraduatePrices => graduate::graduate_prices(snapshot),
+        RuleId::GraduateTemplateAlwaysOn => graduate::template_always_on(snapshot),
+        RuleId::GraduateUnlinkDb => graduate::unlink_db(snapshot),
+        RuleId::GraduateSharedBilling => graduate::shared_billing(snapshot),
+        RuleId::GuardDown => graduate::guard_down(snapshot),
+        RuleId::GuardAtRisk => graduate::guard_at_risk(snapshot),
+        RuleId::GraduateMirror => graduate::graduate_mirror(snapshot),
+        RuleId::GraduateMaintenance => graduate::maintenance(snapshot),
+        RuleId::CloudSqlDisk => graduate::cloud_sql_disk(snapshot),
+        RuleId::ReadyToGraduate => graduate::ready_to_graduate(snapshot),
     }
 }
 
@@ -834,14 +968,11 @@ mod tests {
         let names: std::collections::BTreeSet<&str> =
             RuleId::ALL.iter().map(|rule| rule.as_str()).collect();
         assert_eq!(names.len(), RuleId::ALL.len());
-        let first_warning = RuleId::ALL
-            .iter()
-            .position(|rule| rule.severity() == Severity::Warning)
-            .expect("warnings exist");
         assert!(
-            RuleId::ALL[first_warning..]
-                .iter()
-                .all(|rule| rule.severity() == Severity::Warning)
+            RuleId::ALL
+                .windows(2)
+                .all(|pair| pair[0].severity() >= pair[1].severity()),
+            "errors, then warnings, then info"
         );
         for rule in RuleId::ALL {
             assert_eq!(

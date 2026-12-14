@@ -377,6 +377,7 @@ class FakeMirror:
         self.project_labels: dict[str, str] = {}
         self.error: Exception | None = None
         self.hard_stop_error: PortError | None = None
+        self.graduate_error: PortError | None = None
         self.on_set: Callable[[], None] | None = None  # one-shot, runs inside set_ks_level
 
     def get_ks_level(self) -> str | None:
@@ -433,20 +434,28 @@ class FakeMirror:
         return (self.project_labels.get(st.LABEL_TRIPWIRE),
                 self.project_labels.get(st.LABEL_FAST_ALERTS))
 
+    def get_graduate_labels(self) -> dict[str, str]:
+        if self.graduate_error is not None:
+            raise self.graduate_error
+        keys = (st.LABEL_GRADUATE, *st.GRADUATE_MIRROR_LABELS)
+        return {k: v for k, v in self.project_labels.items() if k in keys}
+
 
 class FakeMetrics:
     """Cloud Monitoring totals. `sample` is what every reading returns (no traffic by default);
     `error` makes readings fail (any exception, as a broken adapter would raise); `reads`
-    records each `(start, end, timeout)`."""
+    records each `(start, end, timeout)`; `firestore_reads` each `firestore` flag."""
 
     def __init__(self) -> None:
         self.sample = TrafficSample()
         self.error: PortError | None = None
         self.reads: list[tuple[datetime, datetime, float | None]] = []
+        self.firestore_reads: list[bool] = []
 
     def traffic(self, start: datetime, end: datetime, *,
-                timeout: float | None = None) -> TrafficSample:
+                timeout: float | None = None, firestore: bool = False) -> TrafficSample:
         self.reads.append((start, end, timeout))
+        self.firestore_reads.append(firestore)
         if self.error is not None:
             raise self.error
         return self.sample

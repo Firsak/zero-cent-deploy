@@ -1,0 +1,57 @@
+---
+source: crates/zcd-cli/tests/cli.rs
+expression: "String::from_utf8_lossy(&out.stdout)"
+---
+Move an app to a paid project of its own under a monthly ceiling, in stages: create, ci, data, switch, cleanup.
+
+Each stage only reads Google Cloud and the app's repository and prints a plan and its id; `zcd apply <id>` (with the plugin, Claude Code asks first) executes it. The create stage needs --billing-account or --share-billing-account. Not implemented yet in this version: it reads zcd.toml, then exits with 1 and reads nothing in Google Cloud.
+
+Usage: zcd graduate [OPTIONS] [APP]
+
+Arguments:
+  [APP]
+          The app: the `name` of its zcd.toml (default: the zcd.toml in the current directory)
+
+Options:
+      --billing-account <ID>
+          Billing account of the app's paid project, its full ID. Use another account than the one of your zero-cost projects: the free tier is per account, and the app's minimum instances would use it up
+
+      --share-billing-account
+          Bill the paid project to the account of your zero-cost projects. They share its free tier with the app, may start paying, and their kill switch may close them
+
+      --accept-hard-stop <NAME>
+          Consent to `on_ceiling = "unlink"` in [graduate]: at the ceiling the kill switch unlinks billing of the paid project, which stops everything in it. Must repeat the app name
+
+      --dir <DIR>
+          The app's repository, with its zcd.toml
+          
+          [default: .]
+
+      --stage <STAGE>
+          Plan this stage (default: the next unfinished one)
+          
+          [possible values: create, ci, data, switch, cleanup]
+
+      --resume
+          After an interruption: plan the stage again. The same as a plain run (every plan of a stage starts from its first unfinished step); kept because zcd's messages name it
+
+      --abort
+          Take the move back (not with --stage or --confirm). Refused once the switch stage has made the new database writable: users may have written to it; finish the switch with --resume, then move back the other way
+
+      --delete-data <NAME>
+          Also delete the data the move leaves behind (cannot be undone): only the app's own documents in a shared Firestore database, or the Cloud SQL instance after an export. Must repeat the app name
+
+      --confirm <NAME>
+          Consent to the cleanup stage, which deletes the old services, images, secrets and CI access and makes a redirect to the app's own domain permanent (301). Must repeat the app name
+
+      --accept-downtime <NAME>
+          Allow the fallback domain move when the new site cannot take the domain alongside the old one: about 35 minutes of errors while the domain and its certificate move. Must repeat the app name
+
+      --no-maintenance <NAME>
+          Skip maintenance mode while the data moves: writes in that window may be lost. Must repeat the app name
+
+      --no-maintenance-filter
+          Keep the database read-only while the data moves but serve no maintenance page: users see the app's own errors on writes
+
+  -h, --help
+          Print help (see a summary with '-h')

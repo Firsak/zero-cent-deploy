@@ -18,16 +18,16 @@ use std::time::SystemTime;
 
 use clap::Args;
 use zcd_core::inventory::{
-    CostView, DatabaseKind, IngressView, Inventory, InventoryPorts, KillSwitchView, ReleaseView,
-    ServiceRole, SourceView, collect,
+    BudgetReads, CostView, DatabaseKind, IngressView, Inventory, InventoryPorts, KillSwitchView,
+    ReleaseView, ServiceRole, SourceView, SpendCapView, collect,
 };
 use zcd_core::ks_state::AckMode;
 use zcd_core::ports::{NeonApi, PortError, ProjectId};
 use zcd_core::reconcile::revive::raised_budget_stays;
 use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::{
-    ComputeRest, FirestoreRest, GcpClient, HostingRest, NetworkPolicy, ProjectsRest, RunRest,
-    SecretsRest, StorageRest,
+    BillingRest, BudgetsRest, ComputeRest, FirestoreRest, GcpClient, HostingRest, NetworkPolicy,
+    ProjectsRest, RunRest, SecretsRest, StorageRest,
 };
 
 use crate::commands::init::{ClientQuota, bootstrap_client};
@@ -106,6 +106,18 @@ fn role(view: ServiceRole) -> &'static str {
         ServiceRole::App => "app",
         ServiceRole::Preview => "preview",
         ServiceRole::System => "system",
+    }
+}
+
+fn spend_cap(view: SpendCapView) -> &'static str {
+    match view {
+        SpendCapView::Configured => "configured",
+        SpendCapView::Enforced => "ENFORCED (Cloud Run answers 503)",
+        SpendCapView::AwaitingNextPeriod => "lifted until next month",
+        SpendCapView::Other => "unknown state",
+        SpendCapView::None => "none",
+        SpendCapView::NotRead => "not read",
+        SpendCapView::Unreadable => "unreadable",
     }
 }
 
@@ -297,6 +309,89 @@ pub fn render(inventory: &Inventory) -> String {
         &databases,
     );
 
+    // Apps in a paid project of their own: ceiling, spend and where the month is heading.
+    let paid: Vec<Vec<String>> = inventory
+        .projects
+        .iter()
+        .filter_map(|row| {
+            let graduate = row.graduate.as_ref()?;
+            let cost = match row.cost {
+                CostView::Recorded => or_dash(row.cost_this_month.as_deref()),
+                CostView::NoData => "no data".to_owned(),
+                CostView::Unreadable => "unreadable".to_owned(),
+            };
+            let stage = graduate.move_progress.as_ref().map_or_else(
+                || "-".to_owned(),
+                |progress| {
+                    let mut text = format!("{} {}", progress.direction, progress.stage);
+                    if progress.maintenance {
+                        text.push_str(", maintenance on");
+                    }
+                    text
+                },
+            );
+            let mut ceiling = or_dash(graduate.ceiling.as_deref());
+            if let Some(on_ceiling) = &graduate.on_ceiling {
+                let _ = write!(ceiling, " ({on_ceiling})");
+            }
+            let mut forecast = or_dash(graduate.forecast.as_deref());
+            if let Some(alert) = &graduate.ceiling_alert {
+                let _ = write!(
+                    forecast,
+                    "; ceiling reached ({} at {})",
+                    alert.cost, alert.at
+                );
+            }
+            Some(vec![
+                row.project.clone(),
+                graduate.app.clone(),
+                ceiling,
+                cost,
+                forecast,
+                spend_cap(graduate.spend_cap).to_owned(),
+                stage,
+            ])
+        })
+        .collect();
+    if !paid.is_empty() {
+        section(
+            &mut out,
+            "PAID PROJECTS",
+            &[
+                "PROJECT",
+                "APP",
+                "CEILING",
+                "SPENT",
+                "FORECAST",
+                "SPEND CAP",
+                "MOVE",
+            ],
+            &paid,
+        );
+    }
+    let moved: Vec<Vec<String>> = inventory
+        .projects
+        .iter()
+        .flat_map(|row| {
+            row.moved_apps.iter().map(|moved| {
+                vec![
+                    row.project.clone(),
+                    moved.app.clone(),
+                    moved.to_project.clone(),
+                    moved.stage.clone(),
+                ]
+            })
+        })
+        .collect();
+    if !moved.is_empty() {
+        section(
+            &mut out,
+            "MOVED APPS",
+            &["PROJECT", "APP", "PAID PROJECT", "STAGE"],
+            &moved,
+        );
+    }
+
     if !inventory.warnings.is_empty() {
         let _ = writeln!(out, "\nWARNINGS");
         for warning in &inventory.warnings {
@@ -404,6 +499,8 @@ pub struct Apis {
     firestore: FirestoreRest,
     neon: Option<NeonRest>,
     quota: ClientQuota,
+    billing: BillingRest,
+    budgets: BudgetsRest,
 }
 
 impl Apis {
@@ -425,6 +522,8 @@ impl Apis {
                 .map(|key| NeonRest::production(key, network))
                 .transpose()?,
             quota: ClientQuota(Arc::clone(client)),
+            billing: BillingRest::new(client.clone()),
+            budgets: BudgetsRest::new(client.clone()),
         })
     }
 
@@ -440,6 +539,11 @@ impl Apis {
             neon: self.neon.as_ref().map(|neon| neon as &dyn NeonApi),
             secrets: Some(&self.secrets),
             quota: &self.quota,
+            // Read only for an app's paid project (its spend cap).
+            budgets: Some(BudgetReads {
+                billing: &self.billing,
+                budgets: &self.budgets,
+            }),
         }
     }
 }
@@ -469,6 +573,77 @@ mod tests {
 
     fn ls_text(ports: InventoryPorts<'_>, project: Option<&str>, json: bool) -> LsOutput {
         block_on(ls(ports, &args(project, json), now())).expect("ls")
+    }
+
+    /// An app's paid project gets a section of its own: ceiling, spend, forecast, spend cap
+    /// and move; the zero-cost project lists the app it moved by its pointer.
+    #[test]
+    fn a_paid_project_and_a_moved_app_are_listed() {
+        use zcd_core::ks_state::{
+            Amount, GraduateState, HardStop, HardStopMode, KsState, OnCeiling, state_object,
+        };
+        use zcd_core::ports::BillingInfo;
+        use zcd_core::reconcile::graduate::progress::{Pointer, PointerStage, pointer_location};
+        use zcd_testkit::FakeProjects;
+        use zcd_testkit::inventory::{ISOLATED_NUMBER, SHARED_NUMBER};
+
+        let mut fakes = InventoryFakes::two_projects();
+        let paid = project_id(ISOLATED);
+        let mut isolated = fakes.projects.project(&paid).expect("isolated");
+        isolated.labels.insert("zcd-graduate".into(), "shop".into());
+        fakes.projects = FakeProjects::new()
+            .with_project(fakes.projects.project(&project_id(SHARED)).expect("shared"))
+            .with_project(isolated);
+        let state = KsState::fresh_graduate(
+            HardStop {
+                mode: HardStopMode::Off,
+                consented_by: None,
+                consented_at: None,
+                project_id: ISOLATED.into(),
+            },
+            GraduateState {
+                app: "shop".into(),
+                ceiling: "20".parse().expect("ceiling"),
+                currency: "EUR".into(),
+                fixed_monthly: Amount::ZERO,
+                on_ceiling: OnCeiling::Stop,
+                budget_id: "b2".into(),
+                prices_sha256: "ab".repeat(32),
+                ceiling_alert: None,
+            },
+        );
+        fakes.objects.put(
+            &state_object(ISOLATED_NUMBER),
+            &state.to_canonical_bytes().expect("state"),
+        );
+        fakes.objects.put(
+            &pointer_location(SHARED_NUMBER, "shop"),
+            &serde_json::to_vec(&Pointer {
+                to_project: paid.clone(),
+                stage: PointerStage::Switch,
+            })
+            .expect("pointer"),
+        );
+        fakes.billing = zcd_testkit::FakeBilling::new().with_link(BillingInfo {
+            project: paid,
+            account: None,
+            enabled: false,
+        });
+        let output = ls_text(fakes.ports(false), None, false);
+        assert!(output.text.contains("\nPAID PROJECTS\n"), "{}", output.text);
+        assert!(
+            output.text.contains("shop  20.00 EUR (stop)"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains("\nMOVED APPS\n"), "{}", output.text);
+        assert!(
+            output
+                .text
+                .contains(&format!("{SHARED}  shop  {ISOLATED}  switch")),
+            "{}",
+            output.text
+        );
     }
 
     #[test]

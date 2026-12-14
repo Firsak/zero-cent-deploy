@@ -38,7 +38,7 @@ use crate::ports::{
     BillingAccountId, BucketSpec, BudgetName, CleanupPolicy, CustomRoleSpec, IamPolicy, Ingress,
     Labels, NEVER_ENABLE, NewProject, NewPushSubscription, NewService, NewServiceAccount,
     ObjectName, PortError, Principal, ProjectId, ProjectNumber, PushConfig, RevisionTemplate,
-    WritePrecondition,
+    ServiceScalingWrite, WritePrecondition,
 };
 use crate::reconcile::deploy::prune::{prune_images, resolve_digest};
 use crate::reconcile::schedule;
@@ -110,7 +110,7 @@ pub async fn apply_init(
 /// Every change of `spec` must be one `zcd init` plans for that spec. The checks use zcd's
 /// own constants (roles, permissions, image repository) and values derived from the
 /// spec, never values from other changes.
-fn check_plan(spec: &InitSpec, project: &ProjectId) -> Result<(), InitError> {
+pub(crate) fn check_plan(spec: &InitSpec, project: &ProjectId) -> Result<(), InitError> {
     let reject = |why: String| Err(InitError::PlanRejected(why));
     if &spec.project != project {
         return reject(format!(
@@ -276,6 +276,25 @@ async fn execute(
     sources: &KillswitchSources,
     dist: &DistBinary,
 ) -> Result<InitApplied, InitError> {
+    // A project created by this apply becomes usable as the quota project a few minutes later.
+    let created_now = spec
+        .changes
+        .iter()
+        .any(|change| matches!(change, InitChange::CreateProject { .. }));
+    execute_changes(ports, spec, sources, dist, created_now).await
+}
+
+/// Executes the changes of `spec` in order, as [`apply_init`] does after its checks. With
+/// `created_now` the project was created minutes ago (by this apply or by the step before it),
+/// and a 403 about using it as the quota project is waited out. `zcd graduate` runs the init
+/// steps of a paid project through this.
+pub(crate) async fn execute_changes(
+    ports: InitPorts<'_>,
+    spec: &InitSpec,
+    sources: &KillswitchSources,
+    dist: &DistBinary,
+    created_now: bool,
+) -> Result<InitApplied, InitError> {
     let mut exec = Executor {
         ports,
         spec,
@@ -296,11 +315,6 @@ async fn execute(
         .changes
         .iter()
         .any(|change| matches!(change, InitChange::LinkBilling { .. }));
-    // A project created by this apply becomes usable as the quota project a few minutes later.
-    let created_now = spec
-        .changes
-        .iter()
-        .any(|change| matches!(change, InitChange::CreateProject { .. }));
     // A service account created by this apply is not visible to IAM policies for a few seconds:
     // the e-mails of those accounts.
     let mut accounts_created_now: Vec<String> = spec
@@ -677,7 +691,12 @@ impl Executor<'_> {
                 let template = self.killswitch_template(&image)?;
                 let service = ports
                     .run
-                    .update_template(&killswitch_service(&project), &template, &[])
+                    .update_template(
+                        &killswitch_service(&project),
+                        &template,
+                        &[],
+                        ServiceScalingWrite::Reset,
+                    )
                     .await?;
                 self.ks_uri = service.uri;
             }
@@ -685,7 +704,12 @@ impl Executor<'_> {
                 let template = self.killswitch_template(to)?;
                 let service = ports
                     .run
-                    .update_template(&killswitch_service(&project), &template, &[])
+                    .update_template(
+                        &killswitch_service(&project),
+                        &template,
+                        &[],
+                        ServiceScalingWrite::Reset,
+                    )
                     .await?;
                 self.ks_uri = service.uri;
             }
@@ -715,6 +739,7 @@ impl Executor<'_> {
                         &schedule::dispatch_service(&project),
                         &schedule::dispatch_template(&project, &image),
                         &[],
+                        ServiceScalingWrite::Reset,
                     )
                     .await?;
             }
@@ -1259,6 +1284,14 @@ impl Executor<'_> {
                 running.push(image);
             }
         }
+        // The guards of paid projects (`zcd-ks-<app>`) run this image too.
+        for service in ports.run.list_services(project).await? {
+            if crate::ks_guard::guarded_app(&service.name).is_some()
+                && let Some(image) = service.image
+            {
+                running.push(image);
+            }
+        }
         let others: BTreeSet<String> = running
             .iter()
             .filter_map(|image| resolve_digest(image, package, &images))
@@ -1333,6 +1366,8 @@ impl Executor<'_> {
             env: killswitch_env(number),
             labels: Labels::new(),
             vpc_egress: None,
+            cloudsql_instances: Vec::new(),
+            sidecars: Vec::new(),
         })
     }
 }

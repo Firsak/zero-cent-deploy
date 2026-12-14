@@ -174,6 +174,8 @@ impl World {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: None,
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         };
         let hosting = Hosting {
             inner: FakeHosting::new()
@@ -431,6 +433,8 @@ fn a_tripped_or_untrustworthy_kill_switch_refuses_with_20_or_21() {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: None,
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         });
         let err = world.plan(&set_blog(None)).expect_err("mirror ahead");
         assert_eq!(err.exit_code(), code, "{err}");
@@ -867,6 +871,8 @@ fn preview_service() -> Service {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 

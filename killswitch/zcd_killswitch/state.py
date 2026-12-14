@@ -15,7 +15,10 @@ Encoding rules (the Rust side must match them byte for byte, see `schema/README.
   `alerted` of an intent are written only when they hold an entry, and readers take a missing
   key as empty, so objects without them, from before they existed, stay valid both ways. The
   top-level `tripwire` is written only when it is set; a missing key means the defaults
-  (traffic tripwire at `DEFAULT_TRIPWIRE_PERCENT`, no fast alerts, never tripped).
+  (traffic tripwire at `DEFAULT_TRIPWIRE_PERCENT`, no fast alerts, never tripped);
+- schema 1 has no `graduate`; schema 2 (the paid project of a graduated app) always has one.
+  The written `schema` follows `graduate`, so the two never disagree; a reader that sees them
+  disagree treats the object as corrupt.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 SCHEMA_VERSION = 1
+# The state of the paid project of a graduated app: schema 1 plus `graduate`.
+SCHEMA_GRADUATE = 2
 
 # Object names in the state bucket.
 STATE_OBJECT = "killswitch/state.json"
@@ -70,6 +75,32 @@ LABEL_KS_DEGRADED = "zcd-ks-degraded"
 # `zcd-tripwire=<percent>|off`, `zcd-fast-alerts=on|off`.
 LABEL_TRIPWIRE = "zcd-tripwire"
 LABEL_FAST_ALERTS = "zcd-fast-alerts"
+# Labels of a graduated app; the same names as `crates/zcd-core/src/reconcile/graduate/labels.rs`.
+# On the paid project: the app it was made for, and the mirrors of its ceiling settings, from
+# which the kill switch rebuilds `graduate` when the state object is lost.
+LABEL_GRADUATE = "zcd-graduate"
+# On the old service: the paid project the app moved to (deploys refused).
+LABEL_GRADUATED_TO = "zcd-graduated-to"
+# On the new service until the switch stage: no `allUsers`.
+LABEL_GRADUATE_PRIVATE = "zcd-graduate-private"
+# On a service in maintenance mode, value `MAINTENANCE_ON`.
+LABEL_MAINTENANCE = "zcd-maintenance"
+MAINTENANCE_ON = "on"
+LABEL_GRAD_CEILING = "zcd-grad-ceiling"  # minor units of the currency
+LABEL_GRAD_FIXED = "zcd-grad-fixed"  # minor units of the currency
+LABEL_GRAD_CURRENCY = "zcd-grad-currency"  # ISO 4217, lower case
+LABEL_GRAD_ON_CEILING = "zcd-grad-on-ceiling"  # alert | stop | unlink
+LABEL_GRAD_BUDGET = "zcd-grad-budget"  # budget ID
+LABEL_GRAD_PRICES = "zcd-grad-prices"  # first 12 hex digits of the prices sha256
+GRADUATE_MIRROR_LABELS = (LABEL_GRAD_CEILING, LABEL_GRAD_FIXED, LABEL_GRAD_CURRENCY,
+                          LABEL_GRAD_ON_CEILING, LABEL_GRAD_BUDGET, LABEL_GRAD_PRICES)
+
+# `graduate.on_ceiling`: what the kill switch does at the ceiling.
+ON_CEILING_ALERT = "alert"  # closes nothing, records `ceiling_alert`
+ON_CEILING_STOP = "stop"  # reversible stop (the default)
+ON_CEILING_UNLINK = "unlink"  # reversible stop, billing unlink at 100 % (hard stop on)
+ON_CEILING_VALUES = (ON_CEILING_ALERT, ON_CEILING_STOP, ON_CEILING_UNLINK)
+
 _INGRESS_TO_LABEL = {
     INGRESS_ALL: "all",
     INGRESS_INTERNAL: "internal",
@@ -102,10 +133,12 @@ RAISE_BUDGET_GRACE = timedelta(hours=1)
 _SCALING_LABEL_RE = re.compile(r"(auto|manual)-min(\d{1,10})(?:-max(\d{1,10}))?(?:-manual(\d{1,10}))?")
 _MONEY_RE = re.compile(r"^(0|-?(0\.[0-9]*[1-9]|[1-9][0-9]*(\.[0-9]*[1-9])?))$")
 _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+_CURRENCY_RE = re.compile(r"[A-Z]{3}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class StateCorrupt(ValueError):
-    """The state object is not valid JSON or does not match schema 1."""
+    """The state object is not valid JSON or does not match schema 1 or 2."""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -379,8 +412,36 @@ class Ack:
 
 
 @dataclass
+class CeilingAlert:
+    """`on_ceiling = alert`: the last message that reached the ceiling."""
+
+    interval: str
+    cost: Decimal
+    at: str
+
+
+@dataclass
+class GraduateState:
+    """Ceiling settings of a graduated app, written by `zcd graduate` (schema 2 only).
+
+    `ceiling` (> 0) and `fixed_monthly` (>= 0) are in `currency`, the billing account's
+    (ISO 4217, upper case). `budget_id`: the guard budget; its messages carry it as the
+    `budgetId` attribute. `prices_sha256`: hash of the prices object (`prices.py`).
+    `hard_stop.mode` is `on` exactly when `on_ceiling` is `unlink`; `hard_stop` is the
+    authority."""
+
+    app: str
+    ceiling: Decimal
+    currency: str
+    fixed_monthly: Decimal
+    on_ceiling: str
+    budget_id: str
+    prices_sha256: str
+    ceiling_alert: CeilingAlert | None = None
+
+
+@dataclass
 class KillSwitchState:
-    schema: int = SCHEMA_VERSION
     rebuilt: bool = False
     trip_level: int = 0
     tripped_at: str | None = None
@@ -393,6 +454,13 @@ class KillSwitchState:
     hard_stop: HardStop = field(default_factory=HardStop)
     # `None`: the defaults (module docstring); written only when set.
     tripwire: Tripwire | None = None
+    # Schema 2 only: the paid project of a graduated app.
+    graduate: GraduateState | None = None
+
+    @property
+    def schema(self) -> int:
+        """The format version this state is written with: 2 with `graduate`, else 1."""
+        return SCHEMA_GRADUATE if self.graduate is not None else SCHEMA_VERSION
 
     def tripwire_percent(self) -> int:
         return DEFAULT_TRIPWIRE_PERCENT if self.tripwire is None else self.tripwire.percent()
@@ -403,11 +471,13 @@ class KillSwitchState:
 
 
 def fresh_state(project_id: str, *, hard_stop: str = "off", consented_by: str | None = None,
-                consented_at: str | None = None) -> KillSwitchState:
-    """Initial object written by `zcd init`."""
+                consented_at: str | None = None,
+                graduate: GraduateState | None = None) -> KillSwitchState:
+    """Initial object written by `zcd init` (with `graduate`: by `zcd graduate`)."""
     return KillSwitchState(
         hard_stop=HardStop(mode=hard_stop, consented_by=consented_by, consented_at=consented_at,
-                           project_id=project_id)
+                           project_id=project_id),
+        graduate=graduate,
     )
 
 
@@ -492,7 +562,27 @@ def to_dict(state: KillSwitchState) -> dict[str, Any]:
     }
     if state.tripwire is not None:  # only when set (module docstring)
         body["tripwire"] = _tripwire_body(state.tripwire)
+    if state.graduate is not None:  # schema 2 only
+        body["graduate"] = _graduate_body(state.graduate)
     return body
+
+
+def _graduate_body(g: GraduateState) -> dict[str, Any]:
+    alert = g.ceiling_alert
+    return {
+        "app": g.app,
+        "ceiling": money_str(g.ceiling),
+        "currency": g.currency,
+        "fixed_monthly": money_str(g.fixed_monthly),
+        "on_ceiling": g.on_ceiling,
+        "budget_id": g.budget_id,
+        "prices_sha256": g.prices_sha256,
+        "ceiling_alert": None if alert is None else {
+            "interval": alert.interval,
+            "cost": money_str(alert.cost),
+            "at": alert.at,
+        },
+    }
 
 
 def _tripwire_body(tw: Tripwire) -> dict[str, Any]:
@@ -517,7 +607,11 @@ def canonical_json(obj: Any) -> bytes:
 
 
 def dumps(state: KillSwitchState) -> bytes:
-    return canonical_json(to_dict(state))
+    """Canonical bytes of `state`. A state `loads` would refuse raises `StateCorrupt` instead, so
+    no writer leaves an object both readers reject."""
+    body = to_dict(state)
+    from_dict(body)
+    return canonical_json(body)
 
 
 def loads(data: bytes) -> KillSwitchState:
@@ -673,17 +767,57 @@ def _tripwire(raw: Any) -> Tripwire:
                     trip)
 
 
+_GRADUATE_KEYS = ("app", "ceiling", "currency", "fixed_monthly", "on_ceiling", "budget_id",
+                  "prices_sha256", "ceiling_alert")
+
+
+def _graduate(raw: Any) -> GraduateState:
+    g = _obj(raw, _GRADUATE_KEYS, "graduate")
+    app = _opt_str(g["app"], "graduate.app")
+    budget_id = _opt_str(g["budget_id"], "graduate.budget_id")
+    if app is None or budget_id is None:
+        raise StateCorrupt("graduate: app and budget_id must be non-empty strings")
+    ceiling = parse_money(g["ceiling"], "graduate.ceiling")
+    if ceiling <= 0:
+        raise StateCorrupt("graduate.ceiling: must be positive")
+    fixed = parse_money(g["fixed_monthly"], "graduate.fixed_monthly")
+    if fixed < 0:
+        raise StateCorrupt("graduate.fixed_monthly: must not be negative")
+    currency = g["currency"]
+    if not isinstance(currency, str) or not _CURRENCY_RE.fullmatch(currency):
+        raise StateCorrupt(f"graduate.currency: expected an upper-case ISO 4217 code, got "
+                           f"{currency!r}")
+    if g["on_ceiling"] not in ON_CEILING_VALUES:
+        raise StateCorrupt(f"graduate.on_ceiling: unknown value {g['on_ceiling']!r}")
+    digest = g["prices_sha256"]
+    if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+        raise StateCorrupt("graduate.prices_sha256: expected 64 lower-case hex digits")
+    alert = None
+    if g["ceiling_alert"] is not None:
+        a = _obj(g["ceiling_alert"], ("interval", "cost", "at"), "graduate.ceiling_alert")
+        interval = _opt_ts(a["interval"], "graduate.ceiling_alert.interval")
+        at = _opt_ts(a["at"], "graduate.ceiling_alert.at")
+        if interval is None or at is None:
+            raise StateCorrupt("graduate.ceiling_alert: interval and at must be timestamps")
+        alert = CeilingAlert(interval, parse_money(a["cost"], "graduate.ceiling_alert.cost"), at)
+    return GraduateState(app, ceiling, currency, fixed, g["on_ceiling"], budget_id, digest, alert)
+
+
 def from_dict(raw: Any) -> KillSwitchState:
     top = _obj(
         raw,
         ("schema", "rebuilt", "trip_level", "tripped_at", "trip_key", "trip_interval", "intent",
          "restore_pending", "ack", "last_interval_seen", "hard_stop"),
         "state",
-        ("tripwire",),
+        ("tripwire", "graduate"),
     )
-    # Integer 1 only, like the Rust reader: `1.0` and `true` are not schema 1.
-    if type(top["schema"]) is not int or top["schema"] != SCHEMA_VERSION:
+    # Integers 1 and 2 only, like the Rust reader: `1.0` and `true` are not schema 1.
+    if type(top["schema"]) is not int or top["schema"] not in (SCHEMA_VERSION, SCHEMA_GRADUATE):
         raise StateCorrupt(f"state.schema: unsupported version {top['schema']!r}")
+    graduate = None if top.get("graduate") is None else _graduate(top["graduate"])
+    if (graduate is not None) != (top["schema"] == SCHEMA_GRADUATE):
+        raise StateCorrupt(f"state.schema: {top['schema']} "
+                           f"{'with' if graduate is not None else 'without'} graduate")
     if not isinstance(top["rebuilt"], bool):
         raise StateCorrupt("state.rebuilt: expected a boolean")
 
@@ -740,13 +874,16 @@ def from_dict(raw: Any) -> KillSwitchState:
     if not isinstance(hs["project_id"], str) or not hs["project_id"]:
         raise StateCorrupt("hard_stop.project_id: expected a non-empty string")
 
+    if graduate is not None and (hs["mode"] == "on") != (graduate.on_ceiling == ON_CEILING_UNLINK):
+        raise StateCorrupt(f"hard_stop.mode {hs['mode']!r} does not match graduate.on_ceiling "
+                           f"{graduate.on_ceiling!r} (on exactly with unlink)")
+
     trip_level = _level(top["trip_level"], "trip_level")
     if trip_level >= 50 and intent is None:
         # The intent is always written before trip_level rises.
         raise StateCorrupt("trip_level >= 50 without an intent")
 
     return KillSwitchState(
-        schema=SCHEMA_VERSION,
         rebuilt=top["rebuilt"],
         trip_level=trip_level,
         tripped_at=_opt_ts(top["tripped_at"], "tripped_at"),
@@ -763,6 +900,7 @@ def from_dict(raw: Any) -> KillSwitchState:
             project_id=hs["project_id"],
         ),
         tripwire=None if top.get("tripwire") is None else _tripwire(top["tripwire"]),
+        graduate=graduate,
     )
 
 
@@ -873,6 +1011,10 @@ class HistoryRecord:
     level: int
     test: bool
     recorded_at: str
+    # A graduated app: the spend rate per hour at list prices the kill switch estimated for the
+    # ceiling threshold of this message (`zcd revive` checks the same threshold with it). Absent
+    # when none was estimated; old lines have none either.
+    rate: Decimal | None = None
 
     @property
     def key(self) -> str:
@@ -892,6 +1034,8 @@ class HistoryRecord:
             "test": self.test,
             "recorded_at": self.recorded_at,
         }
+        if self.rate is not None:
+            body["rate"] = money_str(self.rate)
         return (json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                 + "\n").encode("utf-8")
 

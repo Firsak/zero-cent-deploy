@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/europe-west1/operations/0b1c2d3e-0000-4000-8000-000000000004",
+    "metadata": {
+      "@type": "type.googleapis.com/google.cloud.run.v2.Execution",
+      "name": "projects/zcd-home-4f2a1c/locations/europe-west1/jobs/zcd-shop-restore/executions/zcd-shop-restore-x7k2p",
+      "job": "zcd-shop-restore",
+      "createTime": "2026-12-13T10:00:00.000Z",
+      "taskCount": 1,
+      "parallelism": 1
+    }
+  }
+}

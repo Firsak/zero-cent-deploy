@@ -21,7 +21,7 @@
 //!   [`ComputeApi`] (`compute`: VMs, disks and the zcd network) and [`ImageRegistry`]
 //!   (`registry`: public image tags) for `zcd postgres init`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -30,29 +30,47 @@ use serde::{Deserialize, Serialize};
 
 mod alerting;
 mod build;
+mod catalog;
+mod cloudsql;
 mod compute;
 mod firestore;
+mod firestore_data;
+mod git_remote;
 mod github;
 mod iam;
+mod neon_plan;
+mod oci;
 mod platform;
 mod probe;
 mod pubsub;
+mod quota;
 mod registry;
+mod run_jobs;
 mod scheduler;
+mod spend_cap;
 mod storage;
 mod wif;
 
 pub use alerting::*;
 pub use build::*;
+pub use catalog::*;
+pub use cloudsql::*;
 pub use compute::*;
 pub use firestore::*;
+pub use firestore_data::*;
+pub use git_remote::*;
 pub use github::*;
 pub use iam::*;
+pub use neon_plan::*;
+pub use oci::*;
 pub use platform::*;
 pub use probe::*;
 pub use pubsub::*;
+pub use quota::*;
 pub use registry::*;
+pub use run_jobs::*;
 pub use scheduler::*;
+pub use spend_cap::*;
 pub use storage::*;
 pub use wif::*;
 
@@ -382,6 +400,195 @@ pub struct RevisionTemplate {
     /// Direct VPC egress (`api-postgres-micro`: the database VM's private address); `None`
     /// sends everything to the internet as usual.
     pub vpc_egress: Option<VpcEgress>,
+    /// Containers next to the app's (the maintenance filter). Empty: the app is the only
+    /// container and the ingress one, written exactly as before. Not empty: the app is
+    /// `containers[0]`, named [`APP_CONTAINER`], without ports, with an explicit `PORT=port`
+    /// and a TCP startup probe on `port`; the sidecar with a port takes the requests.
+    pub sidecars: Vec<Sidecar>,
+    /// Connection names (`<project>:<region>:<instance>`) of the Cloud SQL connector: the app's
+    /// container gets their sockets under `/cloudsql` (a graduated app on Cloud SQL). Empty:
+    /// no connector.
+    pub cloudsql_instances: Vec<String>,
+}
+
+/// Name of the app's container when the revision has sidecars (they depend on it by name).
+pub const APP_CONTAINER: &str = "app";
+/// Name of the maintenance filter's container.
+pub const FILTER_CONTAINER: &str = "zcd-maintenance";
+/// CPU limit of the maintenance filter (accepted next to a 1 vCPU app, verified live).
+pub const FILTER_CPU: &str = "0.1";
+/// Memory limit of the maintenance filter (accepted next to the app, verified live).
+pub const FILTER_MEMORY: &str = "128Mi";
+
+/// A container of a revision besides the app's. It is always request-billed (`cpuIdle: true`):
+/// a container without it makes the kill switch count the service as always on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sidecar {
+    /// Container name: [`FILTER_CONTAINER`], the only sidecar readers know
+    /// ([`RevisionTemplate::check_sidecars`]).
+    pub name: String,
+    pub image: String,
+    /// The port it takes requests on (`ports` of the ingress container; Cloud Run sets `PORT` to
+    /// it). Exactly one sidecar of a revision has one, and never the app's port.
+    pub port: Option<u16>,
+    /// CPU limit, e.g. [`FILTER_CPU`].
+    pub cpu: String,
+    /// Memory limit, e.g. [`FILTER_MEMORY`].
+    pub memory: String,
+    pub env: Vec<EnvVar>,
+    /// Starts after the app passed its startup probe (`dependsOn: [app]`).
+    pub depends_on_app: bool,
+    /// A Secret Manager version mounted as a file of this container only.
+    pub secret_volume: Option<SecretVolume>,
+}
+
+/// A secret version mounted as `mount_dir/file` (a volume of the revision, mounted only in the
+/// container that names it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretVolume {
+    pub secret: SecretName,
+    /// A version number; never `latest` (it may point at a destroyed version).
+    pub version: String,
+    /// Absolute directory the volume is mounted at, e.g. `/zcd/page`.
+    pub mount_dir: String,
+    /// File name inside `mount_dir`, e.g. `page.html`.
+    pub file: String,
+}
+
+impl RevisionTemplate {
+    /// Checks the sidecars before any request, the same in the REST adapter and the fake:
+    /// each one is the maintenance filter (readers know no other sidecar), exactly one takes the
+    /// requests, on a port other than the app's, no `PORT` of their own (Cloud Run reserves it)
+    /// nor of the app's (zcd writes it), and a mounted secret names a version.
+    pub fn check_sidecars(&self) -> Result<(), PortError> {
+        let invalid = |message: String| Err(PortError::InvalidArgument { message });
+        if self.sidecars.is_empty() {
+            return Ok(());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for sidecar in &self.sidecars {
+            if sidecar.name != FILTER_CONTAINER || !names.insert(&sidecar.name) {
+                return invalid(format!(
+                    "sidecar name `{}` is not `{FILTER_CONTAINER}` or is used twice",
+                    sidecar.name
+                ));
+            }
+            if sidecar.env.iter().any(|var| var.name == "PORT") {
+                return invalid(format!(
+                    "sidecar `{}` sets PORT, which Cloud Run reserves",
+                    sidecar.name
+                ));
+            }
+            if let Some(volume) = &sidecar.secret_volume
+                && (!volume.mount_dir.starts_with('/')
+                    || volume.file.is_empty()
+                    || volume.file.contains('/')
+                    || volume.version.is_empty()
+                    || volume.version == "latest")
+            {
+                return invalid(format!(
+                    "secret volume of sidecar `{}` needs an absolute directory, a plain file \
+                     name and a version number",
+                    sidecar.name
+                ));
+            }
+        }
+        let ports: Vec<u16> = self.sidecars.iter().filter_map(|s| s.port).collect();
+        match ports.as_slice() {
+            [port] if *port != self.port => {}
+            _ => {
+                return invalid(format!(
+                    "exactly one sidecar must take the requests, on a port other than the app's {}",
+                    self.port
+                ));
+            }
+        }
+        if self.env.iter().any(|var| var.name == "PORT") {
+            return invalid("the app's PORT is set by zcd when sidecars take the requests".into());
+        }
+        Ok(())
+    }
+
+    /// The instances `scaling` keeps at the service level; more than the template's
+    /// `max_instances` is refused before any request.
+    pub fn kept_instances(&self, scaling: ServiceScalingWrite) -> Result<u32, PortError> {
+        let min = match scaling {
+            ServiceScalingWrite::Reset => 0,
+            ServiceScalingWrite::Keep { min } => min,
+        };
+        if min > self.max_instances {
+            return Err(PortError::InvalidArgument {
+                message: format!(
+                    "{min} kept instances exceed the revision maximum {}",
+                    self.max_instances
+                ),
+            });
+        }
+        Ok(min)
+    }
+
+    /// The app container's environment as written: `env`, plus `PORT=port` when sidecars take
+    /// the requests (Cloud Run sets `PORT` only for the ingress container, verified live).
+    pub fn app_env(&self) -> Vec<EnvVar> {
+        let mut env = self.env.clone();
+        if !self.sidecars.is_empty() {
+            env.push(EnvVar {
+                name: "PORT".into(),
+                value: EnvValue::Literal(self.port.to_string()),
+            });
+        }
+        env
+    }
+}
+
+/// Which container of a template or revision is which, read by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerRoles {
+    /// Index of the app container: the only one not named [`FILTER_CONTAINER`]; among several,
+    /// the one named [`APP_CONTAINER`], else the first. `None` when there is none.
+    pub app: Option<usize>,
+    /// Names of the [`FILTER_CONTAINER`] containers, in order.
+    pub sidecars: Vec<String>,
+    /// Every other container, by name (`#<index>` when unnamed), in order.
+    pub unexpected: Vec<String>,
+}
+
+impl ContainerRoles {
+    /// Roles of containers given by their names in API order (`None`: no name, as old
+    /// single-container revisions have).
+    pub fn of<'a>(names: impl IntoIterator<Item = Option<&'a str>>) -> Self {
+        let names: Vec<Option<&str>> = names.into_iter().collect();
+        let mut roles = Self::default();
+        let others: Vec<usize> = (0..names.len())
+            .filter(|index| names[*index] != Some(FILTER_CONTAINER))
+            .collect();
+        roles.app = others
+            .iter()
+            .copied()
+            .find(|index| names[*index] == Some(APP_CONTAINER))
+            .or_else(|| others.first().copied());
+        for (index, name) in names.iter().enumerate() {
+            if *name == Some(FILTER_CONTAINER) {
+                roles.sidecars.push(FILTER_CONTAINER.to_owned());
+            } else if Some(index) != roles.app {
+                roles.unexpected.push(match name {
+                    Some(name) if !name.is_empty() => (*name).to_owned(),
+                    _ => format!("#{index}"),
+                });
+            }
+        }
+        roles
+    }
+}
+
+/// What a template write does with the service-level scaling (`Service.scaling`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServiceScalingWrite {
+    /// Back to automatic with no instance kept (every ordinary deploy): instances kept at the
+    /// service level are billed around the clock.
+    Reset,
+    /// Automatic with `min` instances kept (a paid app's chosen minimum).
+    Keep { min: u32 },
 }
 
 /// Direct VPC egress of a revision: one network interface in a subnet of the project, only
@@ -463,9 +670,15 @@ pub struct Service {
     /// Service-level scaling (the default when the API leaves it out).
     pub scaling: ServiceScaling,
     pub traffic: Vec<TrafficStatus>,
-    /// Image of the template's first container, as written (tag or digest form). `zcd init`
-    /// compares it with the kill switch's `src-<hash>` image.
+    /// Image of the template's app container, as written (tag or digest form). `zcd init`
+    /// compares it with the kill switch's `src-<hash>` image. The app container is the only one
+    /// not named [`FILTER_CONTAINER`] (old revisions name no container).
     pub image: Option<String>,
+    /// Names of the template's [`FILTER_CONTAINER`] containers.
+    pub sidecars: Vec<String>,
+    /// Containers that are neither the app nor a sidecar zcd knows (by name, `#<index>` when
+    /// unnamed). A deploy refuses: replacing the template would drop them.
+    pub unexpected_containers: Vec<String>,
 }
 
 /// `projects/{project}/locations/{region}/services/{service}/revisions/{revision}`.
@@ -496,13 +709,17 @@ pub struct Revision {
     /// Revision labels as set by the template (`zcd-image-mb`, `zcd-build-s`, `zcd-cold-ms`,
     /// `zcd-peak-mib`, `zcd-commit`, `zcd-trigger`) plus Cloud Run's own.
     pub labels: Labels,
-    /// Image of the first container as written in the template (tag or digest form).
+    /// Image of the app container as written in the template (tag or digest form).
     pub image: Option<String>,
     /// When the revision was created.
     pub created_at: Option<SystemTime>,
-    /// Environment of the first container, in API order (app secrets: the versions a serving
+    /// Environment of the app container, in API order (app secrets: the versions a serving
     /// revision reads when an instance starts).
     pub env: Vec<EnvVar>,
+    /// Names of the revision's [`FILTER_CONTAINER`] containers.
+    pub sidecars: Vec<String>,
+    /// Containers that are neither the app nor a known sidecar (see [`Service`]).
+    pub unexpected_containers: Vec<String>,
 }
 
 /// Cloud Run Admin API v2.
@@ -519,14 +736,15 @@ pub trait RunApi: Send + Sync {
         spec: &NewService,
     ) -> Result<Service, PortError>;
     /// Replaces template and traffic (`updateMask=template,scaling[,traffic]`) and sets the
-    /// service-level scaling back to automatic with no instance kept, keeping the service-level
-    /// maximum the service has; ingress is never sent, so a concurrent kill-switch ingress patch
-    /// survives.
+    /// service-level scaling to automatic with the instances `scaling` keeps (none for
+    /// [`ServiceScalingWrite::Reset`]), keeping the service-level maximum the service has;
+    /// ingress is never sent, so a concurrent kill-switch ingress patch survives.
     async fn update_template(
         &self,
         name: &ServiceName,
         template: &RevisionTemplate,
         traffic: &[TrafficTarget],
+        scaling: ServiceScalingWrite,
     ) -> Result<Service, PortError>;
     /// Replaces the traffic split (move traffic to the candidate, drop the `zcd-cand` tag).
     async fn set_traffic(
@@ -595,7 +813,7 @@ pub trait RunApi: Send + Sync {
 /// API left out are `None` (Cloud Run fills in its defaults, so a field zcd set is present).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TemplateSummary {
-    /// Image of the first container.
+    /// Image of the app container (see [`Service::image`]).
     pub image: Option<String>,
     /// `scaling.minInstanceCount` of the template; the API leaves out 0, so a template that
     /// exists reports `Some(0)` then. Anything above 0 keeps instances running (money).
@@ -605,19 +823,28 @@ pub struct TemplateSummary {
     /// `maxInstanceRequestConcurrency`.
     pub concurrency: Option<u32>,
     pub request_timeout: Option<Duration>,
-    /// `resources.limits.memory` of the first container, e.g. `512Mi`.
+    /// `resources.limits.memory` of the app container, e.g. `512Mi`.
     pub memory: Option<String>,
-    /// `resources.limits.cpu` of the first container, e.g. `1`.
+    /// `resources.limits.cpu` of the app container, e.g. `1`.
     pub cpu: Option<String>,
-    /// `resources.cpuIdle` of the first container: `Some(true)` = CPU only during requests
-    /// (request-based billing), `Some(false)` = CPU always allocated (`audit`), also when
-    /// `resources` is set without `cpuIdle` (Cloud Run then no longer defaults to `true`).
-    /// `None` when the container has no `resources` (the default: request-based).
+    /// `resources.cpuIdle` over **every** container: `Some(false)` = CPU always allocated
+    /// (`audit`) in at least one container, also when one sets `resources` without `cpuIdle`
+    /// (Cloud Run then no longer defaults to `true`); `Some(true)` = CPU only during requests
+    /// (request-based billing) wherever it is set; `None` when no container has `resources`
+    /// (the default: request-based).
     pub cpu_idle: Option<bool>,
     /// Runtime service account e-mail.
     pub service_account: Option<String>,
-    /// Environment of the first container, in API order.
+    /// Environment of the app container, in API order.
     pub env: Vec<EnvVar>,
+    /// `vpcAccess` of the template (Direct VPC egress; `None` without).
+    pub vpc_egress: Option<VpcEgress>,
+    /// Connection names of the Cloud SQL connector volume the app container mounts.
+    pub cloudsql_instances: Vec<String>,
+    /// Names of the template's [`FILTER_CONTAINER`] containers.
+    pub sidecars: Vec<String>,
+    /// Containers that are neither the app nor a known sidecar (see [`Service`]).
+    pub unexpected_containers: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -888,6 +1115,25 @@ pub trait HostingApi: Send + Sync {
             ),
         })
     }
+    /// Deletes the custom domain `domain` of `site` in `project` (the move of an app's domain to
+    /// its new site, `zcd graduate`): Firebase then serves nothing for it there, and keeps it
+    /// readable as deleted until it purges it. The project is named here, like
+    /// [`HostingApi::list_custom_domains`], because the site belongs to another project than the
+    /// adapter's. A domain that is not bound is not an error. Implementations that cannot delete
+    /// one answer [`PortError::Unsupported`] (the default).
+    async fn delete_custom_domain(
+        &self,
+        project: &ProjectId,
+        site: &SiteId,
+        domain: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::Unsupported {
+            message: format!(
+                "deleting custom domain {domain} of site {} in {project} is not supported",
+                site.0
+            ),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -932,6 +1178,23 @@ pub trait BillingApi: Send + Sync {
     /// Number of projects linked to `account` (`doctor`: the default link quota is 5 and a new
     /// link fails with "Cloud billing quota exceeded" once it is used up).
     async fn count_linked_projects(&self, account: &BillingAccountId) -> Result<usize, PortError>;
+    /// The subset of `permissions` the caller holds on `account` (`testIamPermissions`): a
+    /// paid app's own project needs the right to link projects and to create budgets with a
+    /// spend cap. Implementations that cannot test them answer [`PortError::Unsupported`] (the
+    /// default).
+    async fn test_account_permissions(
+        &self,
+        account: &BillingAccountId,
+        permissions: &[&str],
+    ) -> Result<BTreeSet<String>, PortError> {
+        let _ = permissions;
+        Err(PortError::Unsupported {
+            message: format!(
+                "testing permissions on billing account {} is not supported",
+                account.0
+            ),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1024,6 +1287,46 @@ pub trait BudgetsApi: Send + Sync {
         budget: &BudgetName,
         spec: &BudgetSpec,
     ) -> Result<Budget, PortError>;
+    /// Creates a budget with a Cloud Run spend cap (see [`SpendCapBudgetSpec`]).
+    /// Implementations without spend caps answer [`PortError::Unsupported`] (the default).
+    async fn create_spend_cap_budget(
+        &self,
+        account: &BillingAccountId,
+        spec: &SpendCapBudgetSpec,
+    ) -> Result<Budget, PortError> {
+        Err(PortError::Unsupported {
+            message: format!(
+                "creating the spend-cap budget {} is not supported on account {}",
+                spec.display_name, account.0
+            ),
+        })
+    }
+    /// The spend cap of a budget, `None` if it has none (the default answers
+    /// [`PortError::Unsupported`]).
+    async fn spend_cap(&self, budget: &BudgetName) -> Result<Option<SpendCap>, PortError> {
+        Err(PortError::Unsupported {
+            message: format!("reading the spend cap of {} is not supported", budget.0),
+        })
+    }
+    /// Sets the requested spend cap state (`zcd revive` lifts an enforced cap until the next
+    /// period). The default answers [`PortError::Unsupported`].
+    async fn set_spend_cap_input(
+        &self,
+        budget: &BudgetName,
+        input: SpendCapInput,
+    ) -> Result<SpendCap, PortError> {
+        let _ = input;
+        Err(PortError::Unsupported {
+            message: format!("changing the spend cap of {} is not supported", budget.0),
+        })
+    }
+    /// Deletes a zcd budget (never a foreign one). The default answers
+    /// [`PortError::Unsupported`].
+    async fn delete_budget(&self, budget: &BudgetName) -> Result<(), PortError> {
+        Err(PortError::Unsupported {
+            message: format!("deleting the budget {} is not supported", budget.0),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1193,6 +1496,19 @@ impl RunMeter {
     pub const ALL: [Self; 3] = [Self::Requests, Self::VcpuSeconds, Self::GibSeconds];
 }
 
+/// One kind of Firestore document operation (the reads, writes and deletes Google bills).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FirestoreMeter {
+    Reads,
+    Writes,
+    Deletes,
+}
+
+impl FirestoreMeter {
+    /// Every meter, in display order.
+    pub const ALL: [Self; 3] = [Self::Reads, Self::Writes, Self::Deletes];
+}
+
 /// Cloud Monitoring.
 #[async_trait]
 pub trait MonitoringApi: Send + Sync {
@@ -1227,6 +1543,20 @@ pub trait MonitoringApi: Send + Sync {
         meter: RunMeter,
         window: Duration,
     ) -> Result<u64, PortError>;
+    /// Firestore document operations of one kind in every database of the project over the
+    /// trailing `window` (the graduate ceiling prices them). The default answers
+    /// [`PortError::Unsupported`].
+    async fn firestore_ops(
+        &self,
+        project: &ProjectId,
+        meter: FirestoreMeter,
+        window: Duration,
+    ) -> Result<u64, PortError> {
+        let _ = (meter, window);
+        Err(PortError::Unsupported {
+            message: format!("reading the Firestore operations of {project} is not supported"),
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1454,6 +1784,13 @@ pub trait NeonApi: Send + Sync {
         project_id: &str,
         branch_id: Option<&str>,
     ) -> Result<SecretValue, PortError>;
+    /// Whether the project is on a paid Neon plan (its spending limit; Neon answers 422 on the
+    /// free plan). The default answers [`PortError::Unsupported`].
+    async fn spending_limit(&self, project_id: &str) -> Result<NeonPlan, PortError> {
+        Err(PortError::Unsupported {
+            message: format!("reading the Neon plan of project {project_id} is not supported"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1462,6 +1799,98 @@ mod tests {
 
     use super::*;
     use crate::test_support::block_on;
+
+    /// Every list of up to four containers named from {none, app, filter, other}: each container
+    /// has exactly one role, the app is never the filter, and a template with one non-filter
+    /// container has no unexpected one.
+    #[test]
+    fn container_roles_cover_every_container_once() {
+        let pool = [
+            None,
+            Some(APP_CONTAINER),
+            Some(FILTER_CONTAINER),
+            Some("proxy"),
+        ];
+        let mut lists: Vec<Vec<Option<&str>>> = vec![Vec::new()];
+        for _ in 0..4 {
+            let longer: Vec<_> = lists
+                .iter()
+                .filter(|list| list.len() == lists.last().map_or(0, Vec::len))
+                .flat_map(|list| {
+                    pool.iter().map(move |name| {
+                        let mut next = list.clone();
+                        next.push(*name);
+                        next
+                    })
+                })
+                .collect();
+            lists.extend(longer);
+        }
+        assert_eq!(lists.len(), 1 + 4 + 16 + 64 + 256);
+        for names in lists {
+            let roles = ContainerRoles::of(names.iter().copied());
+            let filters = names
+                .iter()
+                .filter(|n| **n == Some(FILTER_CONTAINER))
+                .count();
+            let others = names.len() - filters;
+            assert_eq!(roles.sidecars.len(), filters, "{names:?}");
+            assert_eq!(roles.app.is_some(), others > 0, "{names:?}");
+            assert_eq!(
+                roles.unexpected.len(),
+                others.saturating_sub(1),
+                "{names:?}"
+            );
+            if let Some(app) = roles.app {
+                assert_ne!(names[app], Some(FILTER_CONTAINER), "{names:?}");
+                if names.contains(&Some(APP_CONTAINER)) {
+                    assert_eq!(names[app], Some(APP_CONTAINER), "{names:?}");
+                }
+            }
+        }
+        let roles = ContainerRoles::of([Some("proxy"), None, Some(APP_CONTAINER)]);
+        assert_eq!(roles.app, Some(2));
+        assert_eq!(roles.unexpected, ["proxy", "#1"]);
+    }
+
+    #[test]
+    fn the_app_gets_its_port_only_when_sidecars_take_the_requests() {
+        let mut template = RevisionTemplate {
+            revision: None,
+            image: "i".into(),
+            port: 3000,
+            memory: "256Mi".into(),
+            cpu: 1,
+            min_instances: 0,
+            max_instances: 1,
+            concurrency: None,
+            request_timeout: None,
+            service_account: "a".into(),
+            env: Vec::new(),
+            labels: Labels::new(),
+            vpc_egress: None,
+            cloudsql_instances: Vec::new(),
+            sidecars: Vec::new(),
+        };
+        assert!(template.app_env().is_empty());
+        template.sidecars.push(Sidecar {
+            name: FILTER_CONTAINER.into(),
+            image: "f".into(),
+            port: Some(8080),
+            cpu: FILTER_CPU.into(),
+            memory: FILTER_MEMORY.into(),
+            env: Vec::new(),
+            depends_on_app: true,
+            secret_volume: None,
+        });
+        assert_eq!(
+            template.app_env(),
+            [EnvVar {
+                name: "PORT".into(),
+                value: EnvValue::Literal("3000".into()),
+            }]
+        );
+    }
 
     #[test]
     fn project_id_rules() {
@@ -1562,6 +1991,15 @@ mod tests {
         _: &dyn SchedulerApi,
         _: &dyn GitHubApi,
         _: &dyn FirestoreApi,
+        _: &dyn CloudSqlApi,
+        _: &dyn RunJobsApi,
+        _: &dyn OciRegistryApi,
+        _: &dyn ImageCopyFallback,
+        _: &dyn FirestoreDataApi,
+        _: &dyn CatalogApi,
+        _: &dyn RemoteBranchFile,
+        _: &dyn IdTokenSource,
+        _: &dyn QuotaRouting,
     ) {
     }
 }

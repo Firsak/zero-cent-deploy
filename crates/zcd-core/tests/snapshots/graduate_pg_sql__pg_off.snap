@@ -1,0 +1,23 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: maintenance mode off (writes work again)
+BEGIN;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+SET LOCAL lock_timeout = '5s';
+DO $zcd$
+BEGIN
+  IF to_regnamespace('zcd_maintenance') IS NOT NULL THEN
+    EXECUTE $q$CREATE OR REPLACE FUNCTION zcd_maintenance.block() RETURNS trigger LANGUAGE plpgsql AS $body$BEGIN RETURN NULL; END$body$$q$;
+  END IF;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'off-done',
+    'schema', to_regnamespace('zcd_maintenance') IS NOT NULL);
+END $zcd$;
+COMMIT;

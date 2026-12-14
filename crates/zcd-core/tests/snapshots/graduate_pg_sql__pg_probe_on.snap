@@ -1,0 +1,63 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: write probe, expects maintenance mode on (changes nothing)
+BEGIN;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+SET LOCAL lock_timeout = '5s';
+DO $zcd$
+DECLARE
+  t regclass;
+  total int := 0;
+  blocked int := 0;
+  denied int := 0;
+  missing int := 0;
+  fn text;
+BEGIN
+  FOR t IN SELECT c.oid::pg_catalog.regclass
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p')
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                          AND d.objid = c.oid AND d.deptype = 'e')
+     ORDER BY c.oid LOOP
+    total := total + 1;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                    WHERE tgrelid = t AND tgname = 'zcd_maintenance_block' AND tgenabled = 'O') THEN
+      missing := missing + 1;
+    END IF;
+    BEGIN
+      EXECUTE format('DELETE FROM %s WHERE false', t);
+    EXCEPTION
+      WHEN SQLSTATE '25006' THEN blocked := blocked + 1;
+      WHEN insufficient_privilege THEN denied := denied + 1;
+    END;
+  END LOOP;
+  SELECT coalesce((
+        SELECT CASE encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex')
+                 WHEN '52ea38caf6981b626180ebb0f2197b40097ef8259edfc6fe02d9eba6283597ee' THEN 'on'
+                 WHEN '320b2a06125159fbebb4bc53f52697095d51a37f141de2189f4b78f45ad38ad7' THEN 'off'
+                 ELSE 'other' END
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'zcd_maintenance' AND p.proname = 'block' AND p.pronargs = 0),
+        'absent') INTO fn;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'probe', 'expect', 'on',
+    'tables', total, 'blocked', blocked, 'denied', denied, 'missing_triggers', missing,
+    'function', fn);
+  IF NOT (fn = 'on' AND missing = 0 AND blocked = total - denied) THEN
+    RAISE EXCEPTION 'zcd-pg probe: % of % tables refused a write, % without an enabled trigger, function %; expected maintenance mode on',
+      blocked, total, missing, fn;
+  END IF;
+END $zcd$;
+ROLLBACK;

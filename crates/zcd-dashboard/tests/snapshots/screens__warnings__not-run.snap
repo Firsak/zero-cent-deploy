@@ -12,11 +12,13 @@ expression: not_run
 <tr><td>zcd-home-4f2a1c</td><td><code>cache-headers</code></td><td>skipped (n/a)</td><td>no zcd.toml in the working directory</td></tr>
 <tr><td>zcd-home-4f2a1c</td><td><code>budget-raised</code></td><td>skipped (n/a)</td><td>billing is not linked: nothing can be billed</td></tr>
 <tr><td>zcd-home-4f2a1c</td><td><code>dispatch-image</code></td><td>skipped (n/a)</td><td>the digest of the kill-switch image us-central1-docker.pkg.dev/zcd-home-4f2a1c/zcd-apps/zcd-killswitch:1 is not known</td></tr>
+<tr><td>zcd-home-4f2a1c</td><td><code>ready-to-graduate</code></td><td>skipped (n/a)</td><td>the free-tier use is read only by `zcd audit` itself</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>budget</code></td><td>skipped (n/a)</td><td>billing is not linked: nothing can be billed</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>prefix-mismatch</code></td><td>skipped (n/a)</td><td>no zcd.toml in the working directory</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>heartbeat</code></td><td>skipped (n/a)</td><td>no kill-switch service (see kill-switch)</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>cache-headers</code></td><td>skipped (n/a)</td><td>no zcd.toml in the working directory</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>budget-raised</code></td><td>skipped (n/a)</td><td>billing is not linked: nothing can be billed</td></tr>
 <tr><td>zcd-shop-7b1d2e</td><td><code>ks-level-mirror</code></td><td>skipped (n/a)</td><td>no kill-switch service (see kill-switch)</td></tr>
+<tr><td>zcd-shop-7b1d2e</td><td><code>ready-to-graduate</code></td><td>skipped (n/a)</td><td>the free-tier use is read only by `zcd audit` itself</td></tr>
 </tbody>
 </table></div>

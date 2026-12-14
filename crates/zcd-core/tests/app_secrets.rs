@@ -10,8 +10,8 @@ use zcd_core::plan::PlanStore;
 use zcd_core::ports::{
     EnvValue, EnvVar, IamApi, IamBinding, Ingress, PortError, Principal, Project, ProjectId,
     ProjectNumber, ProjectState, RevisionTemplate, RunApi, SecretValue, SecretVersionName,
-    SecretVersionState, SecretsApi, Service, ServiceAccount, ServiceName, TrafficRevision,
-    TrafficTarget,
+    SecretVersionState, SecretsApi, Service, ServiceAccount, ServiceName, ServiceScalingWrite,
+    TrafficRevision, TrafficTarget,
 };
 use zcd_core::reconcile::NoPause;
 use zcd_core::reconcile::app_account::{app_runtime_account, killswitch_member};
@@ -76,6 +76,8 @@ fn template(revision: &str, env: Vec<EnvVar>) -> RevisionTemplate {
         env,
         labels: Default::default(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 
@@ -91,6 +93,8 @@ fn deploy_into(run: &FakeRun, env: Vec<EnvVar>) {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     });
     block_on(run.update_template(
         &name,
@@ -100,6 +104,7 @@ fn deploy_into(run: &FakeRun, env: Vec<EnvVar>) {
             percent: 100,
             tag: None,
         }],
+        ServiceScalingWrite::Reset,
     ))
     .expect("template");
     run.clear_calls();
@@ -172,10 +177,12 @@ impl World {
     /// A deploy whose candidate `revision` (with `env`) failed: the template is the candidate's,
     /// the traffic stays where it was.
     fn fail_candidate(&self, revision: &str, env: Vec<EnvVar>) {
-        block_on(
-            self.run
-                .update_template(&service_name(), &template(revision, env), &[]),
-        )
+        block_on(self.run.update_template(
+            &service_name(),
+            &template(revision, env),
+            &[],
+            ServiceScalingWrite::Reset,
+        ))
         .expect("candidate");
         self.run.clear_calls();
     }

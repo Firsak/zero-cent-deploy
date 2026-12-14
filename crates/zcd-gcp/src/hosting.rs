@@ -414,6 +414,25 @@ impl HostingApi for HostingRest {
         domains.sort_by(|a: &CustomDomain, b: &CustomDomain| a.domain.cmp(&b.domain));
         Ok(domains)
     }
+
+    async fn delete_custom_domain(
+        &self,
+        project: &ProjectId,
+        site: &SiteId,
+        domain: &str,
+    ) -> Result<(), PortError> {
+        let path = format!(
+            "{}/{}",
+            Self::domains_parent(project, site)?,
+            path_segment("domain", domain)?
+        );
+        // The answer is a long-running operation; the domain is marked deleted at once (a GET
+        // returns it with `deleteTime`), so the caller reads the domain instead of the operation.
+        match self.client.delete::<Value>(self.url(&path)?).await {
+            Ok(_) | Err(PortError::NotFound { .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
 }
 
 /// CDN purge for a site: publishes a **new** version with the live version's config and

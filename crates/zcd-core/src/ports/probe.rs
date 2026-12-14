@@ -31,4 +31,24 @@ pub trait HttpProbe: Send + Sync {
     /// Any HTTP status is a successful probe; only transport failures and `ZCD_OFFLINE` are
     /// errors.
     async fn get(&self, request: &HttpProbeRequest) -> Result<HttpProbeResponse, PortError>;
+    /// A GET with `Authorization: Bearer <token>` (a closed Cloud Run service checked with an
+    /// ID token before it is made public). The default answers [`PortError::Unsupported`].
+    async fn get_with_bearer(
+        &self,
+        url: &str,
+        token: &SecretValue,
+    ) -> Result<HttpProbeResponse, PortError> {
+        let _ = token;
+        Err(PortError::Unsupported {
+            message: format!("a GET of {url} with a bearer token is not supported"),
+        })
+    }
+}
+
+/// Google ID tokens of the person running zcd, for requests to a Cloud Run service without
+/// `allUsers`.
+#[async_trait]
+pub trait IdTokenSource: Send + Sync {
+    /// An ID token for `audience` (the service URL). `Debug` of the value never prints it.
+    async fn id_token(&self, audience: &str) -> Result<SecretValue, PortError>;
 }

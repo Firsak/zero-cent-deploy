@@ -1,0 +1,101 @@
+---
+source: crates/zcd-core/tests/graduate_filter.rs
+expression: FILTER_CONF_TEMPLATE
+---
+# zcd maintenance filter: the nginx in front of the app while zcd moves its data (the sidecar
+# container `zcd-maintenance`, the one that takes the requests). Reads reach the app unchanged;
+# other methods get 503 with Retry-After and a maintenance page, except the entries of
+# graduate.maintenance_allow (/tmp/zcd/allow.map). The database's read-only mode is the guarantee;
+# this filter only gives users a clear message.
+#
+# The entrypoint script 41-zcd-maintenance.sh fills in the two ports (the ZCD_FILTER_PORT and
+# ZCD_APP_PORT variables) and nothing else; nginx's own variables stay as they are.
+worker_processes 1;                 # the filter has 0.1 vCPU
+worker_rlimit_nofile 10240;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 4096; } # up to 1000 concurrent requests, two connections each
+
+http {
+    access_log off;                 # Cloud Run logs every request already
+    server_tokens off;
+    client_body_temp_path /tmp/nginx-body;
+    proxy_temp_path       /tmp/nginx-proxy;
+
+    map $http_upgrade $connection_upgrade { default upgrade; "" close; }   # websocket
+    map "$request_method $uri" $zcd_allowed {
+        default                  0;
+        "~^(GET|HEAD|OPTIONS) "  1;
+        include /tmp/zcd/allow.map;
+    }
+    # The allow entries match nginx's normalized $uri, but the app gets the request URI as it
+    # came: a write whose raw path holds an encoded slash, backslash or dot, a backslash, a ';'
+    # or a dot segment could reach another path in the app than the entry names. Such writes
+    # get the maintenance page; reads pass as they are. The space after the URI marks its end
+    # (a request URI has none).
+    map "$request_uri " $zcd_raw_plain {
+        default                          1;
+        "~*^[^? ]*(%2f|%5c|%2e|\\\\|;)"  0;   # "\\\\" is one backslash in the regex
+        "~^[^? ]*/\.\.?[/? ]"            0;
+    }
+    map "$request_method $zcd_allowed$zcd_raw_plain" $zcd_pass {
+        default                  0;
+        "~^(GET|HEAD|OPTIONS) "  1;
+        "POST 11"                1;
+        "PUT 11"                 1;
+        "PATCH 11"               1;
+        "DELETE 11"              1;
+    }
+    map $http_accept $zcd_page { default json; "~*text/html" html; }
+
+    server {
+        listen ${ZCD_FILTER_PORT};
+        client_max_body_size 0;               # body limits are Cloud Run's and the app's
+        underscores_in_headers on;
+        large_client_header_buffers 8 64k;
+
+        error_page 503 @maint;                # without "=": the answer stays 503
+        error_page 502 @e502;
+        error_page 504 @e504;
+
+        location / {
+            if ($zcd_pass = 0) { return 503; }
+            proxy_pass http://127.0.0.1:${ZCD_APP_PORT};   # no URI: the request URI as it came
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;                   # X-Forwarded-*, Authorization as they came
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_request_buffering off;
+            proxy_buffering off;              # server-sent events; no temporary files in memory
+            proxy_buffer_size 64k;            # large Set-Cookie or CSP response headers
+            proxy_buffers 8 64k;
+            proxy_busy_buffers_size 128k;
+            proxy_max_temp_file_size 0;
+            proxy_read_timeout 3600s;         # the longest Cloud Run request timeout
+            proxy_send_timeout 3600s;
+            proxy_redirect off;
+        }
+        location @maint {
+            proxy_method GET;                 # nginx's static handler answers 405 to a POST
+            proxy_pass_request_body off;
+            proxy_set_header Content-Length "";
+            proxy_pass http://unix:/tmp/zcd/page.sock:/$zcd_page;
+            add_header Retry-After 300 always;
+            add_header Cache-Control no-store always;
+        }
+        # nginx's own 502 and 504 (app down, timeout) are never cached; the app's own 5xx pass as
+        # they are.
+        location @e502 { add_header Cache-Control no-store always; return 502 "Bad gateway\n"; }
+        location @e504 { add_header Cache-Control no-store always; return 504 "Gateway timeout\n"; }
+    }
+
+    server {                                  # the maintenance page, local only
+        listen unix:/tmp/zcd/page.sock;
+        location = /html {
+            types { }
+            default_type "text/html; charset=utf-8";
+            alias /zcd/page/page.html;
+        }
+        location = /json { default_type application/json; return 200 '{"error":"maintenance"}'; }
+    }
+}

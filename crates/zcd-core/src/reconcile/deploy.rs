@@ -89,7 +89,9 @@
 //!    `zcd-ks-level` mirror), the money rules on the planned revision (min instances
 //!    0, at most 2 instances, the project region unless the recipe requires another), the
 //!    service belongs to this app (or `--adopt`), is public and not closed, the Dockerfile
-//!    exists;
+//!    exists, the app did not move to a paid project (`zcd-graduated-to` on the service, exit
+//!    22) and the service is not in maintenance mode (`zcd-maintenance=on` or zcd's filter
+//!    container, exit 23);
 //! 2. build and push (`docker buildx`, `linux/amd64`, no attestations; `--no-cache` for
 //!    scheduled runs);
 //! 3. local smoke run: cold start and peak memory; a broken image stops here and its
@@ -125,6 +127,15 @@
 //! the service URL. The plan's digest covers the Dockerfile's content and the HEAD commit, so
 //! `zcd apply` refuses a build that changed since the plan.
 //!
+//! **An app's paid project** (project label `zcd-graduate`, made by `zcd graduate`): the guard
+//! reads the kill-switch mirror on the project's own labels (its kill switch runs in the old
+//! project); the production revision is sized by `[graduate]` and keeps no instance in its
+//! template, while each deploy writes `[graduate].min_instances` at the service level (and sends
+//! the service maximum back); a preview keeps none. The production service is created by `zcd
+//! graduate`, not by a first deploy. While the service carries `zcd-graduate-private` (before
+//! the move's switch stage) a deploy never grants `allUsers` and requests nothing over HTTP. A
+//! person's deploy warns while Google enforces the project's spend cap.
+//!
 //! **Kill-switch gate** (before the first deploy to a project that is not a test project)
 //! is recorded as the project label `zcd-g2=passed`. Once the kill switch has been
 //! tested end to end in a test project, the operator sets it by hand:
@@ -146,20 +157,21 @@ use crate::audit::{
 use crate::changes::{RepoError, RepoFiles, plan_repo_changes, protected_paths};
 use crate::dockerize::{Dockerize, DockerizeError, Generated, plan_dockerize};
 use crate::ks_guard::{
-    EXIT_TRIPPED, KILLSWITCH_SERVICE, Verdict, check_human, check_level_label, check_state,
+    EXIT_GRADUATED, EXIT_MAINTENANCE, EXIT_TRIPPED, KILLSWITCH_SERVICE, MirrorSource, Verdict,
+    check_human, check_level_label, check_state, is_paid_project,
 };
-use crate::manifest::{Manifest, Route};
+use crate::manifest::{Graduate, GraduateDatabase, Manifest, Route};
 use crate::plan::{
     ApplyError, CurrentState, PlanBody, PlanError, PlanId, PlanStore, StateError, StateSnapshot,
     StoredPlan, load_plan, sha256_hex, store_plan, verify_for_apply,
 };
 use crate::ports::{
-    AppImageBuilder, ArApi, ComputeApi, DockerImageRef, EnvValue, EnvVar, FirestoreApi, HttpProbe,
-    HttpProbeRequest, IamApi, ImageBuilder, Ingress, Labels, LocalSmoke, LocalSmokeSpec,
-    NewService, PortError, Principal, ProjectId, ProjectNumber, ProjectsApi, RepositoryName,
-    Revision, RevisionName, RevisionReadiness, RevisionTemplate, RunApi, SecretName, SecretValue,
-    SecretVersionName, SecretsApi, Service, ServiceAccountName, ServiceName, StateStore,
-    TrafficRevision, TrafficTarget,
+    AppImageBuilder, ArApi, BillingApi, BudgetsApi, ComputeApi, DockerImageRef, EnvValue, EnvVar,
+    FILTER_CONTAINER, FirestoreApi, HttpProbe, HttpProbeRequest, IamApi, ImageBuilder, Ingress,
+    Labels, LocalSmoke, LocalSmokeSpec, NewService, PortError, Principal, ProjectId, ProjectNumber,
+    ProjectsApi, RepositoryName, Revision, RevisionName, RevisionReadiness, RevisionTemplate,
+    RunApi, SecretName, SecretValue, SecretVersionName, SecretsApi, Service, ServiceAccountName,
+    ServiceName, ServiceScalingWrite, SpendCapOutput, StateStore, TrafficRevision, TrafficTarget,
 };
 use crate::preview::{
     PREVIEW_USER, PasswordSource, PreviewError, PreviewSpec, add_htpasswd, destroy_older_versions,
@@ -174,6 +186,11 @@ use crate::reconcile::firestore::{
     DEFAULT_DATABASE, ENV_DATABASE, ENV_PROJECT, FirestoreProblem, check_firestore_setup,
     firestore_env,
 };
+use crate::reconcile::graduate::create::spend_cap_display_name;
+use crate::reconcile::graduate::labels::{
+    LABEL_GRADUATE, LABEL_GRADUATE_PRIVATE, LABEL_GRADUATED_TO, LABEL_MAINTENANCE, MAINTENANCE_ON,
+};
+use crate::reconcile::graduate::prices::{GraduatePrices, prices_object};
 use crate::reconcile::init::{
     APP_REPOSITORY, DEFAULT_REGION, HOST_ISOLATED, HOST_SHARED, LABEL_APP, LABEL_HOST,
     LABEL_PURPOSE, LABEL_REGION, PREVIEW_REPOSITORY, ROLE_RUN_INVOKER, SA_RUN, SA_RUN_PREVIEW,
@@ -296,6 +313,8 @@ impl EmbeddedAudit for RulesAudit<'_> {
         let profile = if ci { Profile::Ci } else { Profile::Full };
         let mut input = AuditInput::new(project.clone(), profile, self.now);
         input.local = self.local.clone();
+        // A deploy prints no hints: no free-tier reads.
+        input.free_tier = false;
         // Firestore reads only for an api-firestore app: other deploys send no new requests.
         input.firestore = self
             .local
@@ -308,8 +327,10 @@ impl EmbeddedAudit for RulesAudit<'_> {
                 manifest.recipe == crate::manifest::Recipe::ApiPostgresMicro
             });
         let report = audit::run(self.ports, &input).await;
+        // Hints (`info`) are for the standalone audit only.
         Ok(report
             .findings()
+            .filter(|finding| finding.severity > Severity::Info)
             .map(|finding| {
                 let rule = finding.rule.as_str().to_owned();
                 if finding.about_other_service(service) {
@@ -326,7 +347,7 @@ impl EmbeddedAudit for RulesAudit<'_> {
                 AuditFinding {
                     severity: match finding.severity {
                         Severity::Error => AuditSeverity::Error,
-                        Severity::Warning => AuditSeverity::Warning,
+                        Severity::Warning | Severity::Info => AuditSeverity::Warning,
                     },
                     rule,
                     message: format!(
@@ -396,6 +417,11 @@ pub struct DeployPorts<'a> {
     pub firestore: &'a dyn FirestoreApi,
     /// Read only: the database VM and the zcd subnet of an `api-postgres-micro` app.
     pub compute: &'a dyn ComputeApi,
+    /// Read only: the billing account of an app's paid project (a person's deploy looks for
+    /// Google's spend cap there).
+    pub billing: &'a dyn BillingApi,
+    /// Read only: Google's spend cap of an app's paid project.
+    pub budgets: &'a dyn BudgetsApi,
     /// New preview passwords.
     pub passwords: &'a dyn PasswordSource,
     pub smoke: &'a dyn LocalSmoke,
@@ -724,6 +750,47 @@ pub enum DeployError {
          run `zcd deploy --adopt` (with the plugin, Claude Code asks first), else pick another name in zcd.toml"
     )]
     Unlabelled { service: String },
+    /// The live revision runs containers zcd did not put there: replacing the template would
+    /// silently drop them.
+    #[error(
+        "service {service} runs container(s) zcd does not know besides the app: {}. A deploy \
+         replaces the whole revision and would remove them; remove them yourself (or deploy \
+         under another name in zcd.toml), then deploy again. {outcome}",
+        .containers.join(", ")
+    )]
+    UnexpectedContainers {
+        service: String,
+        containers: Vec<String>,
+        /// What the deploy did before it stopped ([`ContainerCheck::outcome`]).
+        outcome: String,
+    },
+    /// The service is in maintenance mode (label `zcd-maintenance=on`, or its revision runs
+    /// zcd's maintenance filter): a move to or from a paid project is moving its data, and a new
+    /// revision would remove the filter (exit 23).
+    #[error(
+        "service {service} is in maintenance mode while its data moves ({why}). A deploy \
+         replaces the whole revision and would remove the filter, so zcd deploy refuses. Finish \
+         the move that turned it on (`zcd graduate --resume` or `zcd downgrade --resume`), then \
+         deploy again. {outcome}"
+    )]
+    InMaintenance {
+        service: String,
+        /// The label, the filter container, or both.
+        why: String,
+        outcome: String,
+    },
+    /// The app moved to a paid project of its own (label `zcd-graduated-to` on the service):
+    /// it is deployed there now (exit 22).
+    #[error(
+        "service {service} belongs to an app that moved to project {to_project} \
+         ({LABEL_GRADUATED_TO} label): deploy it there (set project = \"{to_project}\" and \
+         isolated = true in zcd.toml; `zcd graduate --stage ci` proposes that change). {outcome}"
+    )]
+    Graduated {
+        service: String,
+        to_project: String,
+        outcome: String,
+    },
     #[error(
         "zcd.toml has no [preview] table: `zcd deploy --preview` deploys <name>-preview from \
          [preview].branch"
@@ -849,6 +916,17 @@ pub enum DeployError {
         service: String,
         findings: Vec<String>,
     },
+    /// The sizing in `[graduate]` of zcd.toml does not fit the paid project's ceiling, or cannot
+    /// be checked against it; nothing was built.
+    #[error(
+        "refusing to deploy {app} into its paid project {project}: {detail}. Nothing was built \
+         or changed"
+    )]
+    Ceiling {
+        app: String,
+        project: ProjectId,
+        detail: String,
+    },
     /// `isolated` in zcd.toml does not match the project's `zcd-host` / `zcd-app` labels.
     #[error("refusing to deploy {app} into project {project}: {detail}")]
     IsolationMismatch {
@@ -908,13 +986,16 @@ pub enum DeployError {
 
 impl DeployError {
     /// Process exit code: 20 while the kill switch is tripped or the service closed, 21 while
-    /// the state cannot be trusted, 1 for everything else.
+    /// the state cannot be trusted, 22 once the app moved to a paid project, 23 in maintenance
+    /// mode, 1 for everything else.
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Guard(verdict) | Self::Stopped { verdict, .. } => {
                 verdict.exit_code().unwrap_or(1)
             }
             Self::Closed { .. } => EXIT_TRIPPED,
+            Self::Graduated { .. } => EXIT_GRADUATED,
+            Self::InMaintenance { .. } => EXIT_MAINTENANCE,
             Self::PreviewAfterCreate { source, .. }
             | Self::PasswordDrawn { source, .. }
             | Self::WithNote { source, .. } => source.exit_code(),
@@ -943,6 +1024,44 @@ struct Target {
     variant: Variant,
     /// An existing preview that this deploy moves to `zcd-run-preview` and `zcd-apps-preview`.
     moving: Option<PreviewMove>,
+    /// The project is the app's own paid project (label `zcd-graduate`): the kill-switch mirror
+    /// is on its labels, and the production service is sized by `[graduate]`.
+    paid: bool,
+}
+
+impl Target {
+    /// Where the kill-switch mirror of the project is.
+    fn mirror<'a>(&self, ports: DeployPorts<'a>) -> MirrorSource<'a> {
+        if self.paid {
+            MirrorSource::Paid {
+                run: ports.run,
+                projects: ports.projects,
+            }
+        } else {
+            MirrorSource::Service(ports.run)
+        }
+    }
+
+    /// `[graduate]` when the target is the production service of the app's paid project: its
+    /// minimum instances are kept at the service level, the template keeps none. A preview is
+    /// sized by `[run]` and keeps no instance.
+    fn paid_sizing<'m>(&self, manifest: &'m Manifest) -> Option<&'m Graduate> {
+        if self.paid && self.variant == Variant::Production {
+            manifest.graduate.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// The service-level scaling a new revision writes: the paid minimum, else none kept.
+    fn scaling(&self, manifest: &Manifest) -> ServiceScalingWrite {
+        match self.paid_sizing(manifest) {
+            Some(graduate) => ServiceScalingWrite::Keep {
+                min: graduate.min_instances,
+            },
+            None => ServiceScalingWrite::Reset,
+        }
+    }
 }
 
 /// What an older zcd left on an existing preview: it runs as another account than
@@ -1004,6 +1123,21 @@ fn service_account(project: &ProjectId, manifest: &Manifest, variant: Variant) -
     }
 }
 
+/// `true` while the service carries `zcd-graduate-private`: the new service of a move before its
+/// switch stage, which no deploy makes public.
+fn private(service: &Service) -> bool {
+    service.labels.contains_key(LABEL_GRADUATE_PRIVATE)
+}
+
+/// The note of a deploy to a service with `zcd-graduate-private`: no `allUsers`, no GET.
+fn private_note(service: &str) -> String {
+    format!(
+        "service {service} stays private until the move's switch stage ({LABEL_GRADUATE_PRIVATE} \
+         label): this deploy did not make it public and did not request it over HTTP; the local \
+         smoke run and the revision's readiness checked the image"
+    )
+}
+
 /// `true` if the service carries the `zcd-project` label of `app`.
 fn owned_by(service: &Service, app: &str) -> bool {
     service.labels.get(LABEL_PROJECT).map(String::as_str) == Some(app)
@@ -1040,16 +1174,18 @@ fn join_url(base: &str, path: &str) -> String {
 
 /// The deploy guard for `caller`. A person's guard reads the state object, then the mirror
 /// label (a mirror above the state is refused, so a missing or tripped mirror stops here,
-/// before the build); CI reads only the mirror.
+/// before the build); CI reads only the mirror: on the kill-switch service, or on the labels of
+/// an app's paid project, both readable with CI's viewer roles.
 async fn guard(
     ports: DeployPorts<'_>,
     caller: Caller,
+    mirror: MirrorSource<'_>,
     project: &ProjectId,
     number: ProjectNumber,
 ) -> Verdict {
     match caller {
-        Caller::Human => check_human(ports.objects, ports.run, project, number).await,
-        Caller::Ci => check_level_label(ports.run, project).await,
+        Caller::Human => check_human(ports.objects, mirror, project, number).await,
+        Caller::Ci => check_level_label(mirror, project).await,
     }
 }
 
@@ -1062,6 +1198,7 @@ async fn check(
     caller: Caller,
     variant: Variant,
     adopt: bool,
+    now: SystemTime,
 ) -> Result<Checked, DeployError> {
     manifest
         .validate()
@@ -1104,7 +1241,12 @@ async fn check(
             detail,
         });
     }
-    let verdict = guard(ports, caller, project_id, project.number).await;
+    let paid = is_paid_project(&project.labels);
+    if paid {
+        paid_mismatch(manifest, project_id, label(LABEL_GRADUATE))?;
+    }
+    let mirror = MirrorSource::of(&project.labels, ports.run, ports.projects);
+    let verdict = guard(ports, caller, mirror, project_id, project.number).await;
     if verdict != Verdict::Clear {
         return Err(DeployError::Guard(verdict));
     }
@@ -1135,16 +1277,31 @@ async fn check(
         caller,
         variant,
         moving: None,
+        paid,
     };
     // The money rules on the planned revision: refused before anything is built. The
-    // preview runs the same `[run]` sizing in the same region.
-    let findings = planned_service_findings(
-        &target.service,
-        manifest.run.min_instances,
-        manifest.run.max_instances,
-        &project_region,
-        manifest,
-    );
+    // preview runs the same `[run]` sizing in the same region. In the app's paid project the
+    // production template keeps no instance and its maximum is `[graduate]`'s, which the
+    // ceiling bounds instead of the zero-cost limit.
+    let findings: Vec<_> = match target.paid_sizing(manifest) {
+        Some(graduate) => planned_service_findings(
+            &target.service,
+            0,
+            graduate.max_instances,
+            &project_region,
+            manifest,
+        )
+        .into_iter()
+        .filter(|finding| finding.rule != audit::RuleId::MaxInstances)
+        .collect(),
+        None => planned_service_findings(
+            &target.service,
+            manifest.run.min_instances,
+            manifest.run.max_instances,
+            &project_region,
+            manifest,
+        ),
+    };
     if !findings.is_empty() {
         return Err(DeployError::MoneyRules {
             service: target.service.service.clone(),
@@ -1309,6 +1466,7 @@ async fn check(
                 });
             }
         }
+        check_live_service(service, ContainerCheck::BeforeBuild)?;
         if service.ingress == Ingress::Internal {
             return Err(DeployError::Closed {
                 service: service.name.service.clone(),
@@ -1370,12 +1528,198 @@ async fn check(
             runtime_account(project_id, Variant::Preview),
         ));
     }
+    // Google's spend cap pauses every Cloud Run service of the paid project: a new revision
+    // would not serve either. A person is told; CI reads no budgets.
+    if caller == Caller::Human && target.paid {
+        notes.extend(spend_cap_warning(ports, project_id).await);
+    }
+    // The sizing this deploy writes must fit the ceiling the guard enforces.
+    if let Some(graduate) = target.paid_sizing(manifest) {
+        notes.extend(
+            paid_ceiling(ports, &target, manifest, graduate, existing.as_ref(), now).await?,
+        );
+    }
     Ok(Checked {
         target,
         existing,
         notes,
         secret_env,
     })
+}
+
+/// Why zcd.toml does not fit the app's paid project (label `zcd-graduate=<owner>`): it must be
+/// the same app, with a `[graduate]` table.
+fn paid_mismatch(
+    manifest: &Manifest,
+    project: &ProjectId,
+    owner: Option<&str>,
+) -> Result<(), DeployError> {
+    let owner = owner.unwrap_or_default();
+    if owner != manifest.name {
+        return Err(DeployError::Invalid(format!(
+            "project {project} is the paid project of app {owner} ({LABEL_GRADUATE} label), not \
+             of {}; deploy {} into its own project",
+            manifest.name, manifest.name
+        )));
+    }
+    if manifest.graduate.is_none() {
+        return Err(DeployError::Invalid(format!(
+            "project {project} is the paid project of {owner} ({LABEL_GRADUATE} label), but \
+             zcd.toml has no [graduate] table: it sets the minimum instances, CPU and memory \
+             there. Put the table back (as `zcd graduate` left it), or move the app back with \
+             `zcd downgrade`"
+        )));
+    }
+    Ok(())
+}
+
+/// The ceiling of the paid project against the sizing of `[graduate]` this deploy writes
+/// (minimum at the service level, maximum, CPU, memory), before anything is built:
+/// * a person's deploy reads the kill-switch state (ceiling, fixed costs, `on_ceiling`) and the
+///   prices object, and refuses when the ceiling plan breaks ([`audit::check_ceiling`]), or when
+///   either is missing or unreadable (fail closed). With `on_ceiling = "alert"` nothing is
+///   refused, a month above the ceiling is a warning; so is a ceiling the kill switch recorded as
+///   reached this month;
+/// * CI cannot read either: it deploys only the sizing the live service already runs (a
+///   person's deploy or `zcd graduate` checked it), and refuses a changed one.
+async fn paid_ceiling(
+    ports: DeployPorts<'_>,
+    target: &Target,
+    manifest: &Manifest,
+    graduate: &Graduate,
+    existing: Option<&Service>,
+    now: SystemTime,
+) -> Result<Vec<String>, DeployError> {
+    let refuse = |detail: String| DeployError::Ceiling {
+        app: manifest.name.clone(),
+        project: target.project.clone(),
+        detail,
+    };
+    let memory_mib = graduate
+        .memory_mib()
+        .ok_or_else(|| refuse(format!("memory `{}` is not a memory size", graduate.memory)))?;
+    let sizing = audit::PaidSizing {
+        min_instances: graduate.min_instances,
+        max_instances: graduate.max_instances,
+        cpu: u32::from(graduate.cpu),
+        memory_mib,
+    };
+    if target.caller == Caller::Ci {
+        let Some(service) = existing else {
+            return Ok(Vec::new());
+        };
+        let template = ports
+            .run
+            .template_summary(&service.name)
+            .await
+            .map_err(port(format!(
+                "read the template of {}",
+                service.name.service
+            )))?;
+        let live = template
+            .as_ref()
+            .and_then(|template| audit::paid_sizing_of(service, template));
+        if live == Some(sizing) {
+            return Ok(Vec::new());
+        }
+        return Err(refuse(
+            "[graduate] asks for another size than the service runs (minimum, maximum, CPU or \
+             memory), and CI cannot read the prices and the ceiling to check it; deploy once \
+             with `zcd deploy` from a terminal, which checks it, then CI deploys it again"
+                .to_owned(),
+        ));
+    }
+    let state_at = crate::ks_state::state_object(target.number);
+    let state = match ports.objects.read(&state_at).await {
+        Ok(Some(stored)) => crate::ks_state::KsState::parse(&stored.bytes)
+            .map_err(|err| refuse(format!("the kill-switch state does not parse ({err})")))?,
+        Ok(None) => return Err(refuse("the kill-switch state is missing".to_owned())),
+        Err(source) => {
+            return Err(DeployError::Port {
+                what: "read the kill-switch state for the ceiling".to_owned(),
+                source,
+            });
+        }
+    };
+    let Some(settings) = state.graduate.as_ref() else {
+        return Err(refuse(
+            "its kill-switch state has no ceiling (no graduate settings); run `zcd graduate \
+             --stage create`"
+                .to_owned(),
+        ));
+    };
+    let prices_at = prices_object(target.number);
+    let prices = match ports.objects.read(&prices_at).await {
+        Ok(Some(stored)) => GraduatePrices::parse(&stored.bytes).map_err(|err| {
+            refuse(format!(
+                "its prices object gs://{}/{} does not parse ({err}); run `zcd graduate --stage \
+                 create`",
+                prices_at.bucket, prices_at.object
+            ))
+        })?,
+        Ok(None) => {
+            return Err(refuse(format!(
+                "its prices object gs://{}/{} is missing; run `zcd graduate --stage create`",
+                prices_at.bucket, prices_at.object
+            )));
+        }
+        Err(source) => {
+            return Err(DeployError::Port {
+                what: "read the prices object for the ceiling".to_owned(),
+                source,
+            });
+        }
+    };
+    let mut notes = Vec::new();
+    match audit::check_ceiling(settings, &prices, sizing, graduate.cloud_run_cap) {
+        audit::CeilingCheck::Fits => {}
+        audit::CeilingCheck::AlertOver(summary) => notes.push(format!(
+            "warning: {summary}; on_ceiling = \"alert\" stops nothing"
+        )),
+        audit::CeilingCheck::Breaks(why) => {
+            return Err(refuse(format!(
+                "the sizing in [graduate] does not fit the ceiling: {why}; lower min_instances, \
+                 max_instances, cpu or memory, or raise the ceiling with `zcd graduate --stage \
+                 create`"
+            )));
+        }
+    }
+    notes.extend(audit::ceiling_alert_note(&state, now));
+    Ok(notes)
+}
+
+/// A person's deploy to an app's paid project: a warning while Google enforces the project's
+/// spend cap (every Cloud Run service answers 503 until the next month or until the cap is
+/// lifted). Not a refusal; a cap that cannot be read is a note, not a stop.
+async fn spend_cap_warning(ports: DeployPorts<'_>, project: &ProjectId) -> Option<String> {
+    let skipped = |reason: String| {
+        Some(format!(
+            "could not read Google's spend cap of project {project} ({reason}); this deploy did \
+             not check whether it is enforced (`zcd audit` does)"
+        ))
+    };
+    let account = match ports.billing.billing_info(project).await {
+        Ok(info) => info.account?,
+        Err(err) => return skipped(err.to_string()),
+    };
+    let budgets = match ports.budgets.list_budgets(&account).await {
+        Ok(budgets) => budgets,
+        Err(err) => return skipped(err.to_string()),
+    };
+    let wanted = spend_cap_display_name(project);
+    // No spend-cap budget: `on_ceiling = "alert"` sets none.
+    let budget = budgets
+        .into_iter()
+        .find(|budget| budget.display_name == wanted)?;
+    match ports.budgets.spend_cap(&budget.name).await {
+        Ok(Some(cap)) if cap.output == SpendCapOutput::Enforced => Some(format!(
+            "warning: Google enforces the spend cap of project {project}: every Cloud Run \
+             service there answers 503, the new revision too, until the next billing month or \
+             `zcd revive --lift-spend-cap`"
+        )),
+        Ok(_) => None,
+        Err(err) => skipped(err.to_string()),
+    }
 }
 
 /// The CI log line on app secrets: CI cannot read Secret Manager, so it keeps the versions the
@@ -1479,6 +1823,66 @@ async fn is_public(ports: DeployPorts<'_>, name: &ServiceName) -> Result<bool, D
         .any(|member| member.0 == PUBLIC_INVOKER))
 }
 
+/// When a container check runs: what the deploy did before it refused.
+#[derive(Debug, Clone, Copy)]
+enum ContainerCheck {
+    BeforeBuild,
+    /// A re-read at this stage of the deploy ([`still_open`]).
+    Stage(&'static str),
+}
+
+impl ContainerCheck {
+    fn outcome(self) -> String {
+        match self {
+            Self::BeforeBuild => "Nothing was built or changed".to_owned(),
+            Self::Stage(stage) => format!(
+                "Found {stage}; the deploy stopped there, so the new revision serves no \
+                 public traffic"
+            ),
+        }
+    }
+}
+
+/// Refuses a service that a deploy must not touch: the app moved to a paid project
+/// (`zcd-graduated-to`, exit 22), it is in maintenance mode (`zcd-maintenance=on` or the filter
+/// container, exit 23), or its live revision runs containers zcd does not know.
+fn check_live_service(service: &Service, when: ContainerCheck) -> Result<(), DeployError> {
+    if let Some(to_project) = service.labels.get(LABEL_GRADUATED_TO) {
+        return Err(DeployError::Graduated {
+            service: service.name.service.clone(),
+            to_project: to_project.clone(),
+            outcome: when.outcome(),
+        });
+    }
+    let label = service.labels.get(LABEL_MAINTENANCE).map(String::as_str) == Some(MAINTENANCE_ON);
+    let filter = !service.sidecars.is_empty();
+    if label || filter {
+        let why = match (label, filter) {
+            (true, true) => format!(
+                "label {LABEL_MAINTENANCE}={MAINTENANCE_ON}, and its revision runs zcd's \
+                 maintenance filter {FILTER_CONTAINER} in front of the app"
+            ),
+            (true, false) => format!("label {LABEL_MAINTENANCE}={MAINTENANCE_ON}"),
+            _ => format!(
+                "its revision runs zcd's maintenance filter {FILTER_CONTAINER} in front of the app"
+            ),
+        };
+        return Err(DeployError::InMaintenance {
+            service: service.name.service.clone(),
+            why,
+            outcome: when.outcome(),
+        });
+    }
+    if !service.unexpected_containers.is_empty() {
+        return Err(DeployError::UnexpectedContainers {
+            service: service.name.service.clone(),
+            containers: service.unexpected_containers.clone(),
+            outcome: when.outcome(),
+        });
+    }
+    Ok(())
+}
+
 /// Re-reads the service ingress, the `zcd-ks-level` mirror and, for a person, the state object.
 /// Returns the re-read service.
 async fn still_open(
@@ -1498,7 +1902,8 @@ async fn still_open(
             stage,
         });
     }
-    let label = check_level_label(ports.run, &target.project).await;
+    check_live_service(&service, ContainerCheck::Stage(stage))?;
+    let label = check_level_label(target.mirror(ports), &target.project).await;
     if label != Verdict::Clear {
         return Err(DeployError::Stopped {
             stage,
@@ -1706,6 +2111,7 @@ async fn build_and_measure(ports: DeployPorts<'_>, job: &Job<'_>) -> Result<Buil
     let pinned = digest_image(&job.target.repository, &package, &digest);
     let account = service_account(&job.target.project, manifest, job.target.variant);
     let labels = revision_labels(&metrics, job.trigger, job.commit);
+    let sizing = Sizing::of(&job.target, manifest);
     let template = match &job.preview {
         Some(preview) => RevisionTemplate {
             revision: Some(revision.clone()),
@@ -1716,10 +2122,10 @@ async fn build_and_measure(ports: DeployPorts<'_>, job: &Job<'_>) -> Result<Buil
             revision: Some(revision.clone()),
             image: pinned,
             port: manifest.port(),
-            memory: manifest.run.memory.clone(),
-            cpu: manifest.run.cpu,
-            min_instances: manifest.run.min_instances,
-            max_instances: manifest.run.max_instances,
+            memory: sizing.memory,
+            cpu: sizing.cpu,
+            min_instances: sizing.min,
+            max_instances: sizing.max,
             concurrency: None,
             request_timeout: None,
             service_account: account,
@@ -1730,6 +2136,20 @@ async fn build_and_measure(ports: DeployPorts<'_>, job: &Job<'_>) -> Result<Buil
                 .collect(),
             labels,
             vpc_egress: postgres_vpc_egress(manifest),
+            // A paid app on Cloud SQL reaches its instance through the connector.
+            cloudsql_instances: job
+                .target
+                .paid_sizing(manifest)
+                .filter(|_| manifest.graduate_database() == Some(GraduateDatabase::CloudSql))
+                .map(|_| {
+                    vec![crate::reconcile::graduate::data::sql_connection(
+                        &job.target.project,
+                        &job.target.service.region,
+                        &manifest.name,
+                    )]
+                })
+                .unwrap_or_default(),
+            sidecars: Vec::new(),
         },
     };
     Ok(Built {
@@ -1737,6 +2157,34 @@ async fn build_and_measure(ports: DeployPorts<'_>, job: &Job<'_>) -> Result<Buil
         revision,
         template,
     })
+}
+
+/// The size of the production revision: `[run]`, or `[graduate]` in the app's paid project,
+/// whose template keeps no instance (the minimum is kept at the service level).
+struct Sizing {
+    memory: String,
+    cpu: u8,
+    min: u32,
+    max: u32,
+}
+
+impl Sizing {
+    fn of(target: &Target, manifest: &Manifest) -> Self {
+        match target.paid_sizing(manifest) {
+            Some(graduate) => Self {
+                memory: graduate.memory.clone(),
+                cpu: graduate.cpu,
+                min: 0,
+                max: graduate.max_instances,
+            },
+            None => Self {
+                memory: manifest.run.memory.clone(),
+                cpu: manifest.run.cpu,
+                min: manifest.run.min_instances,
+                max: manifest.run.max_instances,
+            },
+        }
+    }
 }
 
 /// A broken or unusable image never gets a revision; its pushed version is dropped right away
@@ -2158,7 +2606,12 @@ async fn update(
     });
     let result = match ports
         .run
-        .update_template(&target.service, &built.template, &traffic)
+        .update_template(
+            &target.service,
+            &built.template,
+            &traffic,
+            target.scaling(job.manifest),
+        )
         .await
     {
         Err(source) => Err(DeployError::Port {
@@ -2285,23 +2738,27 @@ async fn candidate(
         },
     )
     .await?;
-    let tag_url = current
-        .traffic
-        .iter()
-        .find(|status| status.target.tag.as_deref() == Some(CANDIDATE_TAG))
-        .and_then(|status| status.uri.clone())
-        .ok_or_else(|| DeployError::SmokeFailed {
-            stage: "the tag URL smoke test",
-            detail: format!("Cloud Run reported no URL for the {CANDIDATE_TAG} tag"),
-        })?;
-    smoke_url(
-        ports,
-        job,
-        &join_url(&tag_url, &smoke_path(job.manifest)),
-        "the tag URL smoke test",
-        password,
-    )
-    .await?;
+    if private(&current) {
+        notes.push(private_note(job.service()));
+    } else {
+        let tag_url = current
+            .traffic
+            .iter()
+            .find(|status| status.target.tag.as_deref() == Some(CANDIDATE_TAG))
+            .and_then(|status| status.uri.clone())
+            .ok_or_else(|| DeployError::SmokeFailed {
+                stage: "the tag URL smoke test",
+                detail: format!("Cloud Run reported no URL for the {CANDIDATE_TAG} tag"),
+            })?;
+        smoke_url(
+            ports,
+            job,
+            &join_url(&tag_url, &smoke_path(job.manifest)),
+            "the tag URL smoke test",
+            password,
+        )
+        .await?;
+    }
     let previous: Vec<String> = serving
         .iter()
         .filter_map(|entry| match &entry.revision {
@@ -2473,6 +2930,7 @@ async fn publish(
                     &target.service,
                     &built.template,
                     &[share(built.revision.clone(), 100)],
+                    target.scaling(job.manifest),
                 )
                 .await
                 .map_err(port(format!(
@@ -2482,7 +2940,7 @@ async fn publish(
                 )))?;
         }
     }
-    let current = still_open(ports, target, "after the service was created").await?;
+    still_open(ports, target, "after the service was created").await?;
     wait_ready(
         ports,
         &RevisionName {
@@ -2493,16 +2951,7 @@ async fn publish(
     .await?;
     let pruned = prune(ports, job, &built.digest, &[], &mut notes).await;
     notes.extend(embedded_audit(ports, target).await?);
-    still_open(ports, target, "before the service was made public").await?;
-    ports
-        .run
-        .add_iam_binding(
-            &target.service,
-            ROLE_RUN_INVOKER,
-            &Principal(PUBLIC_INVOKER.to_owned()),
-        )
-        .await
-        .map_err(port(format!("make service {} public", job.service())))?;
+    let current = still_open(ports, target, "before the service was made public").await?;
     let url = current
         .uri
         .clone()
@@ -2510,14 +2959,27 @@ async fn publish(
             stage: "the service smoke test",
             detail: "Cloud Run reported no service URL".into(),
         })?;
-    smoke_url(
-        ports,
-        job,
-        &join_url(&url, &smoke_path(job.manifest)),
-        "the service smoke test",
-        password,
-    )
-    .await?;
+    if private(&current) {
+        notes.push(private_note(job.service()));
+    } else {
+        ports
+            .run
+            .add_iam_binding(
+                &target.service,
+                ROLE_RUN_INVOKER,
+                &Principal(PUBLIC_INVOKER.to_owned()),
+            )
+            .await
+            .map_err(port(format!("make service {} public", job.service())))?;
+        smoke_url(
+            ports,
+            job,
+            &join_url(&url, &smoke_path(job.manifest)),
+            "the service smoke test",
+            password,
+        )
+        .await?;
+    }
     Ok(DeployReport {
         service: target.service.clone(),
         revision: built.revision.clone(),
@@ -2553,6 +3015,7 @@ pub async fn deploy(
         request.caller,
         request.variant,
         request.adopt,
+        now,
     )
     .await?;
     match plan_dockerize(ports.repo, manifest)? {
@@ -2594,10 +3057,13 @@ pub async fn deploy(
     let job = Job::new(checked.target, manifest, settings, checked.secret_env)?;
     let mut notes = checked.notes;
     // A service labelled for the app without public access is an unfinished first deploy: an
-    // update could never pass its smoke test, and only a person makes a service public.
+    // update could never pass its smoke test, and only a person makes a service public. The new
+    // service of a move (`zcd-graduate-private`) stays private on purpose: it is updated.
     let unfinished = match &checked.existing {
         Some(existing) => {
-            owned_by(existing, &manifest.name) && !is_public(ports, &existing.name).await?
+            owned_by(existing, &manifest.name)
+                && !private(existing)
+                && !is_public(ports, &existing.name).await?
         }
         None => false,
     };
@@ -2618,6 +3084,16 @@ pub async fn deploy(
         }
         let report = update(ports, &job, existing, notes).await?;
         return Ok(DeployOutcome::Deployed(Box::new(report)));
+    }
+    // The production service of a paid project is created by `zcd graduate`, closed until its
+    // switch stage and with its minimum instances kept; a first deploy would make it public.
+    if job.target.paid_sizing(manifest).is_some() && checked.existing.is_none() {
+        return Err(DeployError::Invalid(format!(
+            "service {} does not exist in the app's paid project {}: `zcd graduate` creates it \
+             (closed until its switch stage); run `zcd graduate --resume`",
+            job.service(),
+            request.project
+        )));
     }
     if request.caller == Caller::Ci {
         let service = job.service().to_owned();
@@ -2775,6 +3251,7 @@ async fn apply_spec(
         Caller::Human,
         variant,
         false,
+        now,
     )
     .await?;
     require_dockerfile(ports.repo, &spec.manifest)?;
@@ -2854,10 +3331,17 @@ async fn observe(ports: DeployPorts<'_>, spec: &DeploySpec) -> Result<Observed, 
         .ok_or_else(|| DeployError::ProjectMissing {
             project: spec.project.clone(),
         })?;
-    let labels = [LABEL_HOST, LABEL_APP, LABEL_PURPOSE, LABEL_G2, LABEL_REGION]
-        .into_iter()
-        .map(|key| (key.to_owned(), project.labels.get(key).cloned()))
-        .collect();
+    let labels = [
+        LABEL_HOST,
+        LABEL_APP,
+        LABEL_PURPOSE,
+        LABEL_G2,
+        LABEL_REGION,
+        LABEL_GRADUATE,
+    ]
+    .into_iter()
+    .map(|key| (key.to_owned(), project.labels.get(key).cloned()))
+    .collect();
     let guard = format!("{:?}", check_state(ports.objects, project.number).await);
     let mut services = BTreeMap::new();
     for variant in &spec.variants {
@@ -2958,6 +3442,8 @@ mod tests {
                 })
                 .collect(),
             image: None,
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         }
     }
 

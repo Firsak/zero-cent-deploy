@@ -1,0 +1,42 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "sql#flagsList",
+    "items": [
+      {
+        "kind": "sql#flag",
+        "name": "max_connections",
+        "type": "INTEGER",
+        "appliesTo": [
+          "POSTGRES_13",
+          "POSTGRES_14",
+          "POSTGRES_15",
+          "POSTGRES_16",
+          "POSTGRES_17",
+          "POSTGRES_18"
+        ],
+        "minValue": "14",
+        "maxValue": "262143",
+        "requiresRestart": true
+      },
+      {
+        "kind": "sql#flag",
+        "name": "max_allowed_packet",
+        "type": "INTEGER",
+        "appliesTo": [
+          "MYSQL_8_0",
+          "MYSQL_8_4"
+        ]
+      },
+      {
+        "kind": "sql#flag",
+        "name": "cloudsql.iam_authentication",
+        "type": "BOOLEAN",
+        "appliesTo": [
+          "POSTGRES_9_6",
+          "POSTGRES_17"
+        ]
+      }
+    ]
+  }
+}

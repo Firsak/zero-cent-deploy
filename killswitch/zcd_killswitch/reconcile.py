@@ -9,8 +9,16 @@ Reconcile only ever CLOSES: ingress → internal and service-level scaling → n
 (automatic with minimum 0, or manual with 0 instances), Hosting `SITE_DISABLE`, VM stop and, as the very last
 step with a hard stop, billing unlink. A revision template that keeps instances (min instances,
 CPU always allocated) is only reported (ALERT, once per trip): changing it would create a
-revision. So is a service running as `zcd-dispatch@`, which the kill switch may not act as. `trip_level` never drops here; only the human
+revision. So is a service running as `zcd-dispatch@`, which the kill switch may not act as,
+and the guard of a graduated app's paid project. `trip_level` never drops here; only the human
 `zcd revive` lowers it.
+
+In the paid project of a graduated app (`graduate` in the state) only messages of its guard
+budget count, the level comes from the monthly ceiling (`ceiling_level`: the spend plus the fixed
+cost still due plus 14 hours of the spend rate at list prices), and settings it cannot trust
+(another currency, no prices object, no spend rate) fall back to the base levels of the ceiling,
+never below the ceiling threshold without a spend rate.
+With `on_ceiling = alert` nothing closes: the message that reached the ceiling is recorded.
 
 The handler never raises: every outcome is an `Outcome` whose `status` the HTTP layer (`main.py`)
 returns to Pub/Sub. 2xx acks the message; anything else makes Pub/Sub redeliver it, which is safe
@@ -23,16 +31,19 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import json
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_CEILING, Context, Decimal, localcontext
 from typing import Any
 
+from . import mirrors as mr
+from . import prices as pr
 from . import state as st
 from . import tripwire as tw
 from .ports import (
@@ -108,6 +119,22 @@ def app_account_id(app: str) -> str:
 # holds. A service running as it is internal and keeps no instance when zcd made it; the kill
 # switch leaves it as it is and reports it if it is open or keeps instances.
 DISPATCH_SERVICE_ACCOUNT = "zcd-dispatch"
+# Runtime service account of a graduated app's guard, a kill switch in this project that guards
+# the app's paid project: `zcd-ksg-` and the first 22 hex characters of the SHA-256 of the app
+# name, like an app's own account. A kill switch leaves the guard service (`_is_guard`: its name
+# and this account) as it is, as it leaves itself: closing it would leave the paid project
+# unguarded. It reports it, like a `zcd-dispatch@` service, if it is open or keeps instances.
+GUARD_ACCOUNT_PREFIX = "zcd-ksg-"
+# The guard's Cloud Run service: `zcd-ks-<app>` in us-central1 (`ks_guard::guard_service` of
+# the CLI).
+GUARD_SERVICE_PREFIX = "zcd-ks-"
+GUARD_REGION = "us-central1"
+
+
+def guard_account_id(app: str) -> str:
+    """The guard account ID of `app`."""
+    digest = hashlib.sha256(app.encode("utf-8")).hexdigest()
+    return GUARD_ACCOUNT_PREFIX + digest[:APP_ACCOUNT_HASH_CHARS]
 
 
 
@@ -146,6 +173,8 @@ class BudgetMessage:
     threshold: Decimal | None
     currency: str | None
     is_test: bool
+    # The `budgetId` attribute Google sets on budget messages; `None` when absent.
+    budget_id: str | None = None
 
 
 def _reject_constant(text: str) -> Any:
@@ -234,6 +263,7 @@ def parse_push(body: bytes) -> Message:
     except ValueError as exc:
         raise MalformedMessage(f"bad costIntervalStart: {exc}") from exc
     currency = payload.get("currencyCode")
+    budget_id = attributes.get("budgetId")
     return BudgetMessage(
         message_id=message_id,
         publish_time=publish_time,
@@ -247,6 +277,7 @@ def parse_push(body: bytes) -> Message:
         # Synthetic `zcd killswitch test` message. Processed exactly like a real one; the CLI
         # only lets you publish it in `zcd-purpose=test` projects.
         is_test=attributes.get("zcd_test") == "1",
+        budget_id=budget_id if isinstance(budget_id, str) and budget_id else None,
     )
 
 
@@ -287,12 +318,40 @@ def base_level(msg: BudgetMessage) -> Level:
     return Level(_ratio_level(_spend(msg), msg.budget), "base")
 
 
-def level(msg: BudgetMessage, ack: st.Ack | None) -> Level:
-    """Message level after the ack written by `zcd revive`."""
-    if msg.budget <= 0:
+@dataclass(frozen=True)
+class Ceiling:
+    """What the threshold of a graduated app needs besides the message: the monthly ceiling P
+    and the fixed monthly cost F (from `graduate` in the state), and the spend rate per hour r
+    (the tripwire's estimate at list prices)."""
+
+    ceiling: Decimal
+    fixed: Decimal
+    rate: Decimal
+
+
+def graduate_level(msg: BudgetMessage, ceiling: Ceiling) -> Level:
+    """`ceiling_level` of the message: its spend against P instead of `budgetAmount`."""
+    return Level(ceiling_level(_spend(msg), ceiling.fixed, msg.interval, msg.publish_time,
+                               ceiling.rate, ceiling.ceiling), "graduate")
+
+
+# Rules of `level` with a ceiling that read no spend rate: they never trip whatever it is.
+NO_RATE_RULES = ("acked-old-interval", "raise-budget-no-growth", "rearm-prior-no-growth")
+
+
+def level(msg: BudgetMessage, ack: st.Ack | None, ceiling: Ceiling | None = None) -> Level:
+    """Message level after the ack written by `zcd revive`.
+
+    With `ceiling` (a graduated app) only the base level changes: `graduate_level` instead of
+    the thresholds of `budgetAmount`. The rules that keep acknowledged intervals from closing
+    again stay; the thresholds relative to the acknowledged spend become the ceiling threshold
+    of the current spend (`zcd revive` refuses while that threshold is reached), except that a
+    late message of an older acknowledged interval without spend growth never closes."""
+    if ceiling is None and msg.budget <= 0:
         return Level(0, "invalid-budget")
+    base = base_level(msg) if ceiling is None else graduate_level(msg, ceiling)
     if ack is None:
-        return base_level(msg)
+        return base
 
     if ack.mode == st.MODE_RAISE_BUDGET:
         # An acknowledged interval never closes again without spend growth over what revive
@@ -305,6 +364,8 @@ def level(msg: BudgetMessage, ack: st.Ack | None) -> Level:
                 return Level(0, "acked-old-interval")
             if msg.interval in costs and msg.cost <= costs[msg.interval]:
                 return Level(0, "raise-budget-no-growth")
+        if ceiling is not None:
+            return Level(base.level, "raise-budget")
         # Thresholds from scratch against the raised budget. Within an hour of the raise a late
         # message may still carry the old budgetAmount: use the larger one so it cannot close the
         # project again. Later messages use their own budgetAmount, so a budget reset applies.
@@ -316,8 +377,12 @@ def level(msg: BudgetMessage, ack: st.Ack | None) -> Level:
 
     # rearm (default): only for intervals the revive acknowledged.
     if ack.acked_through_interval is None or msg.interval > st.parse_ts(ack.acked_through_interval):
-        return base_level(msg)
+        return base
     costs = {st.parse_ts(k): v for k, v in ack.cost_at_ack.items()}
+    if msg.interval in costs and ceiling is not None:
+        if msg.interval < max(costs) and msg.cost <= costs[msg.interval]:
+            return Level(0, "rearm-prior-no-growth")
+        return Level(base.level, "graduate-rearm")
     if msg.interval in costs:
         acked_cost = costs[msg.interval]
         half, full = acked_cost + msg.budget / 2, acked_cost + msg.budget
@@ -332,13 +397,91 @@ def level(msg: BudgetMessage, ack: st.Ack | None) -> Level:
             if _spend(msg) >= msg.budget:
                 return Level(100, "rearm-absolute-100")
             return Level(50 if msg.cost >= half else 0, "rearm-relative")
-        return base_level(msg)  # nothing had fired: plain base thresholds
+        return base  # nothing had fired: plain base thresholds
     if costs and msg.interval < min(costs):
         # Acknowledged interval older than any recorded cost: log only.
         return Level(0, "acked-old-interval")
     # Acknowledged interval with no recorded cost (a revive never writes this; a hand-edited or
     # truncated ack could). Fail closed: base thresholds.
-    return Level(base_level(msg).level, "acked-interval-without-cost")
+    return Level(base.level, "acked-interval-without-cost")
+
+
+def ceiling_fallback_level(msg: BudgetMessage, ack: st.Ack | None, ceiling: Decimal,
+                           fixed: Decimal) -> Level:
+    """Level of a graduated app's message when the spend rate cannot be estimated (no usable
+    prices object, or no reading): the higher of the base levels against the smaller of the
+    ceiling and `budgetAmount`, and the ceiling threshold with a spend rate of 0. Never below
+    what the spend and the fixed cost still due alone reach (fail closed)."""
+    budget = min(msg.budget, ceiling) if msg.budget > 0 else ceiling
+    base = level(dataclasses.replace(msg, budget=budget), ack)
+    without_rate = level(msg, ack, Ceiling(ceiling, fixed, Decimal(0)))
+    return without_rate if without_rate.level > base.level else base
+
+
+# ---------------------------------------------------------------------------------------------
+# Graduated app: the ceiling threshold (the same arithmetic as the Rust CLI, pinned by
+# `tests/fixtures/graduate_levels.json`)
+# ---------------------------------------------------------------------------------------------
+
+# Hours of spend the threshold adds for the delay of billing data (up to about 12, measured).
+BILLING_DELAY_HOURS = 14
+# Seconds in the 730-hour month the fixed monthly cost is priced for.
+MONTH_SECONDS = 730 * 3600
+# Decimal digits the CLI keeps in amounts; the share of F still due is rounded up to them.
+AMOUNT_DIGITS = 18
+# The CLI computes the share of F in signed 128-bit integers of 10^-18; a product beyond them
+# counts as the threshold reached there, and so it does here.
+_I128_MAX = 2**127 - 1
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_EXACT = Context(prec=200, rounding=ROUND_CEILING)
+
+
+def _unix(moment: datetime) -> int:
+    """Whole Unix seconds of `moment`, rounded down."""
+    return (moment - _EPOCH) // timedelta(seconds=1)
+
+
+def _month_bounds(interval: datetime) -> tuple[int, int]:
+    """Unix seconds of the start of the Pacific billing month of `interval` and of the next."""
+    start = st.billing_interval_start(interval)
+    local = start.astimezone(st.BILLING_TZ)
+    year, month = (local.year + 1, 1) if local.month == 12 else (local.year, local.month + 1)
+    return _unix(start), _unix(datetime(year, month, 1, tzinfo=st.BILLING_TZ))
+
+
+def projected_spend(cost: Decimal, fixed: Decimal, interval: datetime, at: datetime,
+                    rate: Decimal) -> Decimal | None:
+    """Spend the month is heading for at `at`: `cost + fixed · L / 730 h + 14 h · rate`, the
+    share of `fixed` rounded up to 10^-18. `fixed` is a cost per 730-hour month; L is the time
+    from `at` to the end of the billing month of `interval` plus the 14 hours of billing data
+    `cost` does not show yet, clipped to the length of that month: before the month all of it,
+    from 14 hours after its end none. `None` when the share of `fixed` overflows the CLI's
+    arithmetic (the threshold counts as reached)."""
+    start, end = _month_bounds(interval)
+    remaining = min(max(end - _unix(at) + BILLING_DELAY_HOURS * 3600, 0), end - start)
+    with localcontext(_EXACT):
+        units = int(fixed.scaleb(AMOUNT_DIGITS).to_integral_value())
+        product = units * remaining
+        if abs(product) > _I128_MAX:
+            return None
+        share = Decimal(-(-product // MONTH_SECONDS)).scaleb(-AMOUNT_DIGITS)
+        return cost + share + rate * BILLING_DELAY_HOURS
+
+
+def stop_threshold(cost: Decimal, fixed: Decimal, interval: datetime, at: datetime,
+                   rate: Decimal, ceiling: Decimal) -> bool:
+    """The stop threshold of a graduated app (level 50): the projected spend reaches the
+    ceiling."""
+    projected = projected_spend(cost, fixed, interval, at, rate)
+    return projected is None or projected >= ceiling
+
+
+def ceiling_level(cost: Decimal, fixed: Decimal, interval: datetime, at: datetime,
+                  rate: Decimal, ceiling: Decimal) -> int:
+    """100 when the spend reached the ceiling, 50 at the stop threshold, else 0."""
+    if cost >= ceiling:
+        return 100
+    return 50 if stop_threshold(cost, fixed, interval, at, rate, ceiling) else 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -348,6 +491,7 @@ def level(msg: BudgetMessage, ack: st.Ack | None) -> Level:
 
 @dataclass(frozen=True)
 class Config:
+    # The guarded project: the own one, or a graduated app's paid project for its guard.
     project_id: str
     # Full name `projects/<p>/locations/<region>/services/<K_SERVICE>`. The kill switch excludes
     # itself from enforcement by this identity only, never by a label anyone could forge.
@@ -397,7 +541,8 @@ def message_severity(status: int, result: str) -> str:
 class _Inventory:
     # Every service except our own and the ones in `left`.
     services: list[Service] | None = None
-    # Services the kill switch may not change (runtime account `zcd-dispatch@`): only reported.
+    # Services the kill switch may not change (runtime account `zcd-dispatch@`, the guard of a
+    # graduated app): only reported.
     left: list[Service] = field(default_factory=list)
     sites: dict[str, Release | None] | None = None  # sites whose release could be read
     vms: list[str] | None = None
@@ -500,8 +645,17 @@ class Reconciler:
         # acks; every revive stamps `tripwire.acked_at`, so the pair still tells them apart.
         self._refusal_ack: tuple[st.Ack | None, str | None] | None = None
         self._refusal_ack_known = False
-        # Metrics readings of the current message by window (`_traffic_trip`).
+        # Metrics readings of the current message by window (`_reading`).
         self._traffic: dict[tuple[datetime, datetime], TrafficSample | Exception] = {}
+        # Set by `_reading`: the window since the last revive is too short to read.
+        self._short_window = False
+        # Per attempt, graduated app: the prices object and the spend rate estimate.
+        self._prices_read = False
+        self._prices: pr.GraduatePrices | None = None
+        self._estimate_done = False
+        self._estimate: tuple[tw.Estimate, tuple[datetime, datetime] | None] | None = None
+        # The level `_decide` computed for the message of this attempt.
+        self._msg_level: Level | None = None
 
     # ------------------------------------------------------------------ entry point
 
@@ -567,6 +721,9 @@ class Reconciler:
         self._unwritable = None
         self._episode, self._episode_read, self._episode_tag = None, False, None
         self._folded = None
+        self._prices_read, self._prices = False, None
+        self._estimate_done, self._estimate = False, None
+        self._msg_level = None
         # Step 0: read state; missing or corrupt → rebuild (fail closed).
         try:
             self._load_state()
@@ -598,9 +755,26 @@ class Reconciler:
 
         errors: list[str] = []
         s = self._state
+        g = s.graduate
 
-        # Step 2: level with ack. A rebuilt state has no ack: the base level applies.
-        lvl = level(msg, s.ack)
+        # A graduated app's state names its guard budget: a message of another budget sent to
+        # this topic changes nothing. A message without the attribute counts as its own (closing
+        # is the safe side).
+        if g is not None and msg.budget_id is not None and \
+                _budget_key(msg.budget_id) != _budget_key(g.budget_id):
+            self._log("foreign-budget", "ignored", severity="WARNING", message_id=msg.message_id,
+                      budget_id=msg.budget_id, expected=g.budget_id)
+            return Outcome(200, "ok", message_id=msg.message_id, level=0, rule="foreign-budget",
+                           trip_level=s.trip_level)
+
+        # Step 2: level with ack. A rebuilt state has no ack: the base level applies. A graduated
+        # app uses its ceiling; synthetic test messages keep the base level (their cost is the
+        # requested share of `budgetAmount`).
+        if g is None or msg.is_test:
+            lvl = level(msg, s.ack)
+        else:
+            lvl = self._ceiling_level(msg, g)
+        self._msg_level = lvl
         if lvl.rule == "invalid-budget":
             self._log("budget", "invalid", severity="ERROR", message_id=msg.message_id,
                       budget=st.money_str(msg.budget),
@@ -620,16 +794,33 @@ class Reconciler:
                       interval=msg.interval_raw, level=effective)
             effective = 50
 
+        # `on_ceiling = alert`: nothing closes, neither the ceiling nor the tripwire; a message
+        # that reached the ceiling is recorded in `graduate.ceiling_alert`.
+        alerting = g is not None and g.on_ceiling == st.ON_CEILING_ALERT
+        record_alert = (alerting and effective >= 50 and not late and not msg.is_test
+                        and lvl.rule != "graduate-currency")
+        if alerting:
+            if effective >= 50:
+                self._log("ceiling", "alert-only", severity="ALERT", message_id=msg.message_id,
+                          level=effective, rule=lvl.rule, cost=st.money_str(msg.cost),
+                          hint="on_ceiling = alert: the kill switch closes nothing")
+            effective = 0
+
         def mark_seen(x: st.KillSwitchState) -> None:
             if newer:
                 x.last_interval_seen = msg.interval_raw
+            if record_alert and x.graduate is not None:
+                last = x.graduate.ceiling_alert
+                if last is None or (last.interval, last.cost) != (msg.interval_raw, msg.cost):
+                    x.graduate.ceiling_alert = st.CeilingAlert(
+                        msg.interval_raw, msg.cost, st.format_ts(self.p.clock.now()))
 
         # Step 4.
         new_level = max(s.trip_level, effective)
         # Traffic tripwire: only when this message does not raise the level itself (a budget
         # trip is never delayed by the metrics reading), for a current interval. Never above 50.
         trip: st.TripwireTrip | None = None
-        if new_level < 50 and not late:
+        if new_level < 50 and not late and not alerting:
             try:
                 trip = self._traffic_trip(msg)
             except Exception as exc:  # noqa: BLE001 - the tripwire never fails a budget message
@@ -814,7 +1005,7 @@ class Reconciler:
                        "`zcd doctor --repair-state` and `zcd revive`")
         msg_level: Level | None = None
         if isinstance(msg, BudgetMessage):
-            msg_level = level(msg, self._state.ack)
+            msg_level = self._msg_level or level(msg, self._state.ack)
             self._history(msg, msg_level.level)  # best effort: another object may still be writable
         if enforced >= 50:
             self._mark_degraded(enforced, errors)
@@ -977,6 +1168,12 @@ class Reconciler:
                       incident=inc.incident_id, policy=inc.policy)
             return Outcome(200, "ok", message_id=msg.message_id, level=0,
                            rule="incident-closed", trip_level=s.trip_level)
+        if s.graduate is not None and s.graduate.on_ceiling == st.ON_CEILING_ALERT:
+            self._log("incident", "alert-only", severity="ALERT", message_id=msg.message_id,
+                      incident=inc.incident_id, policy=inc.policy,
+                      hint="on_ceiling = alert: the kill switch closes nothing")
+            return Outcome(200, "ok", message_id=msg.message_id, level=0,
+                           rule="ceiling-alert-only", trip_level=s.trip_level)
         errors: list[str] = []
         rule = "incident-open"
         if s.trip_level < 50:
@@ -1006,15 +1203,52 @@ class Reconciler:
     def _traffic_trip(self, msg: BudgetMessage) -> st.TripwireTrip | None:
         """Reads the project's traffic of the last hour (`tripwire.window`) and returns a trip
         when the estimated spend per hour reaches the threshold. Never raises and never fails the
-        message: an unreadable metric is a WARNING, and the budget handling goes on."""
+        message: an unreadable metric is a WARNING, and the budget handling goes on. A graduated
+        app prices the reading with its prices object and compares it with a share of its
+        ceiling; without usable prices it does not trip (its levels are the base ones then)."""
         s = self._state
         percent = s.tripwire_percent()
         if self.p.metrics is None or percent == 0:
             return None
-        now = self.p.clock.now()
+        g = s.graduate
+        if g is not None:
+            got = self._graduate_estimate(msg, g)
+            if got is None or got[1] is None:
+                return None
+            estimate, span = got[0], got[1]
+            limit = tw.graduate_threshold(g.ceiling, percent)
+        else:
+            reading = self._reading(msg)
+            if reading is None:
+                return None
+            sample, span = reading
+            estimate = tw.estimate(sample, int((span[1] - span[0]).total_seconds()))
+            limit = tw.threshold(msg.budget, percent)
+        tripped = estimate.rate >= limit
+        self._log("tripwire", "over-threshold" if tripped else "below-threshold",
+                  severity="ALERT" if tripped else "INFO", message_id=msg.message_id,
+                  rate=st.money_str(estimate.rate), threshold=st.money_str(limit),
+                  percent=percent, window_start=st.format_ts(span[0]),
+                  window_end=st.format_ts(span[1]), detail=estimate.detail)
+        if not tripped:
+            return None
+        return st.TripwireTrip(st.TRIPWIRE_METRICS, st.format_ts(self.p.clock.now()),
+                               estimate.rate, limit, estimate.detail)
+
+    def _reading(self, msg: BudgetMessage) -> \
+            tuple[TrafficSample, tuple[datetime, datetime]] | None:
+        """The metrics of the last hour and their window, read at most once per message;
+        `None` (logged) when there is no reading: no metrics port, less than `tw.MIN_WINDOW`
+        since the last revive (`self._short_window` is then set), not enough of the deadline left,
+        or the reading failed."""
+        self._short_window = False
+        if self.p.metrics is None:
+            return None
+        s = self._state
         acked = s.tripwire.acked_at if s.tripwire is not None else None
-        span = tw.window(now, st.parse_ts(acked) if acked else None)
+        span = tw.window(self.p.clock.now(), st.parse_ts(acked) if acked else None)
         if span is None:
+            self._short_window = True
             self._log("tripwire", "skipped", message_id=msg.message_id,
                       reason=f"less than {tw.MIN_WINDOW} since the last revive")
             return None
@@ -1026,7 +1260,8 @@ class Reconciler:
                 return None
             try:
                 self._traffic[span] = self.p.metrics.traffic(
-                    *span, timeout=min(TRIPWIRE_TIMEOUT_S, budget))
+                    *span, timeout=min(TRIPWIRE_TIMEOUT_S, budget),
+                    firestore=s.graduate is not None)
             except Exception as exc:  # noqa: BLE001 - a malformed answer is a failed reading
                 self._traffic[span] = exc
         reading = self._traffic[span]
@@ -1039,19 +1274,97 @@ class Reconciler:
             self._log("tripwire", "unreadable", severity="WARNING", message_id=msg.message_id,
                       error=_error_text(reading), hint=hint)
             return None
-        seconds = int((span[1] - span[0]).total_seconds())
-        estimate = tw.estimate(reading, seconds)
-        limit = tw.threshold(msg.budget, percent)
-        tripped = estimate.rate >= limit
-        self._log("tripwire", "over-threshold" if tripped else "below-threshold",
-                  severity="ALERT" if tripped else "INFO", message_id=msg.message_id,
-                  rate=st.money_str(estimate.rate), threshold=st.money_str(limit),
-                  percent=percent, window_start=st.format_ts(span[0]),
-                  window_end=st.format_ts(span[1]), detail=estimate.detail)
-        if not tripped:
+        return reading, span
+
+    # ------------------------------------------------------------------ graduated app
+
+    def _ceiling_level(self, msg: BudgetMessage, g: st.GraduateState) -> Level:
+        """Level of a real budget message for a graduated app. The ceiling threshold needs
+        trusted settings: a message in another currency is level 50 (ALERT); without a usable
+        prices object or a spend rate `ceiling_fallback_level` applies (50 % of the ceiling, or
+        the threshold without a spend rate, closes; ALERT). The spend rate is read only when the spend and the fixed cost alone do not
+        decide."""
+        if msg.currency != g.currency:
+            self._log("graduate-currency", "mismatch", severity="ALERT",
+                      message_id=msg.message_id, message_currency=msg.currency,
+                      state_currency=g.currency,
+                      hint="the budget reports another currency than the ceiling: the ceiling "
+                           "cannot be compared, the kill switch stops at level 50")
+            return Level(50, "graduate-currency")
+        if abs(msg.budget - g.ceiling) * 100 > g.ceiling:
+            self._log("graduate-budget", "mismatch", severity="WARNING",
+                      message_id=msg.message_id, budget=st.money_str(msg.budget),
+                      ceiling=st.money_str(g.ceiling),
+                      hint="the guard budget differs from the ceiling by more than 1 %; the "
+                           "kill switch uses the ceiling. `zcd graduate --stage create` sets "
+                           "the budget again")
+        prices = self._graduate_prices(g)
+        if prices is None:
+            return self._ceiling_fallback(msg, g)
+        lvl = level(msg, self._state.ack, Ceiling(g.ceiling, g.fixed_monthly, Decimal(0)))
+        if lvl.level >= 50 or lvl.rule in NO_RATE_RULES:
+            return lvl
+        got = self._graduate_estimate(msg, g)
+        if got is None:
+            self._log("graduate-rate", "unknown", severity="ALERT", message_id=msg.message_id,
+                      hint="the spend rate of the last hour could not be estimated: the base "
+                           "levels apply (half of the ceiling, or the spend and the fixed cost "
+                           "still due, closes)")
+            return self._ceiling_fallback(msg, g)
+        return level(msg, self._state.ack, Ceiling(g.ceiling, g.fixed_monthly, got[0].rate))
+
+    def _ceiling_fallback(self, msg: BudgetMessage, g: st.GraduateState) -> Level:
+        """`ceiling_fallback_level` of the message under the state's ack and settings."""
+        return ceiling_fallback_level(msg, self._state.ack, g.ceiling, g.fixed_monthly)
+
+    def _graduate_prices(self, g: st.GraduateState) -> pr.GraduatePrices | None:
+        """The prices object the state names, read once per attempt; `None` (ALERT
+        `graduate-prices-missing`) when it is missing, unreadable, or does not match the state."""
+        if self._prices_read:
+            return self._prices
+        self._prices_read, self._prices = True, None
+        try:
+            obj = self.p.store.read(pr.PRICES_OBJECT)
+            self._prices = pr.checked(None if obj is None else obj.data,
+                                      expected_sha256=g.prices_sha256, currency=g.currency)
+        except (PortError, pr.PricesInvalid) as exc:
+            self._log("graduate-prices-missing", "alert", severity="ALERT", error=str(exc),
+                      hint="the traffic tripwire does not estimate spend and the base levels "
+                           "apply (half of the ceiling, or the spend and the fixed cost still "
+                           "due, closes). `zcd graduate --stage create` "
+                           "writes the prices object again")
+        return self._prices
+
+    def _graduate_estimate(self, msg: BudgetMessage, g: st.GraduateState) -> \
+            tuple[tw.Estimate, tuple[datetime, datetime] | None] | None:
+        """The spend rate per hour at the app's list prices and the window it was read over,
+        once per attempt. Right after a revive (window shorter than `tw.MIN_WINDOW`) the rate is
+        0 without a window: the revive just acknowledged the traffic. `None` when it cannot be
+        estimated: no usable prices, no reading, or a price the reading needs is missing."""
+        if self._estimate_done:
+            return self._estimate
+        self._estimate_done, self._estimate = True, None
+        prices = self._graduate_prices(g)
+        if prices is None:
             return None
-        return st.TripwireTrip(st.TRIPWIRE_METRICS, st.format_ts(now), estimate.rate, limit,
-                               estimate.detail)
+        reading = self._reading(msg)
+        if reading is None:
+            if self._short_window:
+                self._estimate = (tw.Estimate(Decimal(0), "no reading yet after the revive"),
+                                  None)
+            return self._estimate
+        sample, span = reading
+        try:
+            estimate = tw.graduate_estimate(sample, int((span[1] - span[0]).total_seconds()),
+                                            prices)
+        except pr.PricesInvalid as exc:
+            self._log("graduate-prices-missing", "alert", severity="ALERT", error=str(exc),
+                      hint="the traffic tripwire does not estimate spend and the base levels "
+                           "apply (half of the ceiling, or the spend and the fixed cost still "
+                           "due, closes)")
+            return None
+        self._estimate = (estimate, span)
+        return self._estimate
 
     def _tripwire_history(self, interval: str, trip: st.TripwireTrip, message_id: str,
                           publish_time: str, test: bool) -> None:
@@ -1168,6 +1481,8 @@ class Reconciler:
         prev_scaling: dict[str, str] = {}
         try:
             for svc in self._other_services():
+                if self._is_guard(svc):
+                    continue
                 if st.LABEL_PREV_INGRESS in svc.labels:
                     prev[svc.name] = svc.labels[st.LABEL_PREV_INGRESS]
                 if st.LABEL_PREV_SCALING in svc.labels:
@@ -1205,7 +1520,7 @@ class Reconciler:
             unreadable.append(f"tripwire labels: {exc}")
         for what in unreadable:
             self._log("rebuild-evidence", "unreadable", severity="ERROR", error=what)
-        return st.rebuild_state(
+        rebuilt = st.rebuild_state(
             project_id=self.cfg.project_id,
             ks_level_label=ks_level,
             hard_stop_label=hard_stop,
@@ -1217,6 +1532,56 @@ class Reconciler:
             site_priors=priors,
             stopped_vms=stopped_vms,
         )
+        rebuilt.graduate = self._rebuild_graduate(rebuilt.hard_stop.mode)
+        return rebuilt
+
+    def _rebuild_graduate(self, hard_stop_mode: str) -> st.GraduateState | None:
+        """`graduate` of a graduated app's paid project (label `zcd-graduate`), from the ceiling
+        mirrors and the prices object they pin (`mirrors.py`). Without them (labels unreadable,
+        mirrors missing or not parsing, no valid prices object, another currency or hash, or an
+        `on_ceiling` the hard stop mirror contradicts: unlink exactly with `zcd-hard-stop=on`)
+        the state stays schema 1 and the base levels apply (half of the budget closes): ALERT."""
+        try:
+            labels = self.p.mirror.get_graduate_labels()
+        except PortError as exc:
+            self._log("rebuild-graduate", "base-levels", severity="ALERT", error=str(exc),
+                      hint="the project labels could not be read; if this is a graduated app's "
+                           "project, the base levels apply until its state is written again")
+            return None
+        app = labels.get(st.LABEL_GRADUATE)
+        if not app:
+            return None
+        reason: str | None = None
+        graduate: st.GraduateState | None = None
+        mirrors = mr.parse_mirrors(labels)
+        if mirrors is None:
+            reason = "the zcd-grad-* mirror labels are missing or do not parse"
+        else:
+            try:
+                obj = self.p.store.read(pr.PRICES_OBJECT)
+                if obj is None:
+                    raise pr.PricesInvalid(f"{pr.PRICES_OBJECT} is missing")
+                graduate = mr.rebuild_graduate(mirrors, app, pr.loads(obj.data))
+                if graduate is None:
+                    reason = (f"{pr.PRICES_OBJECT} is not the one the mirrors name (currency "
+                              "or hash)")
+            except (PortError, pr.PricesInvalid) as exc:
+                reason = str(exc)
+        if graduate is not None and \
+                (hard_stop_mode == "on") != (graduate.on_ceiling == st.ON_CEILING_UNLINK):
+            reason = (f"zcd-grad-on-ceiling={graduate.on_ceiling} does not match "
+                      f"zcd-hard-stop={hard_stop_mode}")
+            graduate = None
+        if graduate is None:
+            self._log("rebuild-graduate", "base-levels", severity="ALERT", app=app, error=reason,
+                      hint="the ceiling settings could not be rebuilt: the base levels apply "
+                           "(half of the budget closes). `zcd graduate --stage create` writes "
+                           "the state, the mirrors and the prices again")
+            return None
+        self._log("rebuild-graduate", "rebuilt", severity="WARNING", app=app,
+                  ceiling=st.money_str(graduate.ceiling), currency=graduate.currency,
+                  on_ceiling=graduate.on_ceiling)
+        return graduate
 
     def _prior_versions(self, sites: list[str]) -> tuple[dict[str, str],
                                                          list[tuple[str, PortError]]]:
@@ -1286,6 +1651,7 @@ class Reconciler:
     # ------------------------------------------------------------------ inventory and intent
 
     def _other_services(self) -> list[Service]:
+        """Every service but the kill switch itself (the guards of graduated apps included)."""
         return [s for s in self.p.run.list_services() if s.name != self.cfg.own_service]
 
     def _site_releases(self, sites: list[str]) -> tuple[dict[str, Release | None],
@@ -1319,8 +1685,10 @@ class Reconciler:
         except PortError as exc:
             inv.failed("list services", exc)
         else:
-            inv.services = [s for s in listed if not self._is_dispatch(s)]
-            inv.left = [s for s in listed if self._is_dispatch(s)]
+            inv.services = []
+            for svc in listed:
+                (inv.left if self._is_dispatch(svc) or self._is_guard(svc)
+                 else inv.services).append(svc)
         try:
             sites = self.p.hosting.list_zcd_sites()
         except PortError as exc:
@@ -1643,18 +2011,19 @@ class Reconciler:
     def _report_left(self, inv: _Inventory) -> set[str]:
         """ALERT, once per trip, for every service the kill switch leaves running as it is: a
         revision template that keeps instances or CPU while idle (the kill switch never changes
-        templates: that would create a revision), and a service running as `zcd-dispatch@` that
-        is open or keeps instances (the kill switch may not act as that account). Returns the
+        templates: that would create a revision), and a service running as `zcd-dispatch@` or a
+        graduated app's guard that is open or keeps instances (the kill switch may not act as
+        that account, and closing a guard leaves a paid project unguarded). Returns the
         names it covers, for `intent.alerted`; one already there is not logged again."""
         intent = self._state.intent
         done = set(intent.alerted) if intent is not None else set()
         names: set[str] = set()
-        for svc, dispatch in [(s, False) for s in inv.services or []] + \
+        for svc, left in [(s, False) for s in inv.services or []] + \
                 [(s, True) for s in inv.left]:
             template = svc.template_min_instances > 0 or svc.cpu_always_allocated
             kept = svc.scaling.always_on()
-            dispatch_open = dispatch and (svc.ingress != st.INGRESS_INTERNAL or kept > 0)
-            if not template and not dispatch_open:
+            left_open = left and (svc.ingress != st.INGRESS_INTERNAL or kept > 0)
+            if not template and not left_open:
                 continue
             names.add(svc.name)
             if svc.name in done:
@@ -1672,7 +2041,15 @@ class Reconciler:
                                "switch never changes templates (a new revision): run "
                                f"`{update} --min-instances 0 --cpu-throttling`, or delete the "
                                "service")
-            if dispatch_open:
+            if left_open and self._is_guard(svc):
+                self._log("guard-left", "left", severity="ALERT", target=svc.name,
+                          ingress=svc.ingress, kept_instances=kept,
+                          service_account=svc.service_account,
+                          hint="it is the guard of a graduated app's paid project; closing it "
+                               "would leave that project unguarded, so it is left as it is. zcd "
+                               "makes it internal with no instance kept: run "
+                               f"`{update} --ingress internal --scaling auto --min 0`")
+            elif left_open:
                 self._log("dispatch-left", "left", severity="ALERT", target=svc.name,
                           ingress=svc.ingress, kept_instances=kept,
                           service_account=svc.service_account,
@@ -1695,6 +2072,19 @@ class Reconciler:
         if local in ZCD_SERVICE_ACCOUNTS:
             return True
         return owner is not None and local == app_account_id(owner)
+
+    def _is_guard(self, svc: Service) -> bool:
+        """`svc` is the guard of a graduated app: the service `zcd-ks-<app>` in
+        `GUARD_REGION` of this project, running as exactly `guard_account_id(<app>)`. The account
+        ID is a hash of the app name, so the name and the account vouch for each other; another
+        service running as a guard account, or a guard name with another account, is no guard."""
+        match = re.fullmatch(rf"projects/([^/]+)/locations/{GUARD_REGION}/services/"
+                             rf"{GUARD_SERVICE_PREFIX}([a-z0-9-]+)", svc.name)
+        if match is None or match.group(1).lower() != self.cfg.project_id.lower():
+            return False
+        account = (svc.service_account or "").lower()
+        return account == (f"{guard_account_id(match.group(2))}@"
+                           f"{self.cfg.project_id.lower()}.iam.gserviceaccount.com")
 
     def _is_dispatch(self, svc: Service) -> bool:
         account = (svc.service_account or "").lower()
@@ -1899,6 +2289,13 @@ class Reconciler:
         requested = st.parse_ts(intent.unlink_requested_at)
         return self.p.clock.now() - requested > UNLINK_RETRY_WINDOW
 
+    def _estimated_rate(self) -> Decimal | None:
+        """The spend rate per hour a graduated app's message was judged with, if one was
+        estimated in this attempt (`_graduate_estimate`)."""
+        if self._estimate_done and self._estimate is not None:
+            return self._estimate[0].rate
+        return None
+
     def _history(self, msg: BudgetMessage, lvl: int) -> None:
         record = st.HistoryRecord(
             interval=msg.interval_raw,
@@ -1911,6 +2308,7 @@ class Reconciler:
             level=lvl,
             test=msg.is_test,
             recorded_at=st.format_ts(self.p.clock.now()),
+            rate=self._estimated_rate(),
         )
         name = st.history_object_name(msg.interval_raw)
         for _ in range(3):
@@ -1956,6 +2354,12 @@ class Reconciler:
                                 trip_key=self._state.trip_key, **fields)
         except Exception:  # noqa: BLE001 - logging must never break the reconcile
             pass
+
+
+def _budget_key(budget_id: str) -> str:
+    """A budget ID compared case-insensitively and without its resource path: the attribute
+    and the state may name it as `<id>` or `billingAccounts/<account>/budgets/<id>`."""
+    return budget_id.rsplit("/", 1)[-1].lower()
 
 
 def _error_text(exc: BaseException) -> str:

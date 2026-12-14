@@ -487,6 +487,51 @@ pub fn dist_bucket(number: ProjectNumber) -> String {
     format!("zcd-dist-{}", number.0)
 }
 
+/// Thresholds of the zcd budget of an app's paid project (e-mails; its kill switch computes its
+/// own levels from the ceiling).
+pub const PAID_BUDGET_THRESHOLDS: [u16; 3] = [50, 90, 100];
+
+/// The zcd budget of an app's paid project (label `zcd-graduate`) on a repeated `zcd init`: the
+/// ceiling `zcd graduate` set, never 1 unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PaidBudget {
+    /// The ceiling of `graduate` in the state (`state`), or of the `zcd-grad-*` mirror labels
+    /// when the state has none (`mirrors`). `topic` is the one the budget notifies now (the
+    /// guard's), kept as it is.
+    State {
+        amount: Amount,
+        currency: String,
+        topic: Option<String>,
+    },
+    Mirrors {
+        amount: Amount,
+        currency: String,
+        topic: Option<String>,
+    },
+    /// Neither can be read: the budget step is skipped.
+    Unknown { reason: String },
+}
+
+impl PaidBudget {
+    /// The amount, currency and topic of a known ceiling.
+    fn ceiling(&self) -> Option<(Amount, &str, Option<&str>)> {
+        match self {
+            Self::State {
+                amount,
+                currency,
+                topic,
+            }
+            | Self::Mirrors {
+                amount,
+                currency,
+                topic,
+            } => Some((*amount, currency, topic.as_deref())),
+            Self::Unknown { .. } => None,
+        }
+    }
+}
+
 /// Display name of the zcd budget of a project; other budgets of the account are never touched.
 pub fn budget_display_name(project: &ProjectId) -> String {
     format!("zcd budget {project}")
@@ -676,6 +721,9 @@ pub struct InitSpec {
     /// Fast alerts after apply (`--fast-alerts`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_alerts: bool,
+    /// An app's paid project: its budget is the ceiling (absent for any other project).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_budget: Option<PaidBudget>,
     /// `src-<hash>` of the embedded kill-switch sources.
     pub image_tag: String,
     pub dist: DistInfo,
@@ -1052,6 +1100,26 @@ pub enum InitError {
     HardStopProject {
         project: ProjectId,
         recorded: String,
+    },
+    #[error(
+        "{project} is the paid project of the graduated app {app}: its hard stop follows \
+         `on_ceiling` in [graduate], so zcd init does not turn it on. Set `on_ceiling = \
+         \"unlink\"` in zcd.toml and run `zcd graduate --accept-hard-stop={app}`"
+    )]
+    HardStopGraduated { project: ProjectId, app: String },
+    #[error(
+        "refusing --accept-hard-stop: {project} runs the kill switch that guards the paid \
+         project of {} ({}). A hard stop here unlinks billing of {project} at 100 % of its \
+         budget, which stops that guard too and leaves the paid project unguarded. Keep the hard \
+         stop of {project} off; to unlink billing of a paid project at its ceiling, set \
+         `on_ceiling = \"unlink\"` in its [graduate]",
+        .apps.join(", "),
+        .services.join(", ")
+    )]
+    HardStopGuard {
+        project: ProjectId,
+        apps: Vec<String>,
+        services: Vec<String>,
     },
     #[error(
         "the plan does not match what zcd init plans ({0}); it was edited or is corrupt. Run \
@@ -2191,7 +2259,7 @@ fn check_app_name(app: &str) -> Result<(), InitError> {
 }
 
 /// ID of a new isolated project: `zcd-<app, at most 19 chars>-<suffix>` (≤ 30 chars).
-fn isolated_project_id(app: &str, suffix: &str) -> Result<ProjectId, InitError> {
+pub(crate) fn isolated_project_id(app: &str, suffix: &str) -> Result<ProjectId, InitError> {
     let prefix: String = app.chars().take(ISOLATED_ID_APP_CHARS).collect();
     let id = format!("zcd-{}-{suffix}", prefix.trim_end_matches('-'));
     ProjectId::parse(&id).map_err(|err| InitError::Invalid(err.to_string()))
@@ -2453,6 +2521,15 @@ fn decide_hard_stop(
         Some(existing) if existing.hard_stop.mode == HardStopMode::On || !accepted => {
             (existing.hard_stop.clone(), false)
         }
+        Some(KsState {
+            graduate: Some(graduate),
+            ..
+        }) => {
+            return Err(InitError::HardStopGraduated {
+                project: project.clone(),
+                app: graduate.app.clone(),
+            });
+        }
         Some(_) => (consent(), true),
         None if accepted => (consent(), false),
         None => (
@@ -2465,6 +2542,80 @@ fn decide_hard_stop(
             false,
         ),
     })
+}
+
+/// `--accept-hard-stop` in a project that runs the guard of a paid project: refused, the unlink
+/// would stop the guard with everything else.
+async fn refuse_hard_stop_over_guards(
+    ports: InitPorts<'_>,
+    project: &ProjectId,
+) -> Result<(), InitError> {
+    let services = match ports.run.list_services(project).await {
+        Ok(services) => services,
+        // No Cloud Run: no guard.
+        Err(PortError::ServiceDisabled { .. }) => return Ok(()),
+        Err(err) => return Err(read("Cloud Run services")(err)),
+    };
+    let guards: Vec<(String, String)> = services
+        .iter()
+        .filter_map(|service| {
+            crate::ks_guard::guarded_app(&service.name)
+                .map(|app| (app.to_owned(), service.name.service.clone()))
+        })
+        .collect();
+    if guards.is_empty() {
+        return Ok(());
+    }
+    Err(InitError::HardStopGuard {
+        project: project.clone(),
+        apps: guards.iter().map(|(app, _)| app.clone()).collect(),
+        services: guards.into_iter().map(|(_, service)| service).collect(),
+    })
+}
+
+/// The budget of an app's paid project (label `zcd-graduate`, or `graduate` in the state):
+/// from the state, else from the mirror labels; `None` for any other project.
+fn paid_budget(obs: &Observed, state: Option<&KsState>) -> Option<PaidBudget> {
+    use crate::reconcile::graduate::mirrors::Mirrors;
+    let labels = obs.project.as_ref().map(|p| &p.labels);
+    let graduate = state.and_then(|s| s.graduate.as_ref());
+    if graduate.is_none() && !labels.is_some_and(crate::ks_guard::is_paid_project) {
+        return None;
+    }
+    let topic = match obs.budget_values.as_slice() {
+        [only] => only.pubsub_topic.clone(),
+        _ => None,
+    };
+    // A ceiling the Budgets API cannot take (more than 9 decimals) counts as unknown.
+    let fits = |amount: Amount| amount.to_units_nanos().is_some();
+    if let Some(graduate) = graduate.filter(|g| fits(g.ceiling)) {
+        return Some(PaidBudget::State {
+            amount: graduate.ceiling,
+            currency: graduate.currency.clone(),
+            topic,
+        });
+    }
+    match labels
+        .and_then(Mirrors::parse)
+        .filter(|m| fits(m.ceiling()))
+    {
+        Some(mirrors) => Some(PaidBudget::Mirrors {
+            amount: mirrors.ceiling(),
+            currency: mirrors.currency().to_owned(),
+            topic,
+        }),
+        None => Some(PaidBudget::Unknown {
+            reason: if obs.parsed_state.is_none() {
+                "the kill-switch state cannot be read and the zcd-grad-* mirror labels are \
+                 missing or do not parse"
+                    .to_owned()
+            } else {
+                "the kill-switch state has no ceiling settings and the zcd-grad-* mirror labels \
+                 are missing or do not parse"
+                    .to_owned()
+            },
+        }),
+    }
 }
 
 fn hard_stop_note(spec: &InitSpec) -> String {
@@ -2502,6 +2653,68 @@ pub async fn plan_init(
     store: &dyn PlanStore,
     now: SystemTime,
 ) -> Result<InitPlan, InitError> {
+    let PreparedInit {
+        spec,
+        notes,
+        snapshot,
+    } = prepare_init(ports, request, sources, dist, now).await?;
+    let stored = if spec.changes.is_empty() {
+        None
+    } else {
+        Some(store_plan(
+            &spec.project,
+            PlanBody::Init(Box::new(spec.clone())),
+            snapshot,
+            store,
+            now,
+        )?)
+    };
+    Ok(InitPlan {
+        spec,
+        notes,
+        stored,
+    })
+}
+
+/// What [`prepare_init`] decided, before anything is stored.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedInit {
+    pub(crate) spec: InitSpec,
+    pub(crate) notes: Vec<String>,
+    /// Digest of what was observed (the plan's drift check).
+    pub(crate) snapshot: StateSnapshot,
+}
+
+/// Changes of an init plan that set up a kill switch inside the project itself: its service,
+/// who may invoke it, its level label, the budget topic and its push subscription. A paid
+/// project whose guard runs in the app's old project has none of them (its guard mirrors the
+/// level on the project's labels); only a guard that falls back to running inside the paid
+/// project needs them.
+pub(crate) fn is_in_project_guard_change(change: &InitChange) -> bool {
+    matches!(
+        change,
+        InitChange::CreateKillswitchService { .. }
+            | InitChange::UpdateKillswitchImage { .. }
+            | InitChange::UpdateKillswitchTemplate { .. }
+            | InitChange::CloseKillswitchIngress
+            | InitChange::RemoveKillswitchInvoker { .. }
+            | InitChange::GrantKillswitchInvoker { .. }
+            | InitChange::SetKillswitchLevelLabel { .. }
+            | InitChange::CreateTopic
+            | InitChange::CreatePushSubscription
+            | InitChange::UpdatePushSubscription { .. }
+    )
+}
+
+/// [`plan_init`] without storing: reads the actual state and computes the changes. `zcd
+/// graduate` reuses it for the paid project and the old project's dist bucket.
+pub(crate) async fn prepare_init(
+    ports: InitPorts<'_>,
+    request: &InitRequest,
+    sources: &KillswitchSources,
+    dist: &DistBinary,
+    now: SystemTime,
+) -> Result<PreparedInit, InitError> {
     check_request(request)?;
     let dist_info = dist.info();
     dist_info.check()?;
@@ -2566,6 +2779,9 @@ pub async fn plan_init(
         });
     }
     let (hard_stop, enable_hard_stop) = decide_hard_stop(request, &project, state, now)?;
+    if request.accept_hard_stop.is_some() && obs.project.is_some() {
+        refuse_hard_stop_over_guards(ports, &project).await?;
+    }
     let tripwire_percent = tripwire::wanted_percent(request.tripwire, state);
     let percent = tripwire::effective_percent(tripwire_percent);
     if request.fast_alerts && percent == 0 {
@@ -2586,6 +2802,7 @@ pub async fn plan_init(
         hard_stop,
         tripwire_percent,
         fast_alerts: request.fast_alerts,
+        paid_budget: paid_budget(&obs, state),
         image_tag: target.image_tag.clone(),
         dist: target.dist.clone(),
         changes: Vec::new(),
@@ -2612,22 +2829,26 @@ pub async fn plan_init(
         );
     }
     spec.changes = compute_changes(&spec, &obs, state, enable_hard_stop, &mut notes)?;
-    let stored = if spec.changes.is_empty() {
-        None
-    } else {
-        let snapshot = obs.snapshot().map_err(PlanError::State)?;
-        Some(store_plan(
-            &project,
-            PlanBody::Init(Box::new(spec.clone())),
-            snapshot,
-            store,
-            now,
-        )?)
-    };
-    Ok(InitPlan {
+    // An app's paid project whose guard runs in the old project: no kill switch of its own.
+    // A kill-switch service in the project, or the label of a guard that fell back to running
+    // inside it, means its guard runs there instead.
+    let guard_inside = obs
+        .project
+        .as_ref()
+        .is_some_and(|p| crate::reconcile::graduate::create::guard_in_project(&p.labels));
+    if spec.paid_budget.is_some() && obs.ks.is_none() && !guard_inside {
+        spec.changes
+            .retain(|change| !is_in_project_guard_change(change));
+        notes.push(format!(
+            "{project} is an app's paid project: its guard runs in the app's old project, so \
+             zcd init sets up no kill-switch service, budget topic or push subscription here"
+        ));
+    }
+    let snapshot = obs.snapshot().map_err(PlanError::State)?;
+    Ok(PreparedInit {
         spec,
         notes,
-        stored,
+        snapshot,
     })
 }
 
@@ -3014,9 +3235,21 @@ fn compute_changes(
             }
         }
     }
-    match obs.budget_values.as_slice() {
-        [] => changes.push(InitChange::CreateBudget),
-        [budget] => {
+    match (&spec.paid_budget, obs.budget_values.as_slice()) {
+        (Some(PaidBudget::Unknown { reason }), _) => notes.push(format!(
+            "error: {project} is an app's paid project, but its ceiling is unknown ({reason}); \
+             the budget step is skipped and budget `{}` is left as it is. Run `zcd graduate \
+             --stage create` to set it again",
+            budget_display_name(project)
+        )),
+        (Some(_), []) => notes.push(format!(
+            "error: {project} is an app's paid project and has no budget `{}`; the budget step \
+             is skipped (its budget notifies the guard of the paid project, which zcd init does \
+             not set up). Run `zcd graduate --stage create` to make it again",
+            budget_display_name(project)
+        )),
+        (None, []) => changes.push(InitChange::CreateBudget),
+        (_, [budget]) => {
             let differences = budget_differences(budget, &budget_spec(spec, obs.number()));
             if !differences.is_empty() {
                 changes.push(InitChange::UpdateBudget {
@@ -3025,7 +3258,7 @@ fn compute_changes(
                 });
             }
         }
-        many => {
+        (_, many) => {
             return Err(InitError::SeveralBudgets {
                 name: budget_display_name(project),
                 budgets: many.iter().map(|b| b.name.0.clone()).collect(),
@@ -3145,6 +3378,10 @@ pub fn killswitch_summary(
         cpu_idle: Some(true),
         service_account: Some(sa(project, SA_KILLSWITCH).email()),
         env: killswitch_env(number),
+        vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -3266,6 +3503,28 @@ pub(crate) fn template_differences(
         };
         out.push(format!("env {} → {}", env(&live.env), env(&wanted.env)));
     }
+    let containers = |summary: &TemplateSummary| -> Vec<String> {
+        summary
+            .sidecars
+            .iter()
+            .chain(&summary.unexpected_containers)
+            .cloned()
+            .collect()
+    };
+    if containers(live) != containers(wanted) {
+        let text = |names: Vec<String>| {
+            if names.is_empty() {
+                "<none>".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        out.push(format!(
+            "other containers {} → {}",
+            text(containers(live)),
+            text(containers(wanted))
+        ));
+    }
     out
 }
 
@@ -3360,7 +3619,30 @@ fn subscription_patch(
 
 /// The budget as zcd wants it. Without a known project number (new project) the filter
 /// is empty here; the executor builds it again once the number exists.
-fn budget_spec(spec: &InitSpec, number: Option<ProjectNumber>) -> BudgetSpec {
+pub(crate) fn budget_spec(spec: &InitSpec, number: Option<ProjectNumber>) -> BudgetSpec {
+    // A paid project: the ceiling, its e-mail thresholds and the guard's topic as they are.
+    if let Some((amount, currency, topic)) = spec.paid_budget.as_ref().and_then(PaidBudget::ceiling)
+    {
+        // `paid_budget` keeps only ceilings that fit.
+        let (units, nanos) = amount.to_units_nanos().unwrap_or_default();
+        return BudgetSpec {
+            display_name: budget_display_name(&spec.project),
+            amount: Money {
+                currency_code: currency.to_owned(),
+                units,
+                nanos,
+            },
+            projects: number.into_iter().collect(),
+            threshold_percents: PAID_BUDGET_THRESHOLDS.to_vec(),
+            credit_types: CreditTypesTreatment::IncludeSpecified(
+                ZCD_BUDGET_CREDIT_TYPES
+                    .iter()
+                    .map(|t| (*t).to_owned())
+                    .collect(),
+            ),
+            pubsub_topic: topic.map(str::to_owned),
+        };
+    }
     BudgetSpec {
         display_name: budget_display_name(&spec.project),
         amount: Money {
@@ -3385,7 +3667,7 @@ fn money_text(money: &Money) -> String {
 }
 
 /// Human-readable differences between a zcd budget and the wanted spec (empty = up to date).
-fn budget_differences(existing: &Budget, wanted: &BudgetSpec) -> Vec<String> {
+pub(crate) fn budget_differences(existing: &Budget, wanted: &BudgetSpec) -> Vec<String> {
     let mut out = Vec::new();
     match &existing.amount {
         Some(amount) if amount == &wanted.amount => {}
@@ -3445,5 +3727,5 @@ fn budget_differences(existing: &Budget, wanted: &BudgetSpec) -> Vec<String> {
 mod apply;
 pub mod tripwire;
 
-pub(crate) use apply::names_new_account;
 pub use apply::{InitApplied, apply_init};
+pub(crate) use apply::{check_plan, execute_changes, names_new_account};

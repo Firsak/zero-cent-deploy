@@ -54,6 +54,14 @@ pub fn billing_account(id: &str) -> String {
     format!("{MARK}-{last}")
 }
 
+/// Whether `id` is a full billing account ID, `XXXXXX-XXXXXX-XXXXXX` with hexadecimal `X` in
+/// any letter case (also with the `billingAccounts/` prefix).
+#[must_use]
+pub fn is_billing_account_id(id: &str) -> bool {
+    let id = id.strip_prefix(BILLING_PREFIX).unwrap_or(id);
+    is_billing_shape(&id.chars().collect::<Vec<_>>())
+}
+
 /// Billing account IDs masked, comma-separated (an error that lists several).
 #[must_use]
 pub fn billing_accounts(ids: &[String]) -> String {

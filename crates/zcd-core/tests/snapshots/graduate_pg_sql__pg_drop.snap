@@ -1,0 +1,57 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: drop the maintenance schema and its triggers
+BEGIN;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5s';
+DO $zcd$
+DECLARE
+  fn text;
+  foreign_objects bigint;
+BEGIN
+  IF to_regnamespace('zcd_maintenance') IS NULL THEN
+    RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'drop-done', 'dropped', false);
+    RETURN;
+  END IF;
+  SELECT coalesce((
+        SELECT CASE encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex')
+                 WHEN '52ea38caf6981b626180ebb0f2197b40097ef8259edfc6fe02d9eba6283597ee' THEN 'on'
+                 WHEN '320b2a06125159fbebb4bc53f52697095d51a37f141de2189f4b78f45ad38ad7' THEN 'off'
+                 ELSE 'other' END
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'zcd_maintenance' AND p.proname = 'block' AND p.pronargs = 0),
+        'absent') INTO fn;
+  IF fn NOT IN ('off', 'absent') THEN
+    RAISE EXCEPTION 'zcd-pg refused: the maintenance function is %, not off: turn maintenance mode off first', fn;
+  END IF;
+  SELECT coalesce((
+        SELECT (SELECT count(*) FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid)
+             + (SELECT count(*) FROM pg_catalog.pg_type t WHERE t.typnamespace = n.oid)
+             + (SELECT count(*) FROM pg_catalog.pg_proc p
+                 WHERE p.pronamespace = n.oid AND NOT (p.proname = 'block' AND p.pronargs = 0))
+             + (SELECT count(*) FROM pg_catalog.pg_trigger tg
+                  JOIN pg_catalog.pg_proc p ON p.oid = tg.tgfoid
+                 WHERE p.pronamespace = n.oid AND tg.tgname <> 'zcd_maintenance_block')
+          FROM pg_catalog.pg_namespace n WHERE n.nspname = 'zcd_maintenance'), 0) INTO foreign_objects;
+  IF foreign_objects > 0 THEN
+    RAISE EXCEPTION 'zcd-pg refused: schema zcd_maintenance holds % objects zcd did not create', foreign_objects;
+  END IF;
+  BEGIN
+    DROP SCHEMA zcd_maintenance CASCADE;
+  EXCEPTION
+    WHEN lock_not_available OR query_canceled OR deadlock_detected THEN
+      RAISE EXCEPTION 'zcd-pg busy: %', SQLERRM;
+  END;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'drop-done', 'dropped', true);
+END $zcd$;
+COMMIT;

@@ -411,3 +411,97 @@ async fn a_tripwire_trip_is_named_on_the_kill_switch_panel_and_marked_on_the_cha
         "{spend}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_paid_projects_panel_shows_ceiling_spend_forecast_cap_and_alert() {
+    use zcd_core::ks_state::{
+        Amount, CeilingAlert, GraduateState, HardStop, HardStopMode, KsState, OnCeiling, Timestamp,
+        state_object,
+    };
+    use zcd_testkit::FakeProjects;
+    use zcd_testkit::inventory::{ISOLATED, ISOLATED_NUMBER, project_id};
+    let mut world = World::sample();
+    // No paid project: the panel says so.
+    let app_before = app(FakeBackend::new(World::sample()));
+    let (status, body, _) = page(&app_before, "/panel/overview/paid").await;
+    assert_eq!(status, 200);
+    assert_contains(&body, &["No paid project."]);
+
+    let paid = project_id(ISOLATED);
+    let mut isolated = world.inventory.projects.project(&paid).expect("isolated");
+    isolated.labels.insert("zcd-graduate".into(), "shop".into());
+    let shared = world
+        .inventory
+        .projects
+        .project(&project_id(SHARED))
+        .expect("shared");
+    world.inventory.projects = FakeProjects::new()
+        .with_project(shared)
+        .with_project(isolated);
+    let ts = |text: &str| Timestamp::parse(text).expect("timestamp");
+    let state = KsState::fresh_graduate(
+        HardStop {
+            mode: HardStopMode::Off,
+            consented_by: None,
+            consented_at: None,
+            project_id: ISOLATED.into(),
+        },
+        GraduateState {
+            app: "shop".into(),
+            ceiling: "20".parse().expect("ceiling"),
+            currency: "EUR".into(),
+            fixed_monthly: Amount::ZERO,
+            on_ceiling: OnCeiling::Alert,
+            budget_id: "b2".into(),
+            prices_sha256: "ab".repeat(32),
+            ceiling_alert: Some(CeilingAlert {
+                interval: ts("2026-11-01T07:00:00Z"),
+                cost: "21".parse().expect("cost"),
+                at: ts("2026-11-11T10:00:00Z"),
+            }),
+        },
+    );
+    world.inventory.objects.put(
+        &state_object(ISOLATED_NUMBER),
+        &state.to_canonical_bytes().expect("state"),
+    );
+    // Its Cloud SQL instance, its disk 90 % full: the dashboard reads it like `zcd audit`.
+    world.cloudsql = zcd_testkit::FakeCloudSql::new().with_instance(
+        zcd_core::ports::SqlInstance {
+            name: zcd_core::ports::SqlInstanceName {
+                project: paid.clone(),
+                instance: "zcd-shop".into(),
+            },
+            state: zcd_core::ports::SqlInstanceState::Runnable,
+            connection_name: format!("{ISOLATED}:europe-west1:zcd-shop"),
+            database_version: "POSTGRES_17".into(),
+            tier: "db-f1-micro".into(),
+            disk_kind: zcd_core::ports::SqlDiskKind::Hdd,
+            disk_gb: 10,
+            disk_used_bytes: Some(9 * 1024 * 1024 * 1024),
+            service_account_email: "p1@gcp-sa-cloud-sql.iam.gserviceaccount.com".into(),
+            deletion_protection: true,
+            backups: false,
+            storage_auto_resize: false,
+        },
+        &["app"],
+    );
+    let app = app(FakeBackend::new(world));
+    let (status, findings, _) = page(&app, WARNINGS[0]).await;
+    assert_eq!(status, 200);
+    assert_contains(
+        &findings,
+        &["<code>cloud-sql-disk</code>", "the disk is 90% full"],
+    );
+    let (status, body, _) = page(&app, "/panel/overview/paid").await;
+    assert_eq!(status, 200);
+    assert_contains(
+        &body,
+        &[
+            "<th>Ceiling</th><th>Spent</th><th>Forecast</th><th>Spend cap</th><th>Move</th>",
+            &format!("<td>{ISOLATED}</td><td>shop</td><td>20.00 EUR (alert)</td>"),
+            "ceiling reached (21.00 EUR at 2026-11-11T10:00:00Z)",
+            "<td>none</td>",
+        ],
+    );
+}

@@ -206,6 +206,19 @@ impl PubSubApi for PubSubRest {
             }),
         }
     }
+
+    async fn delete_topic(&self, name: &TopicName) -> Result<(), PortError> {
+        let _: Value = self.client.delete(self.url(&topic_path(name)?)?).await?;
+        Ok(())
+    }
+
+    async fn delete_subscription(&self, name: &SubscriptionName) -> Result<(), PortError> {
+        let _: Value = self
+            .client
+            .delete(self.url(&subscription_path(name)?)?)
+            .await?;
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]

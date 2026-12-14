@@ -108,12 +108,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     BACKUP_CLOCK_SKEW, BACKUP_SCHEMA, BackupFile, BackupOrigin, DnsBackup, DnsBackups, DnsChange,
-    DnsPlan, ExistingRecord, RecordData, address_changes, address_records_after, backup_file_name,
-    backup_name_matches, backup_object, backup_prefix, caa_candidates, caa_changes,
-    check_backup_domain, is_address, is_backup_file_name, kind_text, normalize_name,
-    points_to_firebase, pre_firebase_backup, rollback_changes, txt_changes,
+    DnsPlan, ExistingRecord, RecordData, address_changes_moving, address_records_after,
+    backup_file_name, backup_name_matches, backup_object, backup_prefix, caa_candidates,
+    caa_changes, check_backup_domain, is_address, is_backup_file_name, kind_text,
+    moved_away_records, normalize_name, points_to_any_site, points_to_firebase,
+    pre_firebase_backup, rollback_changes, txt_changes,
 };
-use crate::ks_guard::Verdict;
+use crate::ks_guard::{MirrorSource, Verdict};
 use crate::ks_state::state_bucket;
 use crate::plan::{
     ApplyError, CurrentState, PlanBody, PlanError, PlanId, PlanStore, StateError, StateSnapshot,
@@ -123,6 +124,9 @@ use crate::ports::{
     CustomDomain, DnsApi, DnsRecordKind, HostingApi, PortError, ProjectId, ProjectNumber,
     ProjectsApi, RequiredDnsRecord, RunApi, SiteId, StateStore, WritePrecondition, ZoneId,
 };
+use crate::reconcile::graduate::Direction;
+use crate::reconcile::graduate::labels::LABEL_GRADUATE;
+use crate::reconcile::graduate::progress::{Pointer, parse_progress, progress_location};
 use crate::reconcile::route::{
     RouteError, SiteChoice, SiteRole, default_domain_site, guarded_state, read_project, republish,
     resolve_site,
@@ -1053,6 +1057,22 @@ struct FirebaseSide {
     /// Every site of the project the domain is bound to, sorted (the plan digest: a binding
     /// made elsewhere between plan and apply makes the plan stale).
     bound_on: Vec<String>,
+    /// The warning of a paid project whose spend reached its ceiling this month (alert mode).
+    ceiling_alert: Option<String>,
+    /// `--apply-dns` and `--cutover` in a paid project an app is moving into
+    /// ([`observe_move`]): the project it leaves and where the domain is still bound there.
+    moving: Option<Moving>,
+}
+
+/// The project an app is leaving for this (paid) project, as its move records it: a CNAME to one
+/// of its sites is the app's own old record ([`address_changes_moving`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Moving {
+    from_project: ProjectId,
+    /// Every Hosting site of `from_project`, sorted.
+    sites: Vec<String>,
+    /// The sites of `from_project` the domain is still bound to, sorted.
+    bound_on: Vec<String>,
 }
 
 impl FirebaseSide {
@@ -1085,6 +1105,8 @@ impl FirebaseSide {
 async fn observe_firebase(
     ports: DomainPorts<'_>,
     request: &DomainRequest,
+    now: SystemTime,
+    read_move: bool,
 ) -> Result<FirebaseSide, DomainError> {
     if let Some(site) = default_domain_site(&request.domain) {
         return Err(DomainError::DefaultDomain {
@@ -1093,12 +1115,15 @@ async fn observe_firebase(
         });
     }
     let project = read_project(ports.projects, &request.project).await?;
-    let verdict = guarded_state(ports.objects, ports.run, &request.project, project.number)
-        .await
-        .0;
+    let mirror = MirrorSource::of(&project.labels, ports.run, ports.projects);
+    let (verdict, state) =
+        guarded_state(ports.objects, mirror, &request.project, project.number).await;
     if verdict != Verdict::Clear {
         return Err(DomainError::Guard(verdict));
     }
+    let ceiling_alert = state
+        .as_ref()
+        .and_then(|state| crate::audit::ceiling_alert_note(state, now));
     let site = resolve_site(
         ports.hosting,
         &request.project,
@@ -1143,10 +1168,143 @@ async fn observe_firebase(
         bound_on.push(site.id.0.clone());
     }
     bound_on.sort();
+    let moving = if !read_move {
+        None
+    } else if project.labels.contains_key(LABEL_GRADUATE) {
+        observe_move(ports, request, project.number).await?
+    } else {
+        observe_abort(ports, request, project.number).await?
+    };
     Ok(FirebaseSide {
         number: project.number,
         site,
         existing,
+        bound_on,
+        ceiling_alert,
+        moving,
+    })
+}
+
+/// The move of the app into `request.project`, when its progress object (in the project's state
+/// bucket) records one: the zero-cost project it leaves, that project's sites, and those the
+/// domain is still bound to. A progress object zcd cannot read fails closed.
+async fn observe_move(
+    ports: DomainPorts<'_>,
+    request: &DomainRequest,
+    number: ProjectNumber,
+) -> Result<Option<Moving>, DomainError> {
+    let at = progress_location(number);
+    let Some(stored) = ports
+        .objects
+        .read(&at)
+        .await
+        .map_err(read(format!("gs://{}/{}", at.bucket, at.object)))?
+    else {
+        return Ok(None);
+    };
+    let progress = parse_progress(&at, &stored.bytes)?;
+    if progress.to_project != request.project || progress.direction != Direction::Up {
+        return Ok(None);
+    }
+    moving_from(ports, request, progress.from_project)
+        .await
+        .map(Some)
+}
+
+/// The move out of `request.project` (a zero-cost project) that an abort is taking back, when a
+/// pointer in its state bucket names a paid project whose progress object records that abort:
+/// the domain comes back here from that project, and a CNAME to one of its sites is the app's own
+/// record. A pointer or progress object zcd cannot read counts as no abort (a CNAME elsewhere
+/// then stays foreign).
+async fn observe_abort(
+    ports: DomainPorts<'_>,
+    request: &DomainRequest,
+    number: ProjectNumber,
+) -> Result<Option<Moving>, DomainError> {
+    let bucket = state_bucket(number);
+    let pointers = ports
+        .objects
+        .list(&bucket, "graduate/")
+        .await
+        .map_err(read(format!("gs://{bucket}/graduate/")))?;
+    for at in pointers {
+        let Some(stored) = ports
+            .objects
+            .read(&at)
+            .await
+            .map_err(read(format!("gs://{}/{}", at.bucket, at.object)))?
+        else {
+            continue;
+        };
+        let Ok(pointer) = serde_json::from_slice::<Pointer>(&stored.bytes) else {
+            continue;
+        };
+        let Some(paid) = ports
+            .projects
+            .get_project(&pointer.to_project)
+            .await
+            .map_err(read(format!("project {}", pointer.to_project)))?
+        else {
+            continue;
+        };
+        let progress_at = progress_location(paid.number);
+        let Some(stored) = ports
+            .objects
+            .read(&progress_at)
+            .await
+            .map_err(read(format!(
+                "gs://{}/{}",
+                progress_at.bucket, progress_at.object
+            )))?
+        else {
+            continue;
+        };
+        let Ok(progress) = parse_progress(&progress_at, &stored.bytes) else {
+            continue;
+        };
+        if progress.from_project == request.project
+            && progress.direction == Direction::Up
+            && progress.aborting()
+        {
+            return moving_from(ports, request, pointer.to_project)
+                .await
+                .map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// The sites of `from` (the project the domain leaves) and those it is still bound to there.
+async fn moving_from(
+    ports: DomainPorts<'_>,
+    request: &DomainRequest,
+    from: ProjectId,
+) -> Result<Moving, DomainError> {
+    let mut sites = Vec::new();
+    let mut bound_on = Vec::new();
+    for site in ports
+        .hosting
+        .list_sites(&from)
+        .await
+        .map_err(read(format!("the Hosting sites of {from}")))?
+    {
+        let bound = ports
+            .hosting
+            .list_custom_domains(&from, &site.id)
+            .await
+            .map_err(read(format!("the custom domains of site {}", site.id.0)))?
+            .iter()
+            .any(|found| !found.is_deleted() && normalize_name(&found.domain) == request.domain);
+        if bound {
+            bound_on.push(site.id.0.clone());
+        }
+        sites.push(site.id.0);
+    }
+    sites.sort();
+    bound_on.sort();
+    Ok(Moving {
+        from_project: from,
+        sites,
         bound_on,
     })
 }
@@ -1218,6 +1376,10 @@ struct Digest<'a> {
     zone: Option<&'a str>,
     records: &'a [ExistingRecord],
     restores: Option<u64>,
+    /// The move into this project; left out when there is none, so other digests stay as they
+    /// were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moving: Option<&'a Moving>,
 }
 
 /// `(name, type, value)` of `records`, sorted, for the digest.
@@ -1266,6 +1428,7 @@ impl Observed {
             zone: self.zone.as_ref().map(|zone| zone.0.as_str()),
             records: &self.records,
             restores: self.backup.as_ref().map(|b| b.taken_at),
+            moving: side.and_then(|f| f.moving.as_ref()),
         })
     }
 }
@@ -1285,7 +1448,7 @@ async fn observe(
     if request.action == DomainAction::Print {
         // The default mode reads Google Cloud only.
         return Ok(Observed {
-            firebase: Some(observe_firebase(ports, request).await?),
+            firebase: Some(observe_firebase(ports, request, now, false).await?),
             zone: None,
             names: Vec::new(),
             records: Vec::new(),
@@ -1303,7 +1466,7 @@ async fn observe(
     let firebase = if rollback {
         None
     } else {
-        Some(observe_firebase(ports, request).await?)
+        Some(observe_firebase(ports, request, now, true).await?)
     };
     let zone = dns
         .find_zone(domain)
@@ -1522,9 +1685,33 @@ fn decide(request: &DomainRequest, obs: &Observed) -> Decision {
                     address_names.push(want.name.clone());
                 }
             }
+            // While the app moves here, a CNAME to a site of the project it leaves is its own old
+            // record: replaced like Firebase's, without `--cutover`.
+            let moved_from: Vec<String> = side
+                .moving
+                .as_ref()
+                .map(|moving| moving.sites.clone())
+                .unwrap_or_default();
+            let current: Vec<RecordData> = obs
+                .records
+                .iter()
+                .map(|r| r.record.clone())
+                .filter(|r| &r.name == domain)
+                .collect();
+            // The domain serves from the old site with its certificate: the new site takes the
+            // traffic only once Firebase has checked the records it asked for, and asks for a
+            // certificate TXT record only when it needs one (verified live, with and without).
+            let moving_live = points_to_any_site(&current, &moved_from);
             let mut address = DnsPlan::default();
             for name in &address_names {
-                let plan = address_changes(name, &side.site.id.0, &obs.records, &wanted, cutover);
+                let plan = address_changes_moving(
+                    name,
+                    &side.site.id.0,
+                    &moved_from,
+                    &obs.records,
+                    &wanted,
+                    cutover,
+                );
                 address.changes.extend(plan.changes);
                 address.held_back.extend(plan.held_back);
             }
@@ -1538,7 +1725,7 @@ fn decide(request: &DomainRequest, obs: &Observed) -> Decision {
             let acme_known = side
                 .live()
                 .is_some_and(|live| certificate_record_listed(domain, live));
-            if !acme_known && !address.changes.is_empty() {
+            if !acme_known && !address.changes.is_empty() && !moving_live {
                 address.held_back.push(format!(
                     "{domain}: the A, AAAA and CNAME changes wait, because Firebase has not \
                      listed the certificate's TXT record {acme} yet (certificate {cert_state}); \
@@ -1572,6 +1759,58 @@ fn decide(request: &DomainRequest, obs: &Observed) -> Decision {
             writes.extend(dns_steps(caa));
             let after = address_records_after(domain, &obs.records, &address.changes);
             writes.extend(dns_steps(address.changes));
+            if let Some(moving) = &side.moving {
+                if moving_live {
+                    notes.push(format!(
+                        "{domain} moves here from project {}: zcd writes only the records \
+                         Firebase asks for, and the old site serves the domain until the new one \
+                         takes over",
+                        moving.from_project
+                    ));
+                }
+                // The address records are the new site's: Firebase's own, or exactly the ones
+                // the new custom domain asks for.
+                let asked: Vec<RecordData> = side
+                    .required()
+                    .iter()
+                    .chain(side.present())
+                    .map(RecordData::wanted)
+                    .collect();
+                let asked_address: Vec<&RecordData> = asked
+                    .iter()
+                    .filter(|w| &w.name == domain && is_address(&w.kind))
+                    .collect();
+                let after_address: Vec<&RecordData> =
+                    after.iter().filter(|r| is_address(&r.kind)).collect();
+                let as_asked = !asked_address.is_empty()
+                    && after_address
+                        .iter()
+                        .all(|r| asked_address.iter().any(|w| w.same_record(r)))
+                    && asked_address
+                        .iter()
+                        .all(|w| after_address.iter().any(|r| r.same_record(w)));
+                let serves_new = points_to_firebase(&after, &side.site.id.0) || as_asked;
+                if moving.bound_on.is_empty() && serves_new {
+                    // The old site no longer has the domain: its TXT records zcd wrote go.
+                    let all = obs
+                        .backups
+                        .as_ref()
+                        .map(BackupSet::backups)
+                        .unwrap_or_default();
+                    let zone = obs.zone.as_ref().map_or("", |zone| zone.0.as_str());
+                    let before = pre_firebase_backup(&all, zone);
+                    let gone =
+                        moved_away_records(domain, &moving.sites, &obs.records, &asked, &all, zone);
+                    if before.is_none() {
+                        notes.push(format!(
+                            "no DNS backup of {domain} from before it pointed at Firebase: zcd \
+                             cannot tell which TXT records of the old site it wrote, so it removes \
+                             none; remove an old `hosting-site=` or `_acme-challenge` value by hand"
+                        ));
+                    }
+                    writes.extend(dns_steps(gone));
+                }
+            }
             // A backup only when there is something to back up.
             if !writes.is_empty() {
                 steps.push(DomainStep::Backup {
@@ -1747,9 +1986,14 @@ fn store_decided(
 ) -> Result<DomainPlan, DomainError> {
     let Decision {
         spec,
-        notes,
+        mut notes,
         refreshed,
     } = decide(request, obs);
+    notes.extend(
+        obs.firebase
+            .as_ref()
+            .and_then(|firebase| firebase.ceiling_alert.clone()),
+    );
     if spec
         .steps
         .iter()
@@ -1875,7 +2119,8 @@ pub async fn apply_domain(
     if request.action != DomainAction::Rollback {
         // The kill switch first: a trip since the plan is exit 20, not "drift".
         let project = read_project(ports.projects, &request.project).await?;
-        let verdict = guarded_state(ports.objects, ports.run, &request.project, project.number)
+        let mirror = MirrorSource::of(&project.labels, ports.run, ports.projects);
+        let verdict = guarded_state(ports.objects, mirror, &request.project, project.number)
             .await
             .0;
         if verdict != Verdict::Clear {
@@ -1898,9 +2143,16 @@ pub async fn apply_domain(
         Some(set) => copy_bucket_backups(ports.backups, &spec.domain, set)?,
         None => None,
     };
+    let ceiling_alert = obs
+        .firebase
+        .as_ref()
+        .and_then(|firebase| firebase.ceiling_alert.clone());
     let mut executor = Executor::new(ports, spec, now, obs.local_backups, obs.backups)?;
     executor.out.done.extend(copied);
-    let result = executor.run().await;
+    let result = executor.run().await.map(|mut applied| {
+        applied.warnings.extend(ceiling_alert);
+        applied
+    });
     store.remove(id).map_err(ApplyError::Store)?;
     result
 }

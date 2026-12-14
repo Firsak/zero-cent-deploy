@@ -41,8 +41,9 @@ use zcd_core::dockerize::Generated;
 use zcd_core::manifest::Manifest;
 use zcd_core::plan::{PLAN_TTL_SECS, PlanBody, PlanId, PlanStore, StoredPlan, load_plan};
 use zcd_core::ports::{
-    AppImageBuilder, ArApi, ComputeApi, FirestoreApi, HttpProbe, IamApi, ImageBuilder, LocalSmoke,
-    PortError, ProjectId, ProjectsApi, RunApi, SecretValue, SecretsApi, StateStore,
+    AppImageBuilder, ArApi, BillingApi, BudgetsApi, ComputeApi, FirestoreApi, HttpProbe, IamApi,
+    ImageBuilder, LocalSmoke, PortError, ProjectId, ProjectsApi, RunApi, SecretValue, SecretsApi,
+    StateStore,
 };
 use zcd_core::preview::{MIN_PASSWORD_CHARS, PREVIEW_USER, PasswordSource};
 use zcd_core::reconcile::Pause;
@@ -54,8 +55,8 @@ use zcd_core::redact;
 use zcd_core::store::DirRepo;
 use zcd_ext::ReqwestProbe;
 use zcd_gcp::{
-    ArRest, ComputeRest, CredentialsEnv, FirestoreRest, GcpClient, IamRest, NetworkPolicy,
-    ProjectsRest, RunRest, SecretsRest, StorageRest, TokenChain,
+    ArRest, BillingRest, BudgetsRest, ComputeRest, CredentialsEnv, FirestoreRest, GcpClient,
+    IamRest, NetworkPolicy, ProjectsRest, RunRest, SecretsRest, StorageRest, TokenChain,
 };
 
 use crate::commands::apply::ApplyFailure;
@@ -336,6 +337,13 @@ pub struct CliAudit {
     local: LocalFacts,
 }
 
+impl CliAudit {
+    /// The audit over `apis` with the local facts of the app repository.
+    pub fn new(apis: audit_cmd::Apis, local: LocalFacts) -> Self {
+        Self { apis, local }
+    }
+}
+
 #[async_trait]
 impl EmbeddedAudit for CliAudit {
     async fn audit(
@@ -402,6 +410,8 @@ pub struct DeployApis {
     pub iam: Arc<dyn IamApi>,
     pub firestore: Arc<dyn FirestoreApi>,
     pub compute: Arc<dyn ComputeApi>,
+    pub billing: Arc<dyn BillingApi>,
+    pub budgets: Arc<dyn BudgetsApi>,
     pub passwords: Arc<dyn PasswordSource>,
     pub smoke: Arc<dyn LocalSmoke>,
     pub probe: Arc<dyn HttpProbe>,
@@ -426,6 +436,8 @@ impl DeployApis {
             iam: &*self.iam,
             firestore: &*self.firestore,
             compute: &*self.compute,
+            billing: &*self.billing,
+            budgets: &*self.budgets,
             passwords: &*self.passwords,
             smoke: &*self.smoke,
             probe: &*self.probe,
@@ -479,6 +491,8 @@ fn google_apis_with(
         secrets: Arc::new(SecretsRest::new(client.clone())),
         iam: Arc::new(IamRest::new(client.clone())),
         firestore: Arc::new(FirestoreRest::new(client.clone())),
+        billing: Arc::new(BillingRest::new(client.clone())),
+        budgets: Arc::new(BudgetsRest::new(client.clone())),
         compute: Arc::new(ComputeRest::new(client)?),
         passwords: Arc::new(OsPasswords),
         smoke: Arc::new(DockerSmoke::new("docker", probe.clone())),
@@ -490,6 +504,22 @@ fn google_apis_with(
     })
 }
 
+/// Prints the warnings of zcd.toml (settings it ignores) to stderr before the deploy starts.
+fn warn_manifest(manifest: &Manifest) {
+    for line in manifest_warnings(manifest) {
+        crate::note(line);
+    }
+}
+
+/// The warning lines of zcd.toml: settings a deploy ignores.
+pub fn manifest_warnings(manifest: &Manifest) -> Vec<String> {
+    manifest
+        .warnings()
+        .iter()
+        .map(|warning| format!("warning: {MANIFEST_FILE}: {warning}"))
+        .collect()
+}
+
 /// Reads and validates `zcd.toml` of the repository.
 pub fn read_manifest(repo: &dyn RepoFiles) -> Result<Manifest, String> {
     let path = RepoPath::parse(MANIFEST_FILE).map_err(|err| err.to_string())?;
@@ -498,7 +528,7 @@ pub fn read_manifest(repo: &dyn RepoFiles) -> Result<Manifest, String> {
         .map_err(|err| err.to_string())?
         .ok_or_else(|| {
             format!(
-                "no {MANIFEST_FILE} in {}; zcd deploy needs the app manifest (see `zcd schema`)",
+                "no {MANIFEST_FILE} in {}; zcd needs the app manifest (see `zcd schema`)",
                 repo.id()
             )
         })?;
@@ -738,6 +768,7 @@ pub fn main(args: DeployArgs) -> ExitCode {
         Ok(project) => project,
         Err(err) => return crate::fail(err),
     };
+    warn_manifest(&manifest);
     let env = |name: &str| std::env::var(name).ok();
     let (caller, trigger, commit, no_cache) = run_context(
         &args,
@@ -838,6 +869,7 @@ pub async fn apply(
             "Fix that, then run the same `zcd apply` again.",
         )?;
     }
+    warn_manifest(&spec.manifest);
     let repo = DirRepo::open(&spec.repo).map_err(|err| err.to_string())?;
     let apis = google_apis(network, &plan.project, repo)?;
     let reports = apply_deploy(apis.ports(), store, id, target, SystemTime::now())
@@ -859,6 +891,24 @@ mod tests {
     use zcd_testkit::MemoryRepo;
 
     use super::*;
+
+    #[test]
+    fn manifest_warnings_name_the_ignored_run_settings() {
+        let plain = manifest(None);
+        assert!(manifest_warnings(&plain).is_empty());
+        let graduated = Manifest::from_toml_str(
+            "schema = 1\nname = \"shop\"\nrecipe = \"static\"\nisolated = true\n\n[run]\n\
+             cpu = 2\nmemory = \"1Gi\"\n\n[graduate]\nceiling = 20\n",
+        )
+        .expect("manifest");
+        assert_eq!(
+            manifest_warnings(&graduated),
+            [
+                "warning: zcd.toml: run.cpu: ignored with [graduate]; graduate.cpu sets it",
+                "warning: zcd.toml: run.memory: ignored with [graduate]; graduate.memory sets it",
+            ]
+        );
+    }
 
     fn manifest(project: Option<&str>) -> Manifest {
         let line = project

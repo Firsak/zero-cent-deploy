@@ -305,6 +305,74 @@ pub struct Snapshot {
     /// e2-micro VMs and pd-standard disks of the other zcd projects on this project's billing
     /// account (the free e2-micro and the free 30 GB are per billing account).
     pub account_compute: Observed<crate::reconcile::postgres::AccountCompute>,
+    /// The moves of apps to paid projects this project takes part in, and what a paid project's
+    /// rules read (not read in the CI profile).
+    pub graduate: Observed<GraduateView>,
+    /// Cloud Run free-tier use of the project over the last 30 days (`ready-to-graduate`).
+    pub free_tier_use: Observed<FreeTierUse>,
+}
+
+/// What the audit read about moves to paid projects.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GraduateView {
+    /// The progress object of each move the project takes part in, by app: in a paid project
+    /// its own; in a zero-cost project those of the apps with a guard, a move label or
+    /// maintenance mode here. `Ok(None)`: no move recorded; `Err`: unreadable (why).
+    pub moves:
+        BTreeMap<String, Result<Option<crate::reconcile::graduate::progress::Progress>, String>>,
+    /// In a zero-cost project: the guards (`zcd-ks-<app>`) among its services, with the
+    /// successful requests each answered over 26 h.
+    pub guards: Vec<GuardView>,
+    /// In a paid project (label `zcd-graduate`): what its own rules read.
+    pub paid: Option<PaidView>,
+}
+
+/// A guard service and its heartbeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardView {
+    /// The app whose paid project it guards.
+    pub app: String,
+    pub service: crate::ports::ServiceName,
+    /// Successful requests over 26 h.
+    pub heartbeat: Observed<u64>,
+}
+
+/// What the rules of a paid project read besides the shared snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaidView {
+    /// The app (label `zcd-graduate`).
+    pub app: String,
+    /// The prices object (`None`: missing; `Some(Err)`: does not parse, why).
+    pub prices:
+        Observed<Option<Result<crate::reconcile::graduate::prices::GraduatePrices, String>>>,
+    /// The spend-cap budget and its cap (`None`: no spend-cap budget).
+    pub spend_cap: Observed<Option<(Budget, Option<crate::ports::SpendCap>)>>,
+    /// The guard in the zero-cost project of the move: its service (`None`: missing) with its
+    /// heartbeat, and the labels of that project; `NotApplicable` without a recorded move.
+    pub guard: Observed<ExternalGuard>,
+    /// The app's Cloud SQL instance (`None`: none).
+    pub cloud_sql: Observed<Option<crate::ports::SqlInstance>>,
+}
+
+/// The guard of a paid project in the zero-cost project the app came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalGuard {
+    pub project: ProjectId,
+    /// Labels of that project (`zcd-hard-stop`).
+    pub project_labels: Observed<crate::ports::Labels>,
+    /// `None`: the guard service does not exist.
+    pub service: Option<Service>,
+    pub heartbeat: Observed<u64>,
+}
+
+/// Cloud Run free-tier meters of the project over 30 days, rounded up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FreeTierUse {
+    pub requests: u64,
+    pub vcpu_seconds: u64,
+    pub gib_seconds: u64,
+    /// Bytes Hosting sent over the last 7 days.
+    pub hosting_bytes_week: u64,
 }
 
 /// The zcd network (`zcd-net`) and the project's Cloud Routers, as the audit saw them.

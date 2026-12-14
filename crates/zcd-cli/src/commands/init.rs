@@ -23,8 +23,8 @@ use zcd_core::killswitch_image::{KillswitchSources, image_ref};
 use zcd_core::plan::{PLAN_TTL_SECS, PlanStore};
 use zcd_core::ports::{
     AlertingApi, ArApi, BillingApi, BucketsApi, BudgetsApi, FirebaseApi, IamApi, ImageBuilder,
-    LoggingApi, PortError, ProjectId, ProjectsApi, PubSubApi, RunApi, ServiceUsageApi, StateStore,
-    TokenSource,
+    LoggingApi, PortError, ProjectId, ProjectsApi, PubSubApi, QuotaRoutes, QuotaRouting, RunApi,
+    ServiceUsageApi, StateStore, TokenSource,
 };
 use zcd_core::reconcile::Pause;
 use zcd_core::reconcile::init::{
@@ -98,6 +98,14 @@ impl QuotaScope for ClientQuota {
     fn use_project(&self, project: &ProjectId) {
         self.0
             .set_quota_project(QuotaProject::Project(project.clone()));
+    }
+}
+
+/// The quota project per target project, for commands that work in two projects (`zcd
+/// graduate`): every adapter over the client follows the routes.
+impl QuotaRouting for ClientQuota {
+    fn route(&self, routes: &QuotaRoutes) {
+        self.0.set_quota_routes(Some(routes.clone()));
     }
 }
 

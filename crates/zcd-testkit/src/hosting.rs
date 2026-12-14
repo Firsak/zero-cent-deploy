@@ -20,6 +20,8 @@
 //! ([`FakeHosting::simulate_custom_domain_delete`]): get still returns it, with `deleted_at` and
 //! `purge_at` next to its old states and records; list leaves it out; a create of the same name
 //! replaces it with a fresh domain, as seen live (a create over a live domain is refused).
+//! [`HostingApi::delete_custom_domain`] deletes one the same way (the delete time is the next
+//! custom-domain sequence number); deleting one that is not bound is no error.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -73,6 +75,11 @@ pub enum HostingCall {
     ListCustomDomains {
         project: ProjectId,
         site: SiteId,
+    },
+    DeleteCustomDomain {
+        project: ProjectId,
+        site: SiteId,
+        domain: String,
     },
 }
 
@@ -625,6 +632,37 @@ impl HostingApi for FakeHosting {
             .filter(|((owner, _), domain)| owner == site && !domain.is_deleted())
             .map(|(_, domain)| state.shown(domain.clone()))
             .collect())
+    }
+
+    async fn delete_custom_domain(
+        &self,
+        project: &ProjectId,
+        site: &SiteId,
+        domain: &str,
+    ) -> Result<(), PortError> {
+        self.recorder.enter(HostingCall::DeleteCustomDomain {
+            project: project.clone(),
+            site: site.clone(),
+            domain: domain.to_owned(),
+        })?;
+        let mut state = lock(&self.state);
+        if state.sites.get(site).map(|known| &known.project) != Some(project) {
+            return Err(PortError::NotFound {
+                resource: format!("projects/{project}/sites/{}", site.0),
+            });
+        }
+        state.domain_sequence += 1;
+        let at = format!("2026-11-29T00:00:00.{:09}Z", state.domain_sequence);
+        if let Some(stored) = state
+            .domains
+            .get_mut(&(site.clone(), domain.to_owned()))
+            .filter(|stored| !stored.is_deleted())
+        {
+            stored.deleted_at = Some(at.clone());
+            stored.purge_at = Some("2026-12-29T00:00:00Z".to_owned());
+            stored.updated_at = Some(at);
+        }
+        Ok(())
     }
 }
 

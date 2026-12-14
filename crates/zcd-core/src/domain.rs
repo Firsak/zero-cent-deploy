@@ -319,7 +319,27 @@ pub fn address_changes(
     wanted: &[RecordData],
     cutover: bool,
 ) -> DnsPlan {
+    address_changes_moving(name, site, &[], existing, wanted, cutover)
+}
+
+/// [`address_changes`] while the app moves to `site` from one of the Hosting sites `moved_from`
+/// (the sites of the project it leaves): a record that sends visitors to one of them (a CNAME
+/// to `<old site>.web.app`) is the app's own old record, not a foreign one, and is replaced
+/// without `--cutover`. A CNAME to any other site still counts as foreign.
+pub fn address_changes_moving(
+    name: &str,
+    site: &str,
+    moved_from: &[String],
+    existing: &[ExistingRecord],
+    wanted: &[RecordData],
+    cutover: bool,
+) -> DnsPlan {
     let name = normalize_name(name);
+    let moved = |record: &RecordData| {
+        moved_from
+            .iter()
+            .any(|from| is_firebase_record(record, from))
+    };
     let present: Vec<&ExistingRecord> = existing
         .iter()
         .filter(|e| e.record.name == name && is_address(&e.record.kind))
@@ -348,7 +368,7 @@ pub fn address_changes(
     let foreign: Vec<&ExistingRecord> = extra
         .iter()
         .copied()
-        .filter(|e| !is_firebase_record(&e.record, site))
+        .filter(|e| !is_firebase_record(&e.record, site) && !moved(&e.record))
         .collect();
     let mut plan = DnsPlan::default();
     if !foreign.is_empty() && !cutover {
@@ -447,6 +467,110 @@ pub fn address_records_after(
 pub fn points_to_firebase(records: &[RecordData], site: &str) -> bool {
     let address: Vec<&RecordData> = records.iter().filter(|r| is_address(&r.kind)).collect();
     !address.is_empty() && address.iter().all(|r| is_firebase_record(r, site))
+}
+
+/// `true` when visitors of `name` reach one of the Firebase sites `sites` (and nothing else): the
+/// domain still serves from a site the app is moving away from.
+pub fn points_to_any_site(records: &[RecordData], sites: &[String]) -> bool {
+    let address: Vec<&RecordData> = records.iter().filter(|r| is_address(&r.kind)).collect();
+    !address.is_empty()
+        && address
+            .iter()
+            .all(|r| sites.iter().any(|site| is_firebase_record(r, site)))
+}
+
+/// TXT records zcd wrote for the app's old site that the domain no longer needs once it is bound
+/// only to its new site: the ownership record `hosting-site=<old site>` at `domain`, and values
+/// at `_acme-challenge.<domain>`, that the new custom domain does not ask for (`asked`).
+///
+/// Only what the DNS backups (`backups`, oldest first, of zone `zone`) prove:
+/// * the app's old site is a site of `moved_from` the domain pointed at (a CNAME to it, or its
+///   `hosting-site=` record) in a backup since the newest one from before the domain pointed at
+///   Firebase; other sites of that project are never named;
+/// * zcd wrote a value when one backup lacks it and the next one has it: zcd takes a backup of
+///   these names right before each of its writes. A value no backup since shows, or one that
+///   was there before the domain pointed at Firebase, stays.
+///
+/// Without a backup from before Firebase nothing is removed: zcd does not delete records it
+/// cannot tell it wrote.
+pub fn moved_away_records(
+    domain: &str,
+    moved_from: &[String],
+    existing: &[ExistingRecord],
+    asked: &[RecordData],
+    backups: &[DnsBackup],
+    zone: &str,
+) -> Vec<DnsChange> {
+    let Some(before) = pre_firebase_backup(backups, zone) else {
+        return Vec::new();
+    };
+    let since: Vec<&DnsBackup> = backups
+        .iter()
+        .skip_while(|backup| !std::ptr::eq(*backup, before))
+        .filter(|backup| backup.zone == zone)
+        .collect();
+    let domain = normalize_name(domain);
+    let acme = format!("_acme-challenge.{domain}");
+    let ownership = |site: &str| format!("hosting-site={site}");
+    // A CNAME names the site; an apex (A records, the same for every site) only by its
+    // ownership record.
+    let pointed = |kind: &str, site: &str| {
+        since.iter().any(|backup| {
+            backup.records.iter().any(|kept| {
+                kept.record.name == domain
+                    && kept.record.kind == kind
+                    && match kind {
+                        "CNAME" => is_firebase_record(&kept.record, site),
+                        _ => unquote(&kept.record.content) == ownership(site),
+                    }
+            })
+        })
+    };
+    let by_cname: Vec<&String> = moved_from
+        .iter()
+        .filter(|site| pointed("CNAME", site))
+        .collect();
+    let app_sites = if by_cname.is_empty() {
+        moved_from
+            .iter()
+            .filter(|site| pointed("TXT", site))
+            .collect()
+    } else {
+        by_cname
+    };
+    if app_sites.is_empty() {
+        return Vec::new();
+    }
+    let has = |backup: &DnsBackup, record: &RecordData| {
+        backup
+            .records
+            .iter()
+            .any(|kept| kept.record.same_record(record))
+    };
+    let written = |record: &RecordData| {
+        since
+            .windows(2)
+            .any(|pair| !has(pair[0], record) && has(pair[1], record))
+    };
+    let old_ownership = |record: &RecordData| {
+        record.name == domain
+            && app_sites
+                .iter()
+                .any(|site| unquote(&record.content) == ownership(site))
+    };
+    let mut changes: Vec<DnsChange> = existing
+        .iter()
+        .filter(|e| e.record.kind == "TXT")
+        .filter(|e| old_ownership(&e.record) || e.record.name == acme)
+        .filter(|e| !asked.iter().any(|a| a.same_record(&e.record)))
+        .filter(|e| !has(before, &e.record) && written(&e.record))
+        .map(|e| DnsChange::Delete {
+            id: e.id.clone(),
+            record: e.record.clone(),
+        })
+        .collect();
+    changes.dedup();
+    changes
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -715,6 +839,147 @@ mod tests {
 
     const NAME: &str = "example.com";
     const SITE: &str = "zcd-home";
+
+    #[test]
+    fn a_cname_to_the_site_the_app_leaves_is_replaced_without_cutover() {
+        let name = "shop.example.com";
+        let old = existing("c1", rec(name, "CNAME", "zcd-home-4f2a1c.web.app"));
+        let wanted = [rec(name, "CNAME", "zcd-shop-9b8c7d.web.app")];
+        let moved = ["zcd-home-4f2a1c".to_owned()];
+        let plan = address_changes_moving(
+            name,
+            "zcd-shop-9b8c7d",
+            &moved,
+            std::slice::from_ref(&old),
+            &wanted,
+            false,
+        );
+        assert!(plan.held_back.is_empty(), "{:?}", plan.held_back);
+        assert_eq!(
+            plan.changes,
+            vec![DnsChange::Update {
+                id: "c1".into(),
+                from: old.record.clone(),
+                to: wanted[0].clone(),
+            }]
+        );
+        // Without the move, the same CNAME is another site's and is held back.
+        let held = address_changes(
+            name,
+            "zcd-shop-9b8c7d",
+            std::slice::from_ref(&old),
+            &wanted,
+            false,
+        );
+        assert!(held.changes.is_empty());
+        assert_eq!(held.held_back.len(), 1);
+        // A CNAME to a site of somebody else stays foreign during a move too.
+        let other = existing("c2", rec(name, "CNAME", "someone-else.web.app"));
+        let still = address_changes_moving(
+            name,
+            "zcd-shop-9b8c7d",
+            &moved,
+            std::slice::from_ref(&other),
+            &wanted,
+            false,
+        );
+        assert!(still.changes.is_empty());
+        assert_eq!(still.held_back.len(), 1);
+    }
+
+    #[test]
+    fn only_old_txt_records_zcd_wrote_for_the_apps_site_go_after_a_move() {
+        let acme = "_acme-challenge.example.com";
+        let backup = |taken_at: u64, records: Vec<ExistingRecord>| DnsBackup {
+            schema: BACKUP_SCHEMA,
+            domain: NAME.into(),
+            zone: "z".into(),
+            taken_at,
+            names: vec![NAME.into(), acme.into()],
+            records,
+        };
+        let before = backup(
+            1,
+            vec![
+                existing("a0", rec(NAME, "A", "203.0.113.7")),
+                existing("t0", rec(acme, "TXT", "\"set-by-hand\"")),
+            ],
+        );
+        // Taken right before the move's first write: what zcd wrote for the old site is there.
+        let during = backup(
+            2,
+            vec![
+                existing("a1", rec(NAME, "A", FIREBASE_A)),
+                existing("t1", rec(NAME, "TXT", "\"hosting-site=zcd-home-4f2a1c\"")),
+                existing("t4", rec(acme, "TXT", "old-challenge")),
+                existing("t6", rec(acme, "TXT", "set-by-hand")),
+            ],
+        );
+        let records = [
+            existing("a1", rec(NAME, "A", FIREBASE_A)),
+            existing("t1", rec(NAME, "TXT", "\"hosting-site=zcd-home-4f2a1c\"")),
+            existing("t2", rec(NAME, "TXT", "hosting-site=zcd-shop-9b8c7d")),
+            existing("t3", rec(NAME, "TXT", "\"v=spf1 -all\"")),
+            existing("t4", rec(acme, "TXT", "old-challenge")),
+            existing("t5", rec(acme, "TXT", "new-challenge")),
+            existing("t6", rec(acme, "TXT", "set-by-hand")),
+            // Added by hand after the last backup: no backup shows zcd wrote it.
+            existing("t8", rec(acme, "TXT", "added-later")),
+            // Another site of the old project the domain never pointed at.
+            existing("t7", rec(NAME, "TXT", "hosting-site=zcd-home-other")),
+        ];
+        let asked = [
+            rec(NAME, "A", FIREBASE_A),
+            rec(NAME, "TXT", "hosting-site=zcd-shop-9b8c7d"),
+            rec(acme, "TXT", "new-challenge"),
+        ];
+        let moved = ["zcd-home-4f2a1c".to_owned(), "zcd-home-other".to_owned()];
+        let backups = [before.clone(), during.clone()];
+        let gone: Vec<String> = moved_away_records(NAME, &moved, &records, &asked, &backups, "z")
+            .iter()
+            .map(DnsChange::describe)
+            .collect();
+        assert_eq!(
+            gone,
+            vec![
+                "delete TXT example.com \"hosting-site=zcd-home-4f2a1c\"".to_owned(),
+                "delete TXT _acme-challenge.example.com old-challenge".to_owned(),
+            ]
+        );
+        // Without a backup from before Firebase, a later one, or a move, nothing goes.
+        assert!(
+            moved_away_records(
+                NAME,
+                &moved,
+                &records,
+                &asked,
+                std::slice::from_ref(&during),
+                "z"
+            )
+            .is_empty()
+        );
+        assert!(
+            moved_away_records(
+                NAME,
+                &moved,
+                &records,
+                &asked,
+                std::slice::from_ref(&before),
+                "z"
+            )
+            .is_empty()
+        );
+        assert!(moved_away_records(NAME, &[], &records, &asked, &backups, "z").is_empty());
+    }
+
+    #[test]
+    fn a_domain_on_a_site_it_leaves_still_points_there() {
+        let old = [rec("shop.example.com", "CNAME", "zcd-home-4f2a1c.web.app")];
+        let sites = ["zcd-home-4f2a1c".to_owned()];
+        assert!(points_to_any_site(&old, &sites));
+        assert!(!points_to_any_site(&old, &["zcd-shop-9b8c7d".to_owned()]));
+        assert!(!points_to_any_site(&[], &sites));
+    }
 
     #[test]
     fn txt_records_are_added_never_replaced() {

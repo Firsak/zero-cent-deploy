@@ -26,6 +26,9 @@ toml = "1.2.1"
 [dev-dependencies]
 # Snapshots of the generated Dockerfiles (tests/snapshots).
 insta = "1.49.0"
+# The Hosting redirect rules zcd writes (RE2 syntax) checked against paths; already in the
+# dependency tree through wiremock.
+regex = "1.13.1"
 tempfile = "3.27.0"
 # Integration tests (tests/*.rs) drive the reconcilers with the in-memory fakes; zcd-testkit
 # depends on zcd-core, which Cargo allows for dev-dependencies.

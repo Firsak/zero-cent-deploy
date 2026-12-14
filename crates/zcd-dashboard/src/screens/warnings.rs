@@ -10,6 +10,7 @@ fn severity(severity: Severity) -> &'static str {
     match severity {
         Severity::Error => r#"<span class="sev-error">error</span>"#,
         Severity::Warning => r#"<span class="sev-warning">warning</span>"#,
+        Severity::Info => "info",
     }
 }
 
@@ -46,7 +47,7 @@ pub fn findings(audits: &Loaded<Audits>) -> String {
                 continue;
             }
         };
-        let (mut errors, mut warns, mut unknown, mut skipped) = (0, 0, 0, 0);
+        let (mut errors, mut warns, mut infos, mut unknown, mut skipped) = (0, 0, 0, 0, 0);
         for result in &report.results {
             match &result.outcome {
                 Outcome::Pass => {}
@@ -55,6 +56,7 @@ pub fn findings(audits: &Loaded<Audits>) -> String {
                         match finding.severity {
                             Severity::Error => errors += 1,
                             Severity::Warning => warns += 1,
+                            Severity::Info => infos += 1,
                         }
                         findings.push(vec![
                             esc(project.as_str()),
@@ -73,8 +75,14 @@ pub fn findings(audits: &Loaded<Audits>) -> String {
         summary.push(vec![
             esc(project.as_str()),
             format!(
-                "{} rules: {errors} error, {warns} warning, {unknown} unknown, {skipped} skipped",
-                report.results.len()
+                "{} rules: {errors} error, {warns} warning, {}{unknown} unknown, {skipped} \
+                 skipped",
+                report.results.len(),
+                if infos > 0 {
+                    format!("{infos} info, ")
+                } else {
+                    String::new()
+                }
             ),
         ]);
     }

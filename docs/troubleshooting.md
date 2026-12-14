@@ -9,6 +9,8 @@ Common errors, what causes them and how to fix them. `zcd doctor` checks the loc
 |---|---|---|
 | 20 | The kill switch tripped | See `zcd killswitch status` and `zcd revive` |
 | 21 | The kill switch's state is missing or damaged | `zcd doctor --repair-state --project <id>` accepts a rebuilt one |
+| 22 | The app moved to a paid project of its own (`zcd graduate`): deploys to the old project are refused | Commit and push the `zcd.toml` and workflow change of the `ci` stage, then deploy from it |
+| 23 | The app is in maintenance mode while its data moves | Wait for the `switch` stage of the move, then deploy again |
 
 ## "GOOGLE_APPLICATION_CREDENTIALS is set and refused"
 

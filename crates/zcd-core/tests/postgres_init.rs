@@ -191,6 +191,8 @@ impl World {
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: None,
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             }),
         }
     }

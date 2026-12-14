@@ -1085,6 +1085,8 @@ mod tests {
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: Some("us-central1-docker.pkg.dev/p/zcd-system/killswitch:src-1".into()),
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             }),
             monitoring: FakeMonitoring::new(),
             pubsub: FakePubSub::new(),

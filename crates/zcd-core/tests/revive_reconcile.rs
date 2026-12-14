@@ -22,8 +22,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zcd_core::ks_guard::killswitch_service;
 use zcd_core::ks_state::{
-    Ack, AckMode, Amount, KsState, LABEL_KS_DEGRADED, LABEL_KS_LEVEL, LABEL_PREV_STATUS,
-    PREV_STATUS_RUNNING, Timestamp, TripLevel, state_object,
+    Ack, AckMode, Amount, GraduateState, KsState, LABEL_KS_DEGRADED, LABEL_KS_LEVEL,
+    LABEL_PREV_STATUS, OnCeiling, PREV_STATUS_RUNNING, Timestamp, TripLevel, state_object,
 };
 use zcd_core::plan::{ApplyError, PlanBody};
 use zcd_core::ports::{
@@ -33,6 +33,10 @@ use zcd_core::ports::{
     ReleaseKind, Rewrite, RewriteTarget, RunApi, Service, ServiceName, Site, SiteId, UrlPattern,
     VersionName, VersionStatus,
 };
+use zcd_core::ports::{
+    BudgetsApi, CLOUD_RUN_SERVICE_ID, SpendCapBudgetSpec, SpendCapInput, SpendCapOutput,
+};
+use zcd_core::reconcile::graduate::create::spend_cap_display_name;
 use zcd_core::reconcile::init::{QuotaScope, budget_display_name};
 use zcd_core::reconcile::revive::{
     LABEL_PREV_INGRESS, ReviveChange, ReviveError, RevivePlan, RevivePorts, ReviveRequest,
@@ -41,8 +45,8 @@ use zcd_core::reconcile::revive::{
 use zcd_core::reconcile::{BILLING_PROPAGATION_ATTEMPTS, BILLING_PROPAGATION_PAUSE, Pause};
 use zcd_testkit::{
     BillingCall, BudgetsCall, ComputeCall, FakeBilling, FakeBudgets, FakeCompute, FakeHosting,
-    FakeProjects, FakeRun, FakeStateStore, HostingCall, MemoryPlanStore, RecordingPause, RunCall,
-    StateCall, block_on,
+    FakeProjects, FakeRun, FakeStateStore, HostingCall, MemoryPlanStore, ProjectsCall,
+    RecordingPause, RunCall, StateCall, block_on,
 };
 
 const PROJECT: &str = "zcd-home-4f2a1c";
@@ -485,6 +489,8 @@ fn plain_service(name: ServiceName, ingress: Ingress, labels: Labels) -> Service
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -495,6 +501,7 @@ fn request(raise: Option<&str>, resume: bool) -> ReviveRequest {
         raise_budget: raise.map(|a| a.parse::<Amount>().expect("amount")),
         resume,
         restore_earlier: false,
+        lift_spend_cap: false,
     }
 }
 
@@ -3473,6 +3480,7 @@ fn a_trip_recorded_only_on_labels_is_repaired_then_revived() {
     let outcome = block_on(zcd_core::ks_guard::repair_from_labels(
         zcd_core::ks_guard::LabelRepairPorts {
             store: &world.objects,
+            projects: &world.projects,
             run: &world.run,
             hosting: &world.hosting,
             compute: &world.compute,
@@ -3567,6 +3575,7 @@ fn a_service_closed_on_labels_after_a_recorded_trip_is_repaired_into_it_then_rev
     let outcome = block_on(zcd_core::ks_guard::repair_from_labels(
         zcd_core::ks_guard::LabelRepairPorts {
             store: &world.objects,
+            projects: &world.projects,
             run: &world.run,
             hosting: &world.hosting,
             compute: &world.compute,
@@ -3640,6 +3649,7 @@ fn an_interrupted_revive_takes_in_what_was_closed_on_labels_meanwhile() {
     let outcome = block_on(zcd_core::ks_guard::repair_from_labels(
         zcd_core::ks_guard::LabelRepairPorts {
             store: &world.objects,
+            projects: &world.projects,
             run: &world.run,
             hosting: &world.hosting,
             compute: &world.compute,
@@ -3724,6 +3734,7 @@ fn revive_starts_only_the_vms_of_the_episode_and_keeps_the_labels_of_the_others(
     block_on(zcd_core::ks_guard::repair_from_labels(
         zcd_core::ks_guard::LabelRepairPorts {
             store: &world.objects,
+            projects: &world.projects,
             run: &world.run,
             hosting: &world.hosting,
             compute: &world.compute,
@@ -3816,6 +3827,7 @@ fn earlier_episodes_stay_closed_unless_asked_and_the_flag_changes_the_plan() {
     seed(&world);
     let asked = ReviveRequest {
         restore_earlier: true,
+        lift_spend_cap: false,
         ..request(None, false)
     };
     let with_flag = world.plan(&asked, now).expect("plan");
@@ -3869,6 +3881,7 @@ fn with_nothing_tripped_the_flag_alone_restores_earlier_episodes() {
     );
     let asked = ReviveRequest {
         restore_earlier: true,
+        lift_spend_cap: false,
         ..request(None, false)
     };
     let plan = world.plan(&asked, now).expect("plan");
@@ -3899,6 +3912,7 @@ fn a_label_that_revive_cannot_remove_is_named_with_the_command_and_the_risk() {
     let now = at("2026-11-20T18:30:00Z");
     let asked = ReviveRequest {
         restore_earlier: true,
+        lift_spend_cap: false,
         ..request(None, false)
     };
     let plan = world.plan(&asked, now).expect("plan");
@@ -3946,5 +3960,578 @@ fn a_label_that_revive_cannot_remove_is_named_with_the_command_and_the_risk() {
              zcd-home-4f2a1c --labels=zcd-ks-degraded,zcd-prev-status"
         ) && on_vm.contains("--restore-earlier-episodes` start it later"),
         "{on_vm}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// An app's paid project (label `zcd-graduate`)
+// ---------------------------------------------------------------------------------------------
+
+/// A degraded episode of the guard.
+const EPISODE: &str = "20261120t100000z";
+
+/// `bytes` (a state) as the state of a paid project: `graduate` with ceiling 1 EUR and this
+/// fixed monthly cost, the hard stop as `on_ceiling` wants it.
+fn graduated(bytes: &[u8], fixed: &str, on_ceiling: OnCeiling) -> Vec<u8> {
+    let mut state = KsState::parse(bytes).expect("state");
+    state.hard_stop.mode = on_ceiling.hard_stop();
+    state.set_graduate(Some(GraduateState {
+        app: "blog".into(),
+        ceiling: Amount::ONE,
+        currency: "EUR".into(),
+        fixed_monthly: fixed.parse().expect("amount"),
+        on_ceiling,
+        budget_id: "zcd-1".into(),
+        prices_sha256: "0".repeat(64),
+        ceiling_alert: None,
+    }));
+    state.to_canonical_bytes().expect("encode")
+}
+
+impl World {
+    /// The project as an app's paid project whose guard runs in the old project: label
+    /// `zcd-graduate`, `extra` labels (the mirror), no kill-switch service, and a spend-cap
+    /// budget that reports `cap`.
+    fn paid_external(mut self, extra: &[(&str, &str)], cap: SpendCapOutput) -> Self {
+        let mut found = self.projects.project(&project()).expect("project");
+        found.labels.insert("zcd-graduate".into(), "blog".into());
+        for (key, value) in extra {
+            found.labels.insert((*key).into(), (*value).into());
+        }
+        found.etag = Some("etag-0".into());
+        self.projects = FakeProjects::new().with_project(found);
+        block_on(self.run.delete_service(&killswitch_service(&project()))).expect("delete");
+        self.run.clear_calls();
+        let budget = block_on(self.budgets.create_spend_cap_budget(
+            &BillingAccountId(ACCOUNT.into()),
+            &SpendCapBudgetSpec {
+                display_name: spend_cap_display_name(&project()),
+                amount: Money {
+                    currency_code: "EUR".into(),
+                    units: 1,
+                    nanos: 0,
+                },
+                project: ProjectNumber(NUMBER),
+                service: CLOUD_RUN_SERVICE_ID.into(),
+            },
+        ))
+        .expect("spend cap budget");
+        self.budgets.simulate_output(&budget.name, cap);
+        self.budgets.clear_calls();
+        self
+    }
+
+    /// A 50 % trip of a paid project at ceiling 1 EUR with this fixed monthly cost; this
+    /// month's real spend is 0.55.
+    fn paid_tripped50(fixed: &str) -> Self {
+        let world =
+            Self::tripped50().paid_external(&[(LABEL_KS_LEVEL, "50")], SpendCapOutput::Configured);
+        world.put_state(&graduated(
+            &golden("tripped50.json"),
+            fixed,
+            OnCeiling::Stop,
+        ));
+        world
+    }
+
+    fn project_labels(&self) -> Labels {
+        self.projects.project(&project()).expect("project").labels
+    }
+
+    fn spend_cap_budget(&self) -> BudgetName {
+        block_on(self.budgets.list_budgets(&BillingAccountId(ACCOUNT.into())))
+            .expect("budgets")
+            .into_iter()
+            .find(|budget| budget.display_name == spend_cap_display_name(&project()))
+            .expect("spend cap budget")
+            .name
+    }
+}
+
+fn lift_request() -> ReviveRequest {
+    ReviveRequest {
+        lift_spend_cap: true,
+        ..request(None, false)
+    }
+}
+
+/// The guard of a paid project mirrors on the project's labels: revive resets them there, with
+/// the project's etag, and does not miss a kill-switch service the project never had.
+#[test]
+fn a_paid_project_gets_its_own_mirror_reset() {
+    let world = World::paid_tripped50("0");
+    world.projects.clear_calls();
+    let now = at("2026-11-20T18:30:00Z");
+    let plan = world.plan(&request(None, false), now).expect("plan");
+    let RevivePlan::Planned { spec, notes, .. } = &plan else {
+        panic!("planned: {plan:?}");
+    };
+    assert!(spec.changes.contains(&ReviveChange::MirrorProjectLevel {
+        from: Some("50".into()),
+        degraded: None,
+    }));
+    assert!(
+        !spec
+            .changes
+            .iter()
+            .any(|c| matches!(c, ReviveChange::MirrorLevel { .. }))
+    );
+    assert!(
+        notes.iter().all(|note| !note.contains("does not exist")),
+        "{notes:?}"
+    );
+    let line = spec.describe(&ReviveChange::MirrorProjectLevel {
+        from: Some("50".into()),
+        degraded: Some(EPISODE.into()),
+    });
+    assert!(line.contains(&format!("on project {PROJECT}")), "{line}");
+
+    let applied = world.apply(&plan, now).expect("apply");
+    assert!(
+        applied
+            .warnings
+            .iter()
+            .all(|w| !w.contains("does not exist")),
+        "{applied:?}"
+    );
+    assert_eq!(
+        world
+            .project_labels()
+            .get(LABEL_KS_LEVEL)
+            .map(String::as_str),
+        Some("0")
+    );
+    assert!(world.projects.calls().iter().any(|call| matches!(
+        call,
+        ProjectsCall::SetLabels { etag: Some(etag), .. } if etag == "etag-0"
+    )));
+    assert_eq!(world.ingress(), pre_trip_ingress());
+    // Again: nothing to revive, the mirror says 0.
+    assert!(matches!(
+        world.plan(&request(None, false), now).expect("again"),
+        RevivePlan::Nothing { .. }
+    ));
+}
+
+/// A label write that loses a race with the guard re-reads the labels and writes again.
+#[test]
+fn a_paid_projects_mirror_write_retries_a_concurrent_change() {
+    let world = World::paid_tripped50("0");
+    let now = at("2026-11-20T18:30:00Z");
+    let plan = world.plan(&request(None, false), now).expect("plan");
+    world.projects.fail_next(
+        |call| matches!(call, ProjectsCall::SetLabels { .. }),
+        PortError::Conflict {
+            resource: format!("projects/{PROJECT}"),
+        },
+    );
+    world.apply(&plan, now).expect("apply");
+    assert_eq!(
+        world
+            .project_labels()
+            .get(LABEL_KS_LEVEL)
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        world
+            .projects
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, ProjectsCall::SetLabels { .. }))
+            .count(),
+        2
+    );
+}
+
+/// A degraded episode of a guard in the old project is named on the paid project's labels:
+/// revive refuses until `zcd doctor --repair-state` recorded it, as with a kill-switch service.
+#[test]
+fn a_degraded_mark_on_a_paid_project_stops_the_revive() {
+    let world = World::untripped().paid_external(
+        &[(LABEL_KS_LEVEL, "50"), (LABEL_KS_DEGRADED, EPISODE)],
+        SpendCapOutput::Configured,
+    );
+    world.put_state(&graduated(&golden("fresh.json"), "0", OnCeiling::Stop));
+    let err = world
+        .plan(&request(None, false), at("2026-11-20T18:30:00Z"))
+        .expect_err("degraded");
+    assert!(matches!(err, ReviveError::StateDegraded { .. }), "{err:?}");
+}
+
+/// The ceiling threshold still reached this month (spend 0.55 + the fixed cost still to come
+/// ≥ 1): refused with the way out, nothing written. Next month: a plain re-arm.
+#[test]
+fn a_paid_project_at_its_ceiling_is_not_revived_this_month() {
+    let world = World::paid_tripped50("2");
+    let err = world
+        .plan(&request(None, false), at("2026-11-20T18:30:00Z"))
+        .expect_err("ceiling still reached");
+    let text = err.to_string();
+    assert!(matches!(err, ReviveError::CeilingReached { .. }), "{err:?}");
+    assert!(text.contains("0.55 EUR spent"), "{text}");
+    assert!(text.contains("ceiling 1.00 EUR"), "{text}");
+    assert!(text.contains("zcd graduate --stage create"), "{text}");
+    assert!(world.state_writes().is_empty());
+
+    // A fixed cost whose rest of the month stays below the ceiling: revived.
+    let world = World::paid_tripped50("0.9");
+    let plan = world
+        .plan(&request(None, false), at("2026-11-20T18:30:00Z"))
+        .expect("below the ceiling");
+    assert!(changes(&plan).iter().any(|c| matches!(
+        c,
+        ReviveChange::WriteAck {
+            mode: AckMode::Rearm,
+            ..
+        }
+    )));
+
+    // A new billing month: the usual re-arm.
+    let world = World::paid_tripped50("2");
+    let now = at("2026-12-02T10:00:00Z");
+    let plan = world.plan(&request(None, false), now).expect("next month");
+    world.apply(&plan, now).expect("apply");
+    assert_eq!(world.state().trip_level, TripLevel::L0);
+}
+
+/// Spend of `zcd killswitch test` messages is made up: it does not count against the ceiling.
+#[test]
+fn test_messages_do_not_count_against_the_ceiling() {
+    let world = World::paid_tripped50("0");
+    world.put_history(
+        &format!(
+            "{}{}",
+            test_line(NOV, "5", 100),
+            history_line(NOV, "0.55", 50)
+        ),
+        NOV,
+    );
+    world
+        .plan(&request(None, false), at("2026-11-20T18:30:00Z"))
+        .expect("the test spend is ignored");
+    world.put_history(&history_line(NOV, "1.2", 100), NOV);
+    assert!(matches!(
+        world.plan(&request(None, false), at("2026-11-20T18:30:00Z")),
+        Err(ReviveError::CeilingReached { .. })
+    ));
+}
+
+/// A paid project (label `zcd-graduate`) whose state lost its ceiling settings is not reopened:
+/// nothing would stop it at its ceiling. Plan and apply refuse with the way out.
+#[test]
+fn a_paid_project_without_ceiling_settings_is_not_revived() {
+    let world =
+        World::tripped50().paid_external(&[(LABEL_KS_LEVEL, "50")], SpendCapOutput::Configured);
+    let now = at("2026-11-20T18:30:00Z");
+    let err = world
+        .plan(&request(None, false), now)
+        .expect_err("settings lost");
+    assert!(
+        matches!(err, ReviveError::CeilingSettingsLost { .. }),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string().contains("zcd graduate --stage create"),
+        "{err}"
+    );
+    assert!(world.state_writes().is_empty());
+
+    // The state read only after billing is linked: apply refuses before the ack.
+    let world = World::tripped100_unlinked()
+        .paid_external(&[(LABEL_KS_LEVEL, "100")], SpendCapOutput::Configured);
+    let state = state_object(ProjectNumber(NUMBER));
+    for _ in 0..2 {
+        let state = state.clone();
+        world.objects.fail_next(
+            move |call| matches!(call, StateCall::Read(object) if *object == state),
+            PortError::PermissionDenied {
+                message: "The billing account for the owning project is disabled".into(),
+            },
+        );
+    }
+    let now = at("2026-11-21T09:00:00Z");
+    let plan = world.plan(&request(None, false), now).expect("plan");
+    let err = world.apply(&plan, now).expect_err("settings lost");
+    assert!(err.to_string().contains("has no ceiling settings"), "{err}");
+    assert_eq!(world.state().trip_level, TripLevel::L100);
+}
+
+/// A trip of this month whose spend the history does not tell (the record was lost) is not
+/// reopened; a trip by a `zcd killswitch test` message is. An earlier ack of the month counts
+/// when it recorded more spend than the history has.
+#[test]
+fn a_trip_without_its_spend_or_below_an_earlier_ack_is_not_revived() {
+    let now = at("2026-11-20T18:30:00Z");
+    let world = World::paid_tripped50("0");
+    world.put_history("", NOV);
+    let err = world
+        .plan(&request(None, false), now)
+        .expect_err("spend unknown");
+    assert!(
+        matches!(err, ReviveError::CeilingSpendUnknown { .. }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("2026-11"), "{err}");
+    world.put_history(&test_line(NOV, "0.5", 50), NOV);
+    world
+        .plan(&request(None, false), now)
+        .expect("a test tripped it");
+
+    // History 0.55, an ack of this month 0.99: 0.99 + the fixed cost still due ≥ 1.
+    let world = World::paid_tripped50("0.1");
+    world
+        .plan(&request(None, false), now)
+        .expect("the history alone stays below");
+    let mut state = world.state();
+    state.ack = Some(Ack {
+        mode: AckMode::Rearm,
+        acked_through_interval: Some(Timestamp::parse(NOV).expect("ts")),
+        tripped_level: TripLevel::L50,
+        cost_at_ack: [(
+            Timestamp::parse(NOV).expect("ts"),
+            "0.99".parse().expect("amount"),
+        )]
+        .into_iter()
+        .collect(),
+        budget_amount: None,
+        raised_at: None,
+    });
+    world.put_state(&state.to_canonical_bytes().expect("encode"));
+    let err = world
+        .plan(&request(None, false), now)
+        .expect_err("the ack counts");
+    assert!(err.to_string().contains("0.99 EUR spent"), "{err}");
+}
+
+/// The newest spend rate the kill switch recorded counts 14 hours; without one the check counts
+/// none and says so, in the plan and in apply.
+#[test]
+fn the_recorded_spend_rate_counts_and_its_absence_is_a_warning() {
+    let now = at("2026-11-20T18:30:00Z");
+    let rated = |cost: &str, rate: &str, hour: u8| {
+        history_line(NOV, cost, 0).replace(
+            "\"recorded_at\":\"2026-11-20T10:00:00Z\"",
+            &format!("\"rate\":\"{rate}\",\"recorded_at\":\"2026-11-20T{hour}:00:00Z\""),
+        )
+    };
+    let world = World::paid_tripped50("0");
+    let RevivePlan::Planned { notes, .. } = world.plan(&request(None, false), now).expect("plan")
+    else {
+        panic!("planned");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains("no spend rate")),
+        "{notes:?}"
+    );
+    // 0.55 + 14 · 0.05 = 1.25 ≥ 1.
+    world.put_history(
+        &format!(
+            "{}{}",
+            history_line(NOV, "0.55", 50),
+            rated("0.4", "0.05", 11)
+        ),
+        NOV,
+    );
+    let err = world
+        .plan(&request(None, false), now)
+        .expect_err("the rate reaches it");
+    assert!(
+        err.to_string()
+            .contains("14 h of the recorded spend rate 0.05 EUR an hour"),
+        "{err}"
+    );
+    // A newer, slower rate: 0.55 + 14 · 0.01 < 1, and no warning.
+    world.put_history(
+        &format!(
+            "{}{}{}",
+            history_line(NOV, "0.55", 50),
+            rated("0.4", "0.05", 11),
+            rated("0.45", "0.01", 12)
+        ),
+        NOV,
+    );
+    let plan = world.plan(&request(None, false), now).expect("allowed");
+    let RevivePlan::Planned { notes, .. } = &plan else {
+        panic!("planned");
+    };
+    assert!(
+        notes.iter().all(|note| !note.contains("no spend rate")),
+        "{notes:?}"
+    );
+    // Apply warns as the plan does when no rate is recorded.
+    let world = World::paid_tripped50("0");
+    let plan = world.plan(&request(None, false), now).expect("plan");
+    let applied = world.apply(&plan, now).expect("apply");
+    assert!(
+        applied
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("no spend rate")),
+        "{applied:?}"
+    );
+}
+
+/// A plan made while billing was unlinked reads the state only once it is linked: apply checks
+/// the ceiling then, before the ack, and leaves billing linked with the error.
+#[test]
+fn the_ceiling_is_checked_again_after_linking() {
+    let world = World::tripped100_unlinked()
+        .paid_external(&[(LABEL_KS_LEVEL, "100")], SpendCapOutput::Configured);
+    world.put_state(&graduated(&world.state_bytes(), "0", OnCeiling::Unlink));
+    let state = state_object(ProjectNumber(NUMBER));
+    for _ in 0..2 {
+        let state = state.clone();
+        world.objects.fail_next(
+            move |call| matches!(call, StateCall::Read(object) if *object == state),
+            PortError::PermissionDenied {
+                message: "The billing account for the owning project is disabled".into(),
+            },
+        );
+    }
+    let now = at("2026-11-21T09:00:00Z");
+    let plan = world.plan(&request(None, false), now).expect("plan");
+    assert!(changes(&plan).contains(&ReviveChange::ReadStateAfterLink));
+    let err = world
+        .apply(&plan, now)
+        .expect_err("ceiling reached: 1.05 spent");
+    let text = err.to_string();
+    assert!(text.contains("is now linked"), "{text}");
+    assert!(text.contains("still reaches its ceiling"), "{text}");
+    assert_eq!(world.state().trip_level, TripLevel::L100);
+}
+
+/// `--raise-budget` has no meaning in a paid project: the ceiling decides.
+#[test]
+fn raise_budget_is_refused_in_a_paid_project() {
+    let world = World::paid_tripped50("0");
+    let err = world
+        .plan(&request(Some("5"), false), at("2026-11-20T18:30:00Z"))
+        .expect_err("refused");
+    assert!(
+        matches!(err, ReviveError::RaiseBudgetGraduated(_)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("ceiling"), "{err}");
+    assert!(
+        !world
+            .budgets
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BudgetsCall::SetBudgetAmount { .. }))
+    );
+    // Also a state with `graduate` on a project that lost its label.
+    let world = World::tripped50();
+    world.put_state(&graduated(&golden("tripped50.json"), "0", OnCeiling::Stop));
+    assert!(matches!(
+        world.plan(&request(Some("5"), false), at("2026-11-20T18:30:00Z")),
+        Err(ReviveError::RaiseBudgetGraduated(_))
+    ));
+}
+
+/// While Google enforces the spend cap, revive warns; `--lift-spend-cap` sets it to wait for the
+/// next billing month, also when nothing else is tripped.
+#[test]
+fn lift_spend_cap_sets_awaiting_next_period() {
+    let world = World::paid_tripped50("0");
+    let cap = world.spend_cap_budget();
+    world
+        .budgets
+        .simulate_output(&cap, SpendCapOutput::Enforced);
+    let now = at("2026-11-20T18:30:00Z");
+    let RevivePlan::Planned { notes, spec, .. } =
+        world.plan(&request(None, false), now).expect("plan")
+    else {
+        panic!("planned");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains("--lift-spend-cap")),
+        "{notes:?}"
+    );
+    assert!(!spec.lift_spend_cap);
+
+    let plan = world.plan(&lift_request(), now).expect("plan");
+    let RevivePlan::Planned { spec, .. } = &plan else {
+        panic!("planned");
+    };
+    let lift = ReviveChange::LiftSpendCap {
+        budget: cap.0.clone(),
+    };
+    assert!(spec.changes.contains(&lift));
+    let line = spec.describe(&lift);
+    assert!(line.contains("AWAITING_NEXT_PERIOD"), "{line}");
+    assert!(line.contains("without Google's ceiling"), "{line}");
+    assert!(line.contains("kill switch stays"), "{line}");
+    let applied = world.apply(&plan, now).expect("apply");
+    assert!(
+        applied.done.iter().any(|line| line.contains("lifted")),
+        "{applied:?}"
+    );
+    assert_eq!(
+        world.budgets.stored_spend_cap(&cap).map(|cap| cap.input),
+        Some(SpendCapInput::AwaitingNextPeriod)
+    );
+    assert_eq!(world.state().trip_level, TripLevel::L0);
+
+    // Only the cap: the kill switch never tripped.
+    let world =
+        World::untripped().paid_external(&[(LABEL_KS_LEVEL, "0")], SpendCapOutput::Enforced);
+    world.put_state(&graduated(&golden("fresh.json"), "0", OnCeiling::Stop));
+    let plan = world.plan(&lift_request(), now).expect("plan");
+    assert_eq!(
+        changes(&plan),
+        [ReviveChange::LiftSpendCap {
+            budget: world.spend_cap_budget().0
+        }]
+    );
+    let applied = world.apply(&plan, now).expect("apply");
+    assert!(!applied.nothing, "{applied:?}");
+    assert_eq!(
+        world
+            .budgets
+            .stored_spend_cap(&world.spend_cap_budget())
+            .map(|cap| cap.input),
+        Some(SpendCapInput::AwaitingNextPeriod)
+    );
+}
+
+/// `--lift-spend-cap` only lifts a cap Google enforces, only in a paid project.
+#[test]
+fn lift_spend_cap_is_refused_without_an_enforced_cap() {
+    let now = at("2026-11-20T18:30:00Z");
+    let world = World::paid_tripped50("0");
+    let err = world.plan(&lift_request(), now).expect_err("configured");
+    assert!(matches!(err, ReviveError::SpendCapRefused(_)), "{err:?}");
+    assert!(err.to_string().contains("nothing to lift"), "{err}");
+
+    let world = World::tripped50();
+    let err = world
+        .plan(&lift_request(), now)
+        .expect_err("zero-cost project");
+    assert!(
+        err.to_string().contains("not an app's paid project"),
+        "{err}"
+    );
+    assert!(world.state_writes().is_empty());
+}
+
+/// An edited plan cannot add or drop the lift.
+#[test]
+fn a_plan_that_lifts_without_the_flag_is_rejected() {
+    let world = World::paid_tripped50("0");
+    let cap = world.spend_cap_budget();
+    world
+        .budgets
+        .simulate_output(&cap, SpendCapOutput::Enforced);
+    let now = at("2026-11-21T09:00:00Z");
+    let plan = world.plan(&lift_request(), now).expect("plan");
+    let err = apply_edited(&world, &plan, |spec| spec.lift_spend_cap = false);
+    assert!(matches!(err, ReviveError::PlanRejected(_)), "{err:?}");
+    let plain = world.plan(&request(None, false), now).expect("plan");
+    let err = apply_edited(&world, &plain, |spec| spec.lift_spend_cap = true);
+    assert!(matches!(err, ReviveError::PlanRejected(_)), "{err:?}");
+    assert_eq!(
+        world.budgets.stored_spend_cap(&cap).map(|cap| cap.input),
+        Some(SpendCapInput::Configured)
     );
 }

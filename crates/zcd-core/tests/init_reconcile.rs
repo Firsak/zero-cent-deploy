@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zcd_core::killswitch_image::{KillswitchSources, image_ref, system_repository};
 use zcd_core::ks_guard::killswitch_service;
 use zcd_core::ks_state::{
-    Ack, AckMode, Amount, HardStopMode, KsState, Timestamp, TripLevel, state_object,
+    Ack, AckMode, Amount, GraduateState, HardStopMode, KsState, OnCeiling, Timestamp, TripLevel,
+    state_object,
 };
 use zcd_core::plan::{ApplyError, PlanBody};
 use zcd_core::ports::{
@@ -747,6 +748,8 @@ fn the_dispatch_service_follows_every_new_killswitch_image() {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: Some(old.clone()),
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         })
     };
     // A service of that name that is not zcd's is never touched.
@@ -817,6 +820,69 @@ fn the_dispatch_service_follows_every_new_killswitch_image() {
     assert_eq!(
         world.run.template(&dispatch).expect("template").image,
         schedule::dispatch_image(&project(), &built)
+    );
+}
+
+/// The guard of a paid project (`zcd-ks-<app>`) runs a kill-switch image of this project too:
+/// the prune never deletes it.
+#[test]
+fn the_prune_keeps_the_image_a_guard_runs() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use zcd_core::ports::DockerImage;
+
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    let repository = system_repository(&project());
+    world.ar.push_image(
+        &repository,
+        DockerImage {
+            package: "killswitch".into(),
+            digest: "sha256:guard".into(),
+            tags: Vec::new(),
+            size_bytes: 1,
+            uploaded_at: UNIX_EPOCH + Duration::from_secs(0),
+        },
+    );
+    let mut guard = app_service(&project(), "zcd-ks-shop");
+    guard.name = zcd_core::ks_guard::guard_service(&project(), "shop");
+    guard.image = Some(format!(
+        "us-central1-docker.pkg.dev/{}/zcd-system/killswitch@sha256:guard",
+        project()
+    ));
+    world.run.insert_service(guard);
+
+    let mut files = sources().files().to_vec();
+    files[2].bytes.extend_from_slice(b"# v2\n");
+    let newer = KillswitchSources::from_files(files).expect("valid");
+    let plan = block_on(plan_init(
+        world.ports(),
+        &request(),
+        &newer,
+        &dist(),
+        &world.plans,
+        at(T0 + 60),
+    ))
+    .expect("plan");
+    let stored = plan.stored.as_ref().expect("stored");
+    block_on(apply_init(
+        world.ports(),
+        &world.plans,
+        &stored.id,
+        None,
+        &newer,
+        &dist(),
+        at(T0 + 61),
+    ))
+    .expect("apply");
+    let left: Vec<String> = world
+        .ar
+        .images(&repository)
+        .into_iter()
+        .map(|image| image.digest)
+        .collect();
+    assert!(
+        left.contains(&"sha256:guard".to_owned()),
+        "the guard's image stays: {left:?}"
     );
 }
 
@@ -2223,6 +2289,8 @@ fn app_service(project: &ProjectId, name: &str) -> Service {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: Some("europe-west1-docker.pkg.dev/p/zcd-apps/app:1".into()),
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -2880,6 +2948,47 @@ fn a_state_bound_to_another_project_is_refused() {
         assert!(matches!(err, InitError::HardStopProject { .. }), "{err}");
         assert!(err.to_string().contains("zcd-other-123456"), "{err}");
     }
+}
+
+#[test]
+fn the_hard_stop_of_a_graduated_project_is_not_turned_on_by_init() {
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    let object = state_object(world.number());
+    let stored = world.objects.object(&object).expect("state");
+    let mut state = KsState::parse(&stored.bytes).expect("state");
+    assert_eq!(state.hard_stop.mode, HardStopMode::Off);
+    state.set_graduate(Some(GraduateState {
+        app: "notes".into(),
+        ceiling: "10".parse().expect("amount"),
+        currency: "EUR".into(),
+        fixed_monthly: "8".parse().expect("amount"),
+        on_ceiling: OnCeiling::Stop,
+        budget_id: "budget-1".into(),
+        prices_sha256: "ab".repeat(32),
+        ceiling_alert: None,
+    }));
+    world
+        .objects
+        .put(&object, &state.to_canonical_bytes().expect("encode"));
+    let err = world
+        .plan(
+            &InitRequest {
+                accept_hard_stop: Some(project()),
+                ..request()
+            },
+            at(T0 + 60),
+        )
+        .expect_err("refused");
+    assert!(matches!(err, InitError::HardStopGraduated { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("graduated app notes"), "{text}");
+    assert!(
+        text.contains("zcd graduate --accept-hard-stop=notes"),
+        "{text}"
+    );
+    // Without the consent flag init leaves the hard stop alone and plans as usual.
+    world.plan(&request(), at(T0 + 60)).expect("plans");
 }
 
 /// Stores `edit`ed copy of `plan` under a fresh id, the way someone editing the plan file and
@@ -3826,4 +3935,247 @@ fn fast_alerts_need_the_tripwire_and_an_edited_plan_cannot_delete_other_resource
     world
         .apply(&plan, at(T0 + 61))
         .expect("the real plan applies");
+}
+
+// ---------------------------------------------------------------------------------------------
+// An app's paid project (label `zcd-graduate`)
+// ---------------------------------------------------------------------------------------------
+
+/// The topic of the guard of `notes` in its old project, which the paid project's budget
+/// notifies.
+const GUARD_TOPIC: &str = "projects/zcd-home-0a1b2c/topics/zcd-ks-budget-notes";
+
+fn notes_ceiling() -> GraduateState {
+    GraduateState {
+        app: "notes".into(),
+        ceiling: "10".parse().expect("amount"),
+        currency: "EUR".into(),
+        fixed_monthly: "8".parse().expect("amount"),
+        on_ceiling: OnCeiling::Stop,
+        budget_id: "budget-1".into(),
+        prices_sha256: "ab".repeat(32),
+        ceiling_alert: None,
+    }
+}
+
+impl World {
+    /// After a first `zcd init`: the project as `zcd graduate` leaves it, with `graduate` in
+    /// the state (`in_state`) and the project labels `extra`, its zcd budget at the ceiling
+    /// (thresholds 50/90/100, the guard's topic), and its spend-cap budget.
+    fn graduated(&self, in_state: bool, extra: &Labels) -> zcd_core::ports::BudgetName {
+        let object = state_object(self.number());
+        let stored = self.objects.object(&object).expect("state");
+        let mut state = KsState::parse(&stored.bytes).expect("state");
+        if in_state {
+            state.set_graduate(Some(notes_ceiling()));
+        }
+        self.objects
+            .put(&object, &state.to_canonical_bytes().expect("encode"));
+        let mut labels = self.projects.project(&project()).expect("project").labels;
+        labels.insert("zcd-graduate".into(), "notes".into());
+        labels.extend(extra.clone());
+        block_on(zcd_core::ports::ProjectsApi::set_labels(
+            &self.projects,
+            &project(),
+            &labels,
+            None,
+        ))
+        .expect("labels");
+        let budget = self.zcd_budget();
+        block_on(self.budgets.update_budget(
+            &budget.name,
+            &zcd_core::ports::BudgetSpec {
+                display_name: budget.display_name.clone(),
+                amount: eur(10),
+                projects: budget.projects.clone(),
+                threshold_percents: zcd_core::reconcile::init::PAID_BUDGET_THRESHOLDS.to_vec(),
+                credit_types: budget.credit_types.clone(),
+                pubsub_topic: Some(GUARD_TOPIC.into()),
+            },
+        ))
+        .expect("budget at the ceiling");
+        let cap = block_on(self.budgets.create_spend_cap_budget(
+            &BillingAccountId(ACCOUNT.into()),
+            &zcd_core::ports::SpendCapBudgetSpec {
+                display_name: zcd_core::reconcile::graduate::create::spend_cap_display_name(
+                    &project(),
+                ),
+                amount: eur(9),
+                project: self.number(),
+                service: zcd_core::ports::CLOUD_RUN_SERVICE_ID.into(),
+            },
+        ))
+        .expect("spend cap");
+        self.budgets.clear_calls();
+        cap.name
+    }
+
+    fn zcd_budget(&self) -> zcd_core::ports::Budget {
+        block_on(self.budgets.list_budgets(&BillingAccountId(ACCOUNT.into())))
+            .expect("budgets")
+            .into_iter()
+            .find(|budget| budget.display_name == budget_display_name(&project()))
+            .expect("zcd budget")
+    }
+
+    fn set_budget_amount(&self, units: i64) {
+        block_on(
+            self.budgets
+                .set_budget_amount(&self.zcd_budget().name, &eur(units)),
+        )
+        .expect("amount");
+    }
+}
+
+fn eur(units: i64) -> Money {
+    Money {
+        currency_code: "EUR".into(),
+        units,
+        nanos: 0,
+    }
+}
+
+/// A repeated `zcd init` in a paid project keeps its budget at the ceiling (not 1), with the
+/// e-mail thresholds 50/90/100 and the guard's topic, and never touches the spend-cap budget.
+#[test]
+fn a_paid_projects_budget_stays_at_its_ceiling() {
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    let cap = world.graduated(true, &Labels::new());
+    let cap_before = world.budgets.budget(&cap).expect("cap");
+    let plan = world.plan(&request(), at(T0 + 60)).expect("plan");
+    assert!(
+        !ops(&plan).iter().any(|op| op.contains("budget")),
+        "{:?}",
+        ops(&plan)
+    );
+
+    // Someone set the budget to 1 by hand: back to the ceiling, the rest as it is.
+    world.set_budget_amount(1);
+    let plan = world.plan(&request(), at(T0 + 120)).expect("plan");
+    let update = plan
+        .spec
+        .changes
+        .iter()
+        .find_map(|change| match change {
+            InitChange::UpdateBudget { differences, .. } => Some(differences.clone()),
+            _ => None,
+        })
+        .expect("budget update");
+    assert_eq!(update, ["amount 1 EUR → 10 EUR"]);
+    world.apply(&plan, at(T0 + 121)).expect("apply");
+    let budget = world.zcd_budget();
+    assert_eq!(budget.amount, Some(eur(10)));
+    assert_eq!(budget.threshold_percents, [50, 90, 100]);
+    assert_eq!(budget.pubsub_topic.as_deref(), Some(GUARD_TOPIC));
+    assert_eq!(world.budgets.budget(&cap), Some(cap_before));
+    assert_eq!(
+        world.budgets.stored_spend_cap(&cap).map(|cap| cap.input),
+        Some(zcd_core::ports::SpendCapInput::Configured)
+    );
+    assert!(
+        world
+            .budgets
+            .calls()
+            .iter()
+            .all(|call| !format!("{call:?}").contains(&cap.0)),
+        "the spend-cap budget is never written"
+    );
+    let again = world.plan(&request(), at(T0 + 180)).expect("plan");
+    assert!(
+        !ops(&again).iter().any(|op| op.contains("budget")),
+        "{:?}",
+        ops(&again)
+    );
+}
+
+/// Without `graduate` in the state the ceiling comes from the `zcd-grad-*` mirror labels.
+#[test]
+fn a_paid_projects_budget_follows_the_mirror_labels_without_the_state() {
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    let mirrors = zcd_core::reconcile::graduate::mirrors::Mirrors::from_state(&notes_ceiling())
+        .expect("mirrors");
+    world.graduated(false, &mirrors.to_labels());
+    world.set_budget_amount(1);
+    let plan = world.plan(&request(), at(T0 + 60)).expect("plan");
+    assert!(plan.spec.changes.iter().any(|change| matches!(
+        change,
+        InitChange::UpdateBudget { differences, .. } if differences == &["amount 1 EUR → 10 EUR"]
+    )));
+}
+
+/// Neither the state nor the mirrors tell the ceiling: the budget step is skipped with an
+/// error, the budget is left as it is. A paid project without a zcd budget gets none from init.
+#[test]
+fn a_paid_projects_budget_step_is_skipped_when_the_ceiling_is_unknown() {
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    world.graduated(false, &Labels::new());
+    world.set_budget_amount(1);
+    let plan = world.plan(&request(), at(T0 + 60)).expect("plan");
+    assert!(
+        !ops(&plan).iter().any(|op| op.contains("budget")),
+        "{:?}",
+        ops(&plan)
+    );
+    assert!(
+        plan.notes.iter().any(|note| note.starts_with("error:")
+            && note.contains("ceiling is unknown")
+            && note.contains("budget step is skipped")),
+        "{:?}",
+        plan.notes
+    );
+
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    world.graduated(true, &Labels::new());
+    block_on(world.budgets.delete_budget(&world.zcd_budget().name)).expect("delete");
+    let plan = world.plan(&request(), at(T0 + 60)).expect("plan");
+    assert!(
+        !ops(&plan).iter().any(|op| op.contains("budget")),
+        "{:?}",
+        ops(&plan)
+    );
+    assert!(
+        plan.notes
+            .iter()
+            .any(|note| note.starts_with("error:") && note.contains("has no budget")),
+        "{:?}",
+        plan.notes
+    );
+}
+
+/// The project that runs the guard of a paid project: a hard stop would stop the guard too.
+#[test]
+fn the_hard_stop_is_refused_in_a_project_with_a_guard() {
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    world.run.insert_service(Service {
+        name: zcd_core::ks_guard::guard_service(&project(), "notes"),
+        ..app_service(&project(), "zcd-ks-notes")
+    });
+    let consent = InitRequest {
+        accept_hard_stop: Some(project()),
+        ..request()
+    };
+    let err = world.plan(&consent, at(T0 + 60)).expect_err("refused");
+    assert!(matches!(err, InitError::HardStopGuard { .. }), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("paid project of notes (zcd-ks-notes)"),
+        "{text}"
+    );
+    assert!(text.contains("on_ceiling = \"unlink\""), "{text}");
+    assert_eq!(world.state().hard_stop.mode, HardStopMode::Off);
+    // Without the flag init plans as usual; a look-alike in another region is no guard.
+    world.plan(&request(), at(T0 + 60)).expect("plans");
+    let world = World::new();
+    world.converge(&request(), at(T0));
+    world
+        .run
+        .insert_service(app_service(&project(), "zcd-ks-notes"));
+    world
+        .plan(&consent, at(T0 + 60))
+        .expect("not a guard: europe-west1");
 }

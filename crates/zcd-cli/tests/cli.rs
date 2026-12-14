@@ -428,3 +428,98 @@ fn a_preview_deploy_is_refused_before_any_request_when_its_password_cannot_be_sa
         .collect();
     assert_eq!(left, Vec::<std::ffi::OsString>::new());
 }
+
+#[test]
+fn graduate_and_downgrade_parse_their_flags_and_refuse_what_they_cannot_do() {
+    let out = zcd()
+        .args(["graduate", "--help"])
+        .output()
+        .expect("run zcd graduate --help");
+    assert!(out.status.success(), "exit status: {:?}", out.status);
+    // clap prints the binary's file name, which is `zcd.exe` on Windows.
+    let help = String::from_utf8_lossy(&out.stdout).replace("Usage: zcd.exe ", "Usage: zcd ");
+    insta::assert_snapshot!("zcd_graduate_help", help);
+    let out = zcd()
+        .args(["downgrade", "--help"])
+        .output()
+        .expect("run zcd downgrade --help");
+    assert!(out.status.success(), "exit status: {:?}", out.status);
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        help.contains("[possible values: neon, firestore]"),
+        "{help}"
+    );
+    let out = zcd().arg("--help").output().expect("run zcd --help");
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        help.contains("graduate") && help.contains("downgrade"),
+        "{help}"
+    );
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let repo = tempfile::tempdir().expect("tempdir");
+    let run = |args: &[&str]| {
+        zcd()
+            .args(args)
+            .arg("--dir")
+            .arg(repo.path())
+            .env("ZCD_OFFLINE", "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .output()
+            .expect("run zcd")
+    };
+    // Without zcd.toml there is nothing to move.
+    let out = run(&["graduate", "--share-billing-account"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no zcd.toml"), "{stderr}");
+
+    std::fs::write(
+        repo.path().join("zcd.toml"),
+        "schema = 1\nname = \"shop\"\nrecipe = \"static\"\n",
+    )
+    .expect("manifest");
+    // graduate refuses a zcd.toml without a project before any call to Google Cloud.
+    for args in [
+        &[
+            "graduate",
+            "shop",
+            "--share-billing-account",
+            "--stage",
+            "create",
+        ][..],
+        &["graduate", "--share-billing-account"],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("names no project"), "{stderr}");
+    }
+    // downgrade too: the app needs a zero-cost project to go back to.
+    let out = run(&["downgrade", "shop", "--database", "neon"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("names no project"), "{stderr}");
+    // Another app's name is refused.
+    let out = run(&["downgrade", "blog"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("app blog is not the app of"), "{stderr}");
+
+    // A usage error masks the billing account it echoes.
+    let out = zcd()
+        .args([
+            "graduate",
+            "--billing-account",
+            "000000-000000-000000",
+            "--share-billing-account",
+        ])
+        .output()
+        .expect("run zcd");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for full in ACCOUNT_DATA {
+        assert!(!stderr.contains(full), "{stderr}");
+    }
+}

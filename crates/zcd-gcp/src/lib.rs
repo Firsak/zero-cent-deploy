@@ -33,7 +33,12 @@
 //! * [`secrets`]: `SecretsApi` over Secret Manager v1;
 //! * [`asset`]: `AssetApi` over Cloud Asset Inventory v1 (`searchAllResources`);
 //! * [`scheduler`]: `SchedulerApi` over Cloud Scheduler v1 (scheduled rebuilds);
-//! * [`wif`]: `WorkloadIdentityApi` over IAM v1 Workload Identity pools and providers.
+//! * [`wif`]: `WorkloadIdentityApi` over IAM v1 Workload Identity pools and providers;
+//! * [`cloudsql`]: `CloudSqlApi` over the Cloud SQL Admin API v1;
+//! * [`run_jobs`]: `RunJobsApi` over Cloud Run Admin v2 jobs and executions (log over Logging);
+//! * [`catalog`]: `CatalogApi` over the Cloud Billing Catalog API v1;
+//! * [`oci`], [`firestore_data`]: the other adapters of a paid app's own project (not
+//!   implemented yet).
 //!
 //! `ImageBuilder` gets its docker adapter in `zcd-cli`; `DnsApi` (Cloudflare) lives in
 //! `zcd-ext`.
@@ -44,11 +49,14 @@ pub mod asset;
 pub mod auth;
 pub mod billing;
 pub mod budgets;
+pub mod catalog;
+pub mod cloudsql;
 pub mod compute;
 pub mod enablement;
 pub mod errors;
 pub mod firebase;
 pub mod firestore;
+pub mod firestore_data;
 pub mod hosting;
 pub mod http;
 pub mod iam;
@@ -56,11 +64,13 @@ pub mod labels;
 pub mod logging;
 pub mod lro;
 pub mod monitoring;
+pub mod oci;
 pub mod offline;
 pub mod program;
 pub mod projects;
 pub mod pubsub;
 pub mod run;
+pub mod run_jobs;
 pub mod scheduler;
 pub mod secrets;
 pub mod service_usage;
@@ -74,6 +84,8 @@ pub use asset::AssetRest;
 pub use auth::{AdcTokenSource, CredentialsEnv, GcloudTokenSource, TokenChain};
 pub use billing::BillingRest;
 pub use budgets::BudgetsRest;
+pub use catalog::CatalogRest;
+pub use cloudsql::CloudSqlRest;
 pub use compute::ComputeRest;
 pub use enablement::EnablementWait;
 pub use firebase::FirebaseRest;
@@ -88,6 +100,7 @@ pub use offline::NetworkPolicy;
 pub use projects::ProjectsRest;
 pub use pubsub::PubSubRest;
 pub use run::RunRest;
+pub use run_jobs::RunJobsRest;
 pub use scheduler::SchedulerRest;
 pub use secrets::SecretsRest;
 pub use service_usage::ServiceUsageRest;

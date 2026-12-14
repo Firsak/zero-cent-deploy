@@ -9,6 +9,15 @@
 //!   call goes through [`EnablementWait`] (20 s steps, 3 min);
 //! * the quota project header is the zcd project ([`GcpClient`]).
 //!
+//! A spend-cap budget ([`BudgetsApi::create_spend_cap_budget`]) gets the only form the Budget API
+//! reference allows: one project, one service (`services/<id>`), `EXCLUDE_ALL_CREDITS`, the
+//! month, exactly the `CURRENT_SPEND` thresholds 0.5, 0.8 and 1.0, project-level e-mail
+//! recipients and **no** Pub/Sub topic. Verified live: other thresholds and a topic get 400.
+//! `spendCap.inputState` is `CONFIGURED` on create; lifting a cap until the next period is a
+//! `PATCH ?updateMask=spendCap.inputState` to `AWAITING_NEXT_PERIOD`. Whether the cap stopped
+//! Cloud Run shows only in `spendCap.outputState`; a state zcd does not know is reported as such
+//! ([`SpendCapOutput::Other`]), never as "configured".
+//!
 //! Accounts may hold foreign budgets (Firebase ones, other tools). Listing reads only the fields
 //! the domain models and ignores others, so a foreign filter never breaks `zcd init`; threshold
 //! rules with `FORECASTED_SPEND` are skipped (the kill switch reacts to current spend only).
@@ -21,7 +30,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use zcd_core::ports::{
     BillingAccountId, Budget, BudgetName, BudgetSpec, BudgetsApi, CreditTypesTreatment, Money,
-    PortError, ProjectNumber,
+    PortError, ProjectNumber, SpendCap, SpendCapBudgetSpec, SpendCapInput, SpendCapOutput,
 };
 
 use crate::enablement::EnablementWait;
@@ -30,6 +39,10 @@ use crate::wire::{opt_int64, unsupported};
 
 /// Fields [`BudgetsApi::update_budget`] rewrites.
 const MANAGED_FIELDS: &str = "displayName,amount,budgetFilter,thresholdRules,notificationsRule";
+/// The only thresholds a spend-cap budget may have, in percent.
+pub const SPEND_CAP_THRESHOLDS: [u16; 3] = [50, 80, 100];
+/// Field mask of [`BudgetsApi::set_spend_cap_input`].
+const SPEND_CAP_INPUT_MASK: &str = "spendCap.inputState";
 
 /// Cloud Billing Budget API v1 adapter.
 pub struct BudgetsRest {
@@ -80,14 +93,20 @@ impl BudgetsRest {
         mask: &str,
         body: &Value,
     ) -> Result<Budget, PortError> {
+        budget_from_wire(self.patch_wire(budget, mask, body).await?)
+    }
+
+    async fn patch_wire(
+        &self,
+        budget: &BudgetName,
+        mask: &str,
+        body: &Value,
+    ) -> Result<WireBudget, PortError> {
         let mut url = self.url(&budget_path(budget)?)?;
         url.query_pairs_mut().append_pair("updateMask", mask);
         let url = &url;
         self.wait
-            .run(|| async move {
-                let wire: WireBudget = self.client.patch(url.clone(), body).await?;
-                budget_from_wire(wire)
-            })
+            .run(|| async move { self.client.patch(url.clone(), body).await })
             .await
     }
 }
@@ -135,6 +154,62 @@ impl BudgetsApi for BudgetsRest {
         let body = budget_to_wire(spec)?;
         self.patch(budget, MANAGED_FIELDS, &body).await
     }
+
+    async fn create_spend_cap_budget(
+        &self,
+        account: &BillingAccountId,
+        spec: &SpendCapBudgetSpec,
+    ) -> Result<Budget, PortError> {
+        let url = self.url(&format!(
+            "billingAccounts/{}/budgets",
+            account_segment(account)?
+        ))?;
+        let body = &spend_cap_budget_to_wire(spec)?;
+        let url = &url;
+        // A 403 SERVICE_DISABLED answer means the POST did not take effect: safe to repeat.
+        self.wait
+            .run(|| async move {
+                let wire: WireBudget = self.client.post(url.clone(), body).await?;
+                budget_from_wire(wire)
+            })
+            .await
+    }
+
+    async fn spend_cap(&self, budget: &BudgetName) -> Result<Option<SpendCap>, PortError> {
+        let url = &self.url(&budget_path(budget)?)?;
+        let wire: WireBudget = self
+            .wait
+            .run(|| async move { self.client.get(url.clone()).await })
+            .await?;
+        wire.spend_cap
+            .map(|cap| spend_cap_from_wire(budget, cap))
+            .transpose()
+    }
+
+    async fn set_spend_cap_input(
+        &self,
+        budget: &BudgetName,
+        input: SpendCapInput,
+    ) -> Result<SpendCap, PortError> {
+        let body = json!({ "spendCap": { "inputState": input_to_wire(input) } });
+        let wire = self.patch_wire(budget, SPEND_CAP_INPUT_MASK, &body).await?;
+        let cap = wire.spend_cap.ok_or_else(|| {
+            unsupported(format!(
+                "budget {} answered the spend cap change without a spend cap",
+                budget.0
+            ))
+        })?;
+        spend_cap_from_wire(budget, cap)
+    }
+
+    async fn delete_budget(&self, budget: &BudgetName) -> Result<(), PortError> {
+        let url = &self.url(&budget_path(budget)?)?;
+        let _: Value = self
+            .wait
+            .run(|| async move { self.client.delete(url.clone()).await })
+            .await?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -164,6 +239,17 @@ struct WireBudget {
     threshold_rules: Vec<WireThreshold>,
     #[serde(default)]
     notifications_rule: WireNotifications,
+    #[serde(default)]
+    spend_cap: Option<WireSpendCap>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSpendCap {
+    #[serde(default)]
+    input_state: Option<String>,
+    #[serde(default)]
+    output_state: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -264,6 +350,35 @@ fn budget_from_wire(wire: WireBudget) -> Result<Budget, PortError> {
     })
 }
 
+fn spend_cap_from_wire(budget: &BudgetName, wire: WireSpendCap) -> Result<SpendCap, PortError> {
+    let input = match wire.input_state.as_deref() {
+        Some("CONFIGURED") => SpendCapInput::Configured,
+        Some("AWAITING_NEXT_PERIOD") => SpendCapInput::AwaitingNextPeriod,
+        other => {
+            return Err(unsupported(format!(
+                "budget {} has spend cap input state {}",
+                budget.0,
+                other.unwrap_or("(none)")
+            )));
+        }
+    };
+    let output = match wire.output_state.as_deref() {
+        Some("CONFIGURED") => SpendCapOutput::Configured,
+        Some("ENFORCED") => SpendCapOutput::Enforced,
+        Some("AWAITING_NEXT_PERIOD") => SpendCapOutput::AwaitingNextPeriod,
+        Some(other) => SpendCapOutput::Other(other.to_owned()),
+        None => SpendCapOutput::Other("STATE_UNSPECIFIED".into()),
+    };
+    Ok(SpendCap { input, output })
+}
+
+fn input_to_wire(input: SpendCapInput) -> &'static str {
+    match input {
+        SpendCapInput::Configured => "CONFIGURED",
+        SpendCapInput::AwaitingNextPeriod => "AWAITING_NEXT_PERIOD",
+    }
+}
+
 /// `0.5` → 50. Fractions of a percent cannot be represented and fail closed.
 fn percent_from_wire(name: &BudgetName, fraction: f64) -> Result<u16, PortError> {
     let percent = (fraction * 100.0).round();
@@ -334,6 +449,51 @@ fn budget_to_wire(spec: &BudgetSpec) -> Result<Value, PortError> {
         "amount": { "specifiedAmount": money_to_wire(&spec.amount)? },
         "thresholdRules": thresholds,
         "notificationsRule": notifications,
+    }))
+}
+
+/// The one form of a spend-cap budget Google accepts; the spec cannot carry a topic, and the body
+/// never names one.
+fn spend_cap_budget_to_wire(spec: &SpendCapBudgetSpec) -> Result<Value, PortError> {
+    let invalid = |message: String| PortError::InvalidArgument { message };
+    let service = spec.service.as_bytes();
+    if service.is_empty()
+        || !service
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return Err(invalid(format!(
+            "`{}` is not a billing service ID",
+            spec.service
+        )));
+    }
+    if spec.amount.units < 0 || spec.amount.nanos < 0 {
+        return Err(invalid(format!(
+            "a spend cap of {} units and {} nanos is negative",
+            spec.amount.units, spec.amount.nanos
+        )));
+    }
+    let thresholds: Vec<Value> = SPEND_CAP_THRESHOLDS
+        .iter()
+        .map(|percent| {
+            json!({
+                "thresholdPercent": f64::from(*percent) / 100.0,
+                "spendBasis": "CURRENT_SPEND",
+            })
+        })
+        .collect();
+    Ok(json!({
+        "displayName": spec.display_name,
+        "budgetFilter": {
+            "projects": [format!("projects/{}", spec.project.0)],
+            "services": [format!("services/{}", spec.service)],
+            "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+            "calendarPeriod": "MONTH",
+        },
+        "amount": { "specifiedAmount": money_to_wire(&spec.amount)? },
+        "thresholdRules": thresholds,
+        "notificationsRule": { "enableProjectLevelRecipients": true },
+        "spendCap": { "inputState": input_to_wire(SpendCapInput::Configured) },
     }))
 }
 

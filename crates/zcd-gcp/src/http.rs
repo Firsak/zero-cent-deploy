@@ -33,7 +33,7 @@ use reqwest::header::{
 use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zcd_core::ports::{PortError, ProjectId, SecretValue, TokenSource};
+use zcd_core::ports::{PortError, ProjectId, QuotaRoutes, SecretValue, TokenSource};
 
 use crate::auth::{CREDENTIALS_ENV, GITHUB_ACTIONS_ENV};
 use crate::errors;
@@ -79,6 +79,8 @@ pub const SCHEDULER_ENDPOINT: &str = "https://cloudscheduler.googleapis.com/";
 pub const FIRESTORE_ENDPOINT: &str = "https://firestore.googleapis.com/";
 /// Production Firebase Rules API root.
 pub const FIREBASE_RULES_ENDPOINT: &str = "https://firebaserules.googleapis.com/";
+/// Production Cloud SQL Admin API root.
+pub const SQL_ADMIN_ENDPOINT: &str = "https://sqladmin.googleapis.com/";
 
 /// Base URLs of the APIs (overridden in contract tests to point at a local mock server).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub struct Endpoints {
     pub firestore: Url,
     /// Firebase Rules API root.
     pub firebase_rules: Url,
+    /// Cloud SQL Admin API root.
+    pub sql_admin: Url,
 }
 
 /// Parses one of the `*_ENDPOINT` constants.
@@ -149,6 +153,7 @@ impl Default for Endpoints {
             scheduler: google(SCHEDULER_ENDPOINT),
             firestore: google(FIRESTORE_ENDPOINT),
             firebase_rules: google(FIREBASE_RULES_ENDPOINT),
+            sql_admin: google(SQL_ADMIN_ENDPOINT),
         }
     }
 }
@@ -175,7 +180,8 @@ impl Endpoints {
             asset: root.clone(),
             scheduler: root.clone(),
             firestore: root.clone(),
-            firebase_rules: root,
+            firebase_rules: root.clone(),
+            sql_admin: root,
         })
     }
 }
@@ -409,6 +415,7 @@ impl GcpClientBuilder {
             http,
             tokens: self.tokens,
             quota_project: RwLock::new(self.quota_project),
+            routes: RwLock::new(None),
             github_actions_wif: self.github_actions_wif,
             network: self.network,
             endpoints: self.endpoints,
@@ -424,6 +431,9 @@ pub struct GcpClient {
     tokens: Arc<dyn TokenSource>,
     /// Shared by every adapter over this client, switched once bootstrap is over.
     quota_project: RwLock<QuotaProject>,
+    /// Quota project per target project (a command that works in two projects); when set it
+    /// decides instead of `quota_project`.
+    routes: RwLock<Option<QuotaRoutes>>,
     /// GitHub Actions with Workload Identity: no quota project, whatever `quota_project` says.
     github_actions_wif: bool,
     network: NetworkPolicy,
@@ -478,6 +488,30 @@ impl GcpClient {
             QuotaProject::None
         } else {
             self.quota_project()
+        }
+    }
+
+    /// Sends every later request the quota project `routes` gives the project it targets
+    /// ([`target_project`]); `None` goes back to the single mode of
+    /// [`GcpClient::set_quota_project`].
+    pub fn set_quota_routes(&self, routes: Option<QuotaRoutes>) {
+        *self.routes.write().unwrap_or_else(PoisonError::into_inner) = routes;
+    }
+
+    /// What a request to `url` sends: [`QuotaProject::None`] with GitHub Actions Workload
+    /// Identity credentials, else the route of its target project when routes are set, else
+    /// [`GcpClient::quota_project`].
+    pub fn sent_quota_project_for(&self, url: &Url) -> QuotaProject {
+        if self.github_actions_wif {
+            return QuotaProject::None;
+        }
+        let routes = self.routes.read().unwrap_or_else(PoisonError::into_inner);
+        match routes.as_ref() {
+            None => self.quota_project(),
+            Some(routes) => match routes.for_target(target_project(url).as_ref()) {
+                Some(project) => QuotaProject::Project(project.clone()),
+                None => QuotaProject::None,
+            },
         }
     }
 
@@ -576,12 +610,39 @@ impl GcpClient {
         B: Serialize + ?Sized,
         T: DeserializeOwned,
     {
+        self.send_secret(Method::POST, url, body, secret).await
+    }
+
+    /// `PUT` a JSON body that carries `secret` (Cloud SQL `users.update` with a password) and
+    /// decode the JSON answer, redacted and never quoted like [`GcpClient::post_secret`].
+    pub async fn put_secret<B, T>(
+        &self,
+        url: Url,
+        body: &B,
+        secret: &SecretValue,
+    ) -> Result<T, PortError>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        self.send_secret(Method::PUT, url, body, secret).await
+    }
+
+    async fn send_secret<B, T>(
+        &self,
+        method: Method,
+        url: Url,
+        body: &B,
+        secret: &SecretValue,
+    ) -> Result<T, PortError>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
         let mut body = encode_body(body)?;
         body.secrets = secret_forms(secret.expose());
         let resource = resource_of(&url);
-        let (_, bytes) = self
-            .execute(Method::POST, url, Some(body), &resource)
-            .await?;
+        let (_, bytes) = self.execute(method, url, Some(body), &resource).await?;
         serde_json::from_slice(&bytes).map_err(|_| PortError::Unsupported {
             message: format!(
                 "cannot decode the response for {resource} (not quoted: the request carried a \
@@ -645,6 +706,107 @@ impl GcpClient {
             }),
         )
         .await
+    }
+
+    /// Sends a request of an API that is not JSON (the Docker registry API) and hands back the
+    /// response with its body unread, so the caller can stream it. 2xx and 3xx answers come back
+    /// (the client follows no redirect: the caller decides where a `Location` may lead); any
+    /// other status is a typed error after the same retries as every request, judged as if the
+    /// method were `request.retry_as`. Without `request.authenticated` neither the bearer token
+    /// nor `x-goog-user-project` is sent (a pre-signed download URL).
+    pub(crate) async fn send_raw(
+        &self,
+        request: RawRequest,
+    ) -> Result<reqwest::Response, PortError> {
+        let RawRequest {
+            method,
+            url,
+            headers: extra,
+            body,
+            authenticated,
+            retry_as,
+            timeout,
+        } = request;
+        // Offline refusal comes first: no token fetch, no DNS lookup, no socket.
+        self.network.check(&url)?;
+        let resource = resource_of(&url);
+        let max_attempts = self.retry.max_attempts.max(1);
+        let mut attempt = 1;
+        let mut token_tries = 0;
+        loop {
+            let mut headers = extra.clone();
+            let mut token = None;
+            if authenticated {
+                let current = match self.tokens.access_token().await {
+                    Ok(token) => token,
+                    Err(PortError::Unavailable { .. }) if token_tries + 1 < TOKEN_ATTEMPTS => {
+                        token_tries += 1;
+                        tokio::time::sleep(self.retry.backoff(token_tries)).await;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                let mut bearer = HeaderValue::from_str(&format!("Bearer {}", current.secret()))
+                    .map_err(|_| PortError::Unauthenticated {
+                        message: "the access token contains characters not allowed in an HTTP \
+                                  header"
+                            .into(),
+                    })?;
+                bearer.set_sensitive(true);
+                headers.insert(AUTHORIZATION, bearer);
+                set_quota_header(&mut headers, &self.sent_quota_project_for(&url))?;
+                token = Some(current);
+            }
+            let mut builder = self.http.request(method.clone(), url.clone());
+            if let Some(timeout) = timeout {
+                builder = builder.timeout(timeout);
+            }
+            if let Some((bytes, content_type)) = &body {
+                headers.insert(CONTENT_TYPE, content_type.clone());
+                builder = builder.body(bytes.clone());
+            }
+            let (retry_after, rate_limited) = match builder.headers(headers).send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    if status.is_success() || status.is_redirection() {
+                        return Ok(response);
+                    }
+                    let retry_after = parse_retry_after(response.headers());
+                    if !is_retryable(&retry_as, Failure::Status(status)) || attempt >= max_attempts
+                    {
+                        let bytes = response.bytes().await.unwrap_or_default();
+                        let body = match &token {
+                            Some(token) => redacted(&bytes, token.secret(), &[]),
+                            None => bytes.to_vec(),
+                        };
+                        return Err(with_attempts(
+                            errors::from_http(status.as_u16(), &body, &resource),
+                            attempt,
+                        ));
+                    }
+                    (retry_after, status == StatusCode::TOO_MANY_REQUESTS)
+                }
+                Err(err) => {
+                    let failure = if err.is_connect() {
+                        Failure::Connect
+                    } else if err.is_timeout() {
+                        Failure::Timeout
+                    } else {
+                        Failure::Other
+                    };
+                    if !is_retryable(&retry_as, failure) || attempt >= max_attempts {
+                        return Err(PortError::Unavailable {
+                            message: format!(
+                                "{method} {resource} failed after {attempt} attempt(s): {err}"
+                            ),
+                        });
+                    }
+                    (None, false)
+                }
+            };
+            tokio::time::sleep(self.retry.retry_delay(attempt, retry_after, rate_limited)).await;
+            attempt += 1;
+        }
     }
 
     async fn call<T: DeserializeOwned>(
@@ -711,7 +873,7 @@ impl GcpClient {
                 })?;
             bearer.set_sensitive(true);
             headers.insert(AUTHORIZATION, bearer);
-            set_quota_header(&mut headers, &self.sent_quota_project())?;
+            set_quota_header(&mut headers, &self.sent_quota_project_for(&url))?;
             let mut request = self.http.request(method.clone(), url.clone());
             if let Some(body) = &body {
                 headers.insert(CONTENT_TYPE, body.content_type.clone());
@@ -774,6 +936,17 @@ impl GcpClient {
     }
 }
 
+/// The project a request targets: the segment after the first `projects` segment of its path
+/// (`v2/projects/<id>/locations/...`, `v1/projects/<id>:addFirebase`), when it is a project ID.
+/// A project number, a billing account or a bucket path names none.
+pub fn target_project(url: &Url) -> Option<ProjectId> {
+    let mut segments = url.path_segments()?;
+    segments.find(|segment| *segment == "projects")?;
+    let next = segments.next()?;
+    let id = next.split(':').next().unwrap_or(next);
+    ProjectId::parse(id).ok()
+}
+
 /// Applies a [`QuotaProject`] mode to request headers: `Project` replaces every earlier value
 /// (never append), `None` removes them all.
 pub fn set_quota_header(headers: &mut HeaderMap, quota: &QuotaProject) -> Result<(), PortError> {
@@ -797,6 +970,23 @@ pub fn apply_quota_project(headers: &mut HeaderMap, project: &ProjectId) -> Resu
     // "projects/<adc>,<zcd>" 400 seen against the live API.
     headers.insert(HeaderName::from_static(QUOTA_PROJECT_HEADER), value);
     Ok(())
+}
+
+/// A request for [`GcpClient::send_raw`].
+pub(crate) struct RawRequest {
+    pub method: Method,
+    pub url: Url,
+    /// Headers besides the bearer token, the quota project and `Content-Type`.
+    pub headers: HeaderMap,
+    /// Bytes and their `Content-Type`.
+    pub body: Option<(Vec<u8>, HeaderValue)>,
+    /// Send the bearer token and `x-goog-user-project`.
+    pub authenticated: bool,
+    /// Retried as if it were this method (POST: only when the request provably did not take
+    /// effect).
+    pub retry_as: Method,
+    /// Replaces the client's 60 s limit for the whole request (a blob of hundreds of MB).
+    pub timeout: Option<Duration>,
 }
 
 /// A request body with its content type. No `Debug`: it may carry a secret.
@@ -1234,6 +1424,73 @@ mod tests {
     }
 
     #[test]
+    fn quota_routes_follow_the_project_a_request_targets() {
+        let project = |id: &str| ProjectId::parse(id).expect("project");
+        let url = |text: &str| Url::parse(text).expect("url");
+        let old = project("zcd-home-4f2a1c");
+        let paid = project("zcd-shop-9b8c7d");
+        assert_eq!(
+            target_project(&url(
+                "https://run.googleapis.com/v2/projects/zcd-shop-9b8c7d/locations/-/services"
+            )),
+            Some(paid.clone())
+        );
+        assert_eq!(
+            target_project(&url(
+                "https://firebase.googleapis.com/v1beta1/projects/zcd-shop-9b8c7d:addFirebase"
+            )),
+            Some(paid.clone())
+        );
+        for none in [
+            "https://cloudbilling.googleapis.com/v1/billingAccounts/x/projects",
+            "https://storage.googleapis.com/storage/v1/b/zcd-state-1/o/killswitch%2Fstate.json",
+            "https://billingbudgets.googleapis.com/v1/projects/100000000001/budgets",
+        ] {
+            assert_eq!(target_project(&url(none)), None, "{none}");
+        }
+        let client = GcpClient::builder(
+            Arc::new(zcd_testkit::StaticTokenSource::new("ya29.test")),
+            old.clone(),
+        )
+        .github_actions_wif(false)
+        .build()
+        .expect("client");
+        let to_paid = url("https://run.googleapis.com/v2/projects/zcd-shop-9b8c7d/locations/-");
+        let to_old = url("https://run.googleapis.com/v2/projects/zcd-home-4f2a1c/locations/-");
+        let billing = url("https://cloudbilling.googleapis.com/v1/billingAccounts");
+        assert_eq!(
+            client.sent_quota_project_for(&to_paid),
+            QuotaProject::Project(old.clone()),
+            "no routes: the single quota project"
+        );
+        let mut routes = QuotaRoutes {
+            per_project: [(old.clone(), Some(old.clone())), (paid.clone(), None)].into(),
+            default: Some(old.clone()),
+        };
+        client.set_quota_routes(Some(routes.clone()));
+        assert_eq!(client.sent_quota_project_for(&to_paid), QuotaProject::None);
+        assert_eq!(
+            client.sent_quota_project_for(&to_old),
+            QuotaProject::Project(old.clone())
+        );
+        assert_eq!(
+            client.sent_quota_project_for(&billing),
+            QuotaProject::Project(old.clone())
+        );
+        routes.per_project.insert(paid.clone(), Some(paid.clone()));
+        client.set_quota_routes(Some(routes));
+        assert_eq!(
+            client.sent_quota_project_for(&to_paid),
+            QuotaProject::Project(paid)
+        );
+        client.set_quota_routes(None);
+        assert_eq!(
+            client.sent_quota_project_for(&billing),
+            QuotaProject::Project(old)
+        );
+    }
+
+    #[test]
     fn default_endpoints_are_google() {
         let endpoints = Endpoints::default();
         assert_eq!(endpoints.run.as_str(), RUN_ENDPOINT);
@@ -1260,6 +1517,7 @@ mod tests {
         assert_eq!(endpoints.scheduler.as_str(), SCHEDULER_ENDPOINT);
         assert_eq!(endpoints.firestore.as_str(), FIRESTORE_ENDPOINT);
         assert_eq!(endpoints.firebase_rules.as_str(), FIREBASE_RULES_ENDPOINT);
+        assert_eq!(endpoints.sql_admin.as_str(), SQL_ADMIN_ENDPOINT);
         let local = Endpoints::all("http://127.0.0.1:9000").expect("valid root");
         assert_eq!(local.run.as_str(), "http://127.0.0.1:9000/");
         assert_eq!(local.billing.as_str(), "http://127.0.0.1:9000/");

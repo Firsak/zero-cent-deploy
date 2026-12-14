@@ -3,9 +3,9 @@
 use std::time::UNIX_EPOCH;
 
 use zcd_core::ks_guard::{
-    EXIT_STATE_INVALID, EXIT_TRIPPED, InvalidReason, LabelRepairPorts, RepairError, RepairOutcome,
-    Verdict, check_human, check_level_label, check_mirror_ahead, check_state, killswitch_service,
-    repair_from_labels, repair_state,
+    EXIT_STATE_INVALID, EXIT_TRIPPED, InvalidReason, LabelRepairPorts, MirrorSource, RepairError,
+    RepairOutcome, Verdict, check_human, check_level_label, check_mirror_ahead, check_state,
+    killswitch_service, repair_from_labels, repair_state,
 };
 use zcd_core::ks_state::{
     HardStop, HardStopMode, Intent, IntentStatus, KsState, LABEL_KS_DEGRADED, LABEL_PREV_STATUS,
@@ -127,6 +127,8 @@ fn killswitch(labels: &[(&str, &str)]) -> Service {
         scaling: Default::default(),
         traffic: Vec::new(),
         image: None,
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -134,7 +136,7 @@ fn killswitch(labels: &[(&str, &str)]) -> Service {
 fn ci_path_reads_the_mirror_label_and_fails_closed() {
     let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "0")]));
     assert_eq!(
-        block_on(check_level_label(&run, &project())),
+        block_on(check_level_label(MirrorSource::Service(&run), &project())),
         Verdict::Clear
     );
     assert_eq!(
@@ -145,13 +147,13 @@ fn ci_path_reads_the_mirror_label_and_fails_closed() {
 
     let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "50")]));
     assert_eq!(
-        block_on(check_level_label(&run, &project())),
+        block_on(check_level_label(MirrorSource::Service(&run), &project())),
         Verdict::Tripped(TripLevel::L50)
     );
 
     for labels in [&[][..], &[("zcd-ks-level", "5")][..]] {
         let run = FakeRun::new().with_service(killswitch(labels));
-        let verdict = block_on(check_level_label(&run, &project()));
+        let verdict = block_on(check_level_label(MirrorSource::Service(&run), &project()));
         assert!(
             matches!(verdict, Verdict::Invalid(InvalidReason::LabelMissing(_))),
             "{labels:?}: {verdict:?}"
@@ -159,7 +161,10 @@ fn ci_path_reads_the_mirror_label_and_fails_closed() {
         assert_eq!(verdict.exit_code(), Some(EXIT_STATE_INVALID));
     }
 
-    let verdict = block_on(check_level_label(&FakeRun::new(), &project()));
+    let verdict = block_on(check_level_label(
+        MirrorSource::Service(&FakeRun::new()),
+        &project(),
+    ));
     assert_eq!(verdict, Verdict::Invalid(InvalidReason::ServiceMissing));
     assert_eq!(verdict.exit_code(), Some(EXIT_STATE_INVALID));
 
@@ -170,7 +175,7 @@ fn ci_path_reads_the_mirror_label_and_fails_closed() {
             message: "run.services.get".into(),
         },
     );
-    let verdict = block_on(check_level_label(&run, &project()));
+    let verdict = block_on(check_level_label(MirrorSource::Service(&run), &project()));
     assert!(
         matches!(verdict, Verdict::Invalid(InvalidReason::Unreadable(_))),
         "{verdict:?}"
@@ -258,7 +263,12 @@ fn human_path_refuses_a_mirror_above_the_state_and_names_a_degraded_kill_switch(
     let store = store_with(&fresh());
     let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "0")]));
     assert_eq!(
-        block_on(check_human(&store, &run, &project(), NUMBER)),
+        block_on(check_human(
+            &store,
+            MirrorSource::Service(&run),
+            &project(),
+            NUMBER
+        )),
         Verdict::Clear
     );
 
@@ -266,7 +276,12 @@ fn human_path_refuses_a_mirror_above_the_state_and_names_a_degraded_kill_switch(
         ("zcd-ks-level", "50"),
         (LABEL_KS_DEGRADED, "20261114t161500z"),
     ]));
-    let verdict = block_on(check_human(&store, &run, &project(), NUMBER));
+    let verdict = block_on(check_human(
+        &store,
+        MirrorSource::Service(&run),
+        &project(),
+        NUMBER,
+    ));
     assert_eq!(
         verdict,
         Verdict::Invalid(InvalidReason::MirrorAhead {
@@ -284,12 +299,22 @@ fn human_path_refuses_a_mirror_above_the_state_and_names_a_degraded_kill_switch(
 
     // Without the label: refused as a trip (exit 20).
     let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "100")]));
-    let verdict = block_on(check_human(&store, &run, &project(), NUMBER));
+    let verdict = block_on(check_human(
+        &store,
+        MirrorSource::Service(&run),
+        &project(),
+        NUMBER,
+    ));
     assert_eq!(verdict, Verdict::Tripped(TripLevel::L100));
     // A tripped state wins over the mirror (exit 20).
     let mut tripped = rebuilt_tripped();
     tripped.rebuilt = false;
-    let verdict = block_on(check_human(&store_with(&tripped), &run, &project(), NUMBER));
+    let verdict = block_on(check_human(
+        &store_with(&tripped),
+        MirrorSource::Service(&run),
+        &project(),
+        NUMBER,
+    ));
     assert_eq!(verdict, Verdict::Tripped(TripLevel::L50));
 }
 
@@ -379,6 +404,7 @@ fn repair_from_labels_records_the_trip_and_names_a_retention_policy_when_refused
     compute.label_by_hand(&vm("old-db"), tag("20261001t000000z"));
     let ports = LabelRepairPorts {
         store: &store,
+        projects: &zcd_testkit::FakeProjects::new(),
         run: &run,
         hosting: &hosting,
         compute: &compute,
@@ -482,6 +508,7 @@ fn repair_from_labels_records_the_trip_and_names_a_retention_policy_when_refused
     let plain = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "0")]));
     let ports = LabelRepairPorts {
         store: &store_with(&fresh()),
+        projects: &zcd_testkit::FakeProjects::new(),
         run: &plain,
         hosting: &hosting,
         compute: &FakeCompute::new(),
@@ -509,6 +536,7 @@ fn repair_from_labels_adds_what_the_episode_closed_to_a_recorded_trip() {
     let store = store_with(&tripped);
     let ports = LabelRepairPorts {
         store: &store,
+        projects: &zcd_testkit::FakeProjects::new(),
         run: &run,
         hosting: &hosting,
         compute: &FakeCompute::new(),
@@ -534,23 +562,337 @@ fn repair_from_labels_adds_what_the_episode_closed_to_a_recorded_trip() {
 #[test]
 fn route_and_domain_refuse_a_mirror_ahead_but_not_a_missing_kill_switch() {
     assert_eq!(
-        block_on(check_mirror_ahead(&FakeRun::new(), &project())),
+        block_on(check_mirror_ahead(
+            MirrorSource::Service(&FakeRun::new()),
+            &project()
+        )),
         Verdict::Clear
     );
     let run = FakeRun::new().with_service(killswitch(&[]));
     assert_eq!(
-        block_on(check_mirror_ahead(&run, &project())),
+        block_on(check_mirror_ahead(MirrorSource::Service(&run), &project())),
         Verdict::Clear
     );
     let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "50")]));
     assert_eq!(
-        block_on(check_mirror_ahead(&run, &project())),
+        block_on(check_mirror_ahead(MirrorSource::Service(&run), &project())),
         Verdict::Tripped(TripLevel::L50)
     );
     let run = FakeRun::new().with_service(killswitch(&[
         ("zcd-ks-level", "100"),
         (LABEL_KS_DEGRADED, EPISODE),
     ]));
-    let verdict = block_on(check_mirror_ahead(&run, &project()));
+    let verdict = block_on(check_mirror_ahead(MirrorSource::Service(&run), &project()));
     assert_eq!(verdict.exit_code(), Some(EXIT_STATE_INVALID), "{verdict}");
+}
+
+fn paid_project(labels: &[(&str, &str)]) -> zcd_core::ports::Project {
+    zcd_core::ports::Project {
+        id: project(),
+        number: NUMBER,
+        display_name: "zcd".into(),
+        labels: [("zcd-graduate", "blog")]
+            .iter()
+            .chain(labels)
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        state: zcd_core::ports::ProjectState::Active,
+        parent: None,
+        etag: None,
+    }
+}
+
+/// The three verdicts of a paid project with `project` labels and, when `service` is `Some`, a
+/// kill-switch service with those labels: CI, a person's deploy, route and domain.
+fn paid_verdicts(
+    project_labels: &[(&str, &str)],
+    service: Option<&[(&str, &str)]>,
+) -> [Verdict; 3] {
+    use zcd_testkit::FakeProjects;
+
+    let run = match service {
+        Some(labels) => FakeRun::new().with_service(killswitch(labels)),
+        None => FakeRun::new(),
+    };
+    let paid = paid_project(project_labels);
+    let projects = FakeProjects::new().with_project(paid.clone());
+    let mirror = MirrorSource::of(&paid.labels, &run, &projects);
+    assert!(matches!(mirror, MirrorSource::Paid { .. }));
+    let store = store_with(&fresh());
+    [
+        block_on(check_level_label(mirror, &project())),
+        block_on(check_human(&store, mirror, &project(), NUMBER)),
+        block_on(check_mirror_ahead(mirror, &project())),
+    ]
+}
+
+/// A paid project (label `zcd-graduate`) whose guard runs in the old project: the mirror is on
+/// the project's own labels, and the project has no kill-switch service.
+#[test]
+fn a_paid_project_with_an_external_guard_reads_its_own_labels() {
+    for (labels, ci, human) in [
+        (&[("zcd-ks-level", "0")][..], Verdict::Clear, Verdict::Clear),
+        (
+            &[("zcd-ks-level", "50")][..],
+            Verdict::Tripped(TripLevel::L50),
+            Verdict::Tripped(TripLevel::L50),
+        ),
+        (
+            &[("zcd-ks-level", "100"), (LABEL_KS_DEGRADED, EPISODE)][..],
+            Verdict::Tripped(TripLevel::L100),
+            Verdict::Invalid(InvalidReason::MirrorAhead {
+                mirror: TripLevel::L100,
+                since: EPISODE.into(),
+            }),
+        ),
+        (
+            &[][..],
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(None)),
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(None)),
+        ),
+        (
+            &[("zcd-ks-level", "7")][..],
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("7".into()))),
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("7".into()))),
+        ),
+    ] {
+        let [got_ci, got_human, ahead] = paid_verdicts(labels, None);
+        assert_eq!(got_ci, ci, "{labels:?}");
+        assert_eq!(got_human, human, "{labels:?}");
+        match &human {
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(_)) => {
+                assert_eq!(ahead, Verdict::Clear, "route and domain go on")
+            }
+            verdict => assert_eq!(&ahead, verdict, "{labels:?}"),
+        }
+    }
+
+    let missing = Verdict::Invalid(InvalidReason::ProjectLabelMissing(None));
+    assert_eq!(missing.exit_code(), Some(EXIT_STATE_INVALID));
+    let text = missing.to_string();
+    assert!(text.contains("label of this paid project"), "{text}");
+    assert!(text.contains("zcd-killswitch service"), "{text}");
+    assert!(text.contains("fail closed"), "{text}");
+}
+
+/// A paid project whose guard had to run inside it (Google refused a budget that notifies
+/// another project's topic): the mirror is on its own kill-switch service only.
+#[test]
+fn a_paid_project_with_an_internal_guard_reads_its_service() {
+    for (service, ci, human) in [
+        (&[("zcd-ks-level", "0")][..], Verdict::Clear, Verdict::Clear),
+        (
+            &[("zcd-ks-level", "50")][..],
+            Verdict::Tripped(TripLevel::L50),
+            Verdict::Tripped(TripLevel::L50),
+        ),
+        (
+            &[("zcd-ks-level", "100"), (LABEL_KS_DEGRADED, EPISODE)][..],
+            Verdict::Tripped(TripLevel::L100),
+            Verdict::Invalid(InvalidReason::MirrorAhead {
+                mirror: TripLevel::L100,
+                since: EPISODE.into(),
+            }),
+        ),
+        (
+            &[][..],
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(None)),
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(None)),
+        ),
+        (
+            &[("zcd-ks-level", "x")][..],
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("x".into()))),
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("x".into()))),
+        ),
+    ] {
+        let [got_ci, got_human, _] = paid_verdicts(&[], Some(service));
+        assert_eq!(got_ci, ci, "{service:?}");
+        assert_eq!(got_human, human, "{service:?}");
+    }
+}
+
+/// Both places carry a mirror: the higher level wins, `zcd-ks-degraded` in either counts, and
+/// an unknown value in either fails closed.
+#[test]
+fn a_paid_project_with_both_mirrors_takes_the_higher_level() {
+    let level = |value: &'static str| [("zcd-ks-level", value)];
+    for (own, service, ci) in [
+        ("0", "50", Verdict::Tripped(TripLevel::L50)),
+        ("50", "0", Verdict::Tripped(TripLevel::L50)),
+        ("100", "50", Verdict::Tripped(TripLevel::L100)),
+        ("50", "100", Verdict::Tripped(TripLevel::L100)),
+        ("0", "0", Verdict::Clear),
+        (
+            "0",
+            "7",
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("7".into()))),
+        ),
+        (
+            "7",
+            "100",
+            Verdict::Invalid(InvalidReason::ProjectLabelMissing(Some("7".into()))),
+        ),
+    ] {
+        let [got_ci, got_human, _] = paid_verdicts(&level(own), Some(&level(service)));
+        assert_eq!(got_ci, ci, "project {own}, service {service}");
+        assert_eq!(got_human, ci, "project {own}, service {service}");
+    }
+    // Degraded on the service, the higher level on the project.
+    let [ci, human, ahead] = paid_verdicts(
+        &[("zcd-ks-level", "100")],
+        Some(&[("zcd-ks-level", "50"), (LABEL_KS_DEGRADED, EPISODE)]),
+    );
+    assert_eq!(ci, Verdict::Tripped(TripLevel::L100));
+    let expected = Verdict::Invalid(InvalidReason::MirrorAhead {
+        mirror: TripLevel::L100,
+        since: EPISODE.into(),
+    });
+    assert_eq!(human, expected);
+    assert_eq!(ahead, expected);
+}
+
+/// The merge itself: only the two mirror labels come back.
+#[test]
+fn mirrors_of_a_paid_project_merge_to_two_labels() {
+    use zcd_core::ks_guard::merge_mirrors;
+    let labels = |pairs: &[(&str, &str)]| -> Labels {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let own = labels(&[("zcd-graduate", "blog"), ("zcd-ks-level", "0")]);
+    let service = labels(&[
+        ("zcd-ks-level", "50"),
+        (LABEL_KS_DEGRADED, EPISODE),
+        ("other", "x"),
+    ]);
+    assert_eq!(
+        merge_mirrors(&own, Some(&service)),
+        labels(&[("zcd-ks-level", "50"), (LABEL_KS_DEGRADED, EPISODE)])
+    );
+    assert_eq!(merge_mirrors(&own, None), labels(&[("zcd-ks-level", "0")]));
+    assert_eq!(merge_mirrors(&Labels::new(), None), Labels::new());
+    // The project's degraded mark wins over the service's.
+    let own = labels(&[(LABEL_KS_DEGRADED, "20261201t000000z")]);
+    assert_eq!(
+        merge_mirrors(&own, Some(&service)),
+        labels(&[
+            ("zcd-ks-level", "50"),
+            (LABEL_KS_DEGRADED, "20261201t000000z")
+        ])
+    );
+}
+
+/// A zero-cost project keeps its mirror on the kill-switch service; a paid project that cannot
+/// be read fails closed.
+#[test]
+fn the_mirror_source_follows_the_project_label() {
+    use zcd_testkit::{FakeProjects, ProjectsCall};
+
+    let run = FakeRun::new().with_service(killswitch(&[("zcd-ks-level", "50")]));
+    let projects = FakeProjects::new();
+    let mirror = MirrorSource::of(&Labels::new(), &run, &projects);
+    assert!(matches!(mirror, MirrorSource::Service(_)));
+    assert_eq!(
+        block_on(check_level_label(mirror, &project())),
+        Verdict::Tripped(TripLevel::L50)
+    );
+    assert!(projects.calls().is_empty());
+
+    let paid = paid_project(&[("zcd-ks-level", "0")]);
+    let mirror = MirrorSource::of(&paid.labels, &run, &projects);
+    let verdict = block_on(check_level_label(mirror, &project()));
+    assert!(
+        matches!(&verdict, Verdict::Invalid(InvalidReason::Unreadable(text)) if text.contains("does not exist")),
+        "{verdict:?}"
+    );
+    assert_eq!(projects.calls(), [ProjectsCall::GetProject(project())]);
+
+    let projects = FakeProjects::new().with_project(paid.clone());
+    projects.fail_next(
+        |_| true,
+        PortError::PermissionDenied {
+            message: "resourcemanager.projects.get".into(),
+        },
+    );
+    let mirror = MirrorSource::of(&paid.labels, &run, &projects);
+    assert!(matches!(
+        block_on(check_level_label(mirror, &project())),
+        Verdict::Invalid(InvalidReason::Unreadable(_))
+    ));
+}
+
+/// A paid project whose guard runs in the old project marks a degraded episode on the project's
+/// own labels: `zcd doctor --repair-state` records the trip from there.
+#[test]
+fn repair_from_labels_reads_a_paid_projects_own_mirror() {
+    use zcd_testkit::FakeProjects;
+
+    let run = FakeRun::new().with_service(closed(
+        "new-app",
+        &[("zcd-prev-ingress", "all"), (LABEL_KS_DEGRADED, EPISODE)],
+    ));
+    let projects = FakeProjects::new().with_project(paid_project(&[
+        ("zcd-ks-level", "100"),
+        (LABEL_KS_DEGRADED, EPISODE),
+    ]));
+    let hosting = FakeHosting::new();
+    let store = store_with(&fresh());
+    let ports = LabelRepairPorts {
+        store: &store,
+        projects: &projects,
+        run: &run,
+        hosting: &hosting,
+        compute: &FakeCompute::new(),
+    };
+    let outcome = block_on(repair_from_labels(ports, &project(), NUMBER, UNIX_EPOCH)).expect("ok");
+    assert!(
+        matches!(outcome, RepairOutcome::FromLabels { merged: false, .. }),
+        "{outcome:?}"
+    );
+    let state =
+        KsState::parse(&store.object(&state_object(NUMBER)).expect("state").bytes).expect("valid");
+    assert_eq!(state.trip_level, TripLevel::L100);
+    let key = "projects/zcd-home-4f2a1c/locations/europe-west1/services/new-app";
+    assert_eq!(
+        state.intent.as_ref().expect("intent").services.get(key),
+        Some(&PriorIngress::All)
+    );
+
+    // The same project without the mark: nothing to repair, even with a service tag.
+    let projects = FakeProjects::new().with_project(paid_project(&[("zcd-ks-level", "0")]));
+    let store = store_with(&fresh());
+    let ports = LabelRepairPorts {
+        store: &store,
+        projects: &projects,
+        run: &run,
+        hosting: &hosting,
+        compute: &FakeCompute::new(),
+    };
+    assert_eq!(
+        block_on(repair_from_labels(ports, &project(), NUMBER, UNIX_EPOCH)).expect("nothing"),
+        RepairOutcome::NothingToRepair
+    );
+}
+
+/// A paid project's kill-switch service that cannot be read fails closed like the project.
+#[test]
+fn a_paid_projects_unreadable_service_fails_closed() {
+    use zcd_testkit::FakeProjects;
+
+    let run = FakeRun::new();
+    run.fail_next(
+        |_| true,
+        PortError::PermissionDenied {
+            message: "run.services.get".into(),
+        },
+    );
+    let paid = paid_project(&[("zcd-ks-level", "0")]);
+    let projects = FakeProjects::new().with_project(paid.clone());
+    let mirror = MirrorSource::of(&paid.labels, &run, &projects);
+    assert!(matches!(
+        block_on(check_level_label(mirror, &project())),
+        Verdict::Invalid(InvalidReason::Unreadable(_))
+    ));
 }

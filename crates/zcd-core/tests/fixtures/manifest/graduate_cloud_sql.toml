@@ -1,0 +1,33 @@
+# api-neon manifest graduating to Cloud SQL, one [graduate] key per line.
+schema = 1
+name = "todo-api"
+recipe = "api-neon"
+project = "zcd-home-4f2a1c"
+region = "europe-west1"
+
+[run]
+port = 8080
+
+[db]
+kind = "neon"
+env = "DATABASE_URL"
+
+[graduate]
+ceiling = 35.5
+on_ceiling = "stop"
+cloud_run_cap = 20
+min_instances = 1
+max_instances = 10
+cpu = 2
+memory = "1Gi"
+database = "cloud-sql"
+domain = "todo.example.com"
+maintenance_allow = ["POST /api/search", "POST /api/query/*"]
+maintenance_page = "maintenance.html"
+
+[graduate.cloud_sql]
+tier = "db-g1-small"
+disk = "ssd"
+disk_gb = 20
+backups = false
+deletion_protection = true
