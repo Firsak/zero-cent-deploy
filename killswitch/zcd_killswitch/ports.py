@@ -249,8 +249,10 @@ class BillingPort(Protocol):
 @runtime_checkable
 class MirrorPort(Protocol):
     """Label mirrors that are not per-service: `zcd-ks-level` on the kill switch's own
-    service (CI reads it), `zcd-hard-stop`, `zcd-tripwire` and `zcd-fast-alerts` on the
-    project. Read when rebuilding state."""
+    service (CI reads it; for the guard of a graduated app, which runs in another project, a
+    label of the guarded project with `zcd-ks-degraded`), `zcd-hard-stop`, `zcd-tripwire`,
+    `zcd-fast-alerts` and a graduated app's `zcd-graduate` and ceiling mirrors on the project.
+    Read when rebuilding state."""
 
     def get_ks_level(self) -> str | None:
         """Raw `zcd-ks-level` value on the own service, `None` if absent."""
@@ -282,6 +284,10 @@ class MirrorPort(Protocol):
         """Raw `zcd-tripwire` and `zcd-fast-alerts` values on the project (`None` if absent)."""
         ...
 
+    def get_graduate_labels(self) -> dict[str, str]:
+        """`zcd-graduate` and the `zcd-grad-*` ceiling mirrors on the project, those present."""
+        ...
+
 
 # ---------------------------------------------------------------------------------------------
 # Cloud Monitoring (traffic tripwire)
@@ -291,21 +297,26 @@ class MirrorPort(Protocol):
 @dataclass(frozen=True)
 class TrafficSample:
     """Project totals over one window: Hosting egress bytes, Cloud Run bytes sent to the
-    internet, vCPU-seconds, GiB-seconds and requests of every Cloud Run revision."""
+    internet, vCPU-seconds, GiB-seconds and requests of every Cloud Run revision, and the
+    Firestore document reads, writes and deletes."""
 
     hosting_bytes: int = 0
     run_internet_bytes: int = 0
     run_vcpu_seconds: Decimal = Decimal(0)
     run_gib_seconds: Decimal = Decimal(0)
     run_requests: int = 0
+    firestore_reads: int = 0
+    firestore_writes: int = 0
+    firestore_deletes: int = 0
 
 
 @runtime_checkable
 class MetricsPort(Protocol):
     def traffic(self, start: datetime, end: datetime, *,
-                timeout: float | None = None) -> TrafficSample:
+                timeout: float | None = None, firestore: bool = False) -> TrafficSample:
         """Totals over `[start, end)`; `PortError` when any metric cannot be read. `timeout`
-        caps the whole read."""
+        caps the whole read. The Firestore operations are read only with `firestore` (a
+        graduated app); otherwise they are 0."""
         ...
 
 

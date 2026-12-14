@@ -4,6 +4,23 @@ expression: schema
 ---
 {
   "$defs": {
+    "CeilingAlertRow": {
+      "description": "The spend that reached the ceiling of a paid project in alert mode.",
+      "properties": {
+        "at": {
+          "description": "When the kill switch recorded it.",
+          "type": "string"
+        },
+        "cost": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cost",
+        "at"
+      ],
+      "type": "object"
+    },
     "CostView": {
       "description": "Where `cost_this_month` comes from.",
       "oneOf": [
@@ -119,6 +136,90 @@ expression: schema
       ],
       "type": "object"
     },
+    "GraduateRow": {
+      "description": "An app's paid project.",
+      "properties": {
+        "app": {
+          "description": "The app (label `zcd-graduate`).",
+          "type": "string"
+        },
+        "ceiling": {
+          "description": "The monthly ceiling P in `currency` (kill-switch state); `null` without a readable state\nwith graduate settings.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ceiling_alert": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CeilingAlertRow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `on_ceiling = alert`: the spend reached the ceiling this billing month."
+        },
+        "currency": {
+          "description": "ISO 4217 code of the billing account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixed_monthly": {
+          "description": "Fixed monthly costs a stop does not remove (database, stored data).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forecast": {
+          "description": "Where the month is heading if it goes on as it went so far: `cost_this_month`, the\nvariable spend so far spread over the rest of the month, and the fixed costs still to\ncome. `null` without a ceiling or a recorded spend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mirror_level": {
+          "description": "The kill-switch mirror `zcd-ks-level`: the higher of the project's label and its own\nkill-switch service's (0, 50, 100); `null` when neither has a valid one.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "move_progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveRow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The move (progress object in the state bucket); `null` when none is recorded or it\ncannot be read (see `warnings`)."
+        },
+        "on_ceiling": {
+          "description": "`alert`, `stop` or `unlink`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spend_cap": {
+          "$ref": "#/$defs/SpendCapView"
+        }
+      },
+      "required": [
+        "app",
+        "spend_cap"
+      ],
+      "type": "object"
+    },
     "IngressView": {
       "description": "Cloud Run ingress.",
       "oneOf": [
@@ -188,6 +289,65 @@ expression: schema
       ],
       "type": "object"
     },
+    "MoveRow": {
+      "description": "A move between a zero-cost and a paid project.",
+      "properties": {
+        "direction": {
+          "description": "`up` (`zcd graduate`) or `down` (`zcd downgrade`).",
+          "type": "string"
+        },
+        "from_project": {
+          "type": "string"
+        },
+        "maintenance": {
+          "description": "Maintenance mode (the app is read-only) is on.",
+          "type": "boolean"
+        },
+        "maintenance_since": {
+          "description": "Since when maintenance mode is on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "The stage under way: `create`, `ci`, `data`, `switch`, `cleanup`, or `done` once cleanup\nfinished.",
+          "type": "string"
+        },
+        "to_project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "direction",
+        "from_project",
+        "to_project",
+        "stage",
+        "maintenance"
+      ],
+      "type": "object"
+    },
+    "MovedAppRow": {
+      "description": "An app that moved out of a zero-cost project.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "stage": {
+          "description": "How far the move got: `create` … `cleanup`, or `done`.",
+          "type": "string"
+        },
+        "to_project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "to_project",
+        "stage"
+      ],
+      "type": "object"
+    },
     "ProjectRow": {
       "description": "One zcd project.",
       "properties": {
@@ -212,6 +372,17 @@ expression: schema
             "null"
           ]
         },
+        "graduate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraduateRow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An app's paid project (label `zcd-graduate`): its ceiling, spend cap and move; `null`\nfor any other project."
+        },
         "host": {
           "description": "Label `zcd-host`: `shared` or `isolated`; `null` when the project has none or could not\nbe read.",
           "type": [
@@ -232,6 +403,13 @@ expression: schema
             "null"
           ]
         },
+        "moved_apps": {
+          "description": "Apps that moved from this project to a paid project of their own, by the pointers in its\nstate bucket, sorted by app.",
+          "items": {
+            "$ref": "#/$defs/MovedAppRow"
+          },
+          "type": "array"
+        },
         "project": {
           "type": "string"
         },
@@ -247,7 +425,8 @@ expression: schema
         "project",
         "kill_switch",
         "cost",
-        "complete"
+        "complete",
+        "moved_apps"
       ],
       "type": "object"
     },
@@ -497,6 +676,46 @@ expression: schema
         "neon"
       ],
       "type": "object"
+    },
+    "SpendCapView": {
+      "description": "Google's spend cap of a paid project.",
+      "oneOf": [
+        {
+          "const": "configured",
+          "description": "The cap is set and not reached.",
+          "type": "string"
+        },
+        {
+          "const": "enforced",
+          "description": "The cap is reached: every Cloud Run service of the project answers 503.",
+          "type": "string"
+        },
+        {
+          "const": "awaiting-next-period",
+          "description": "Lifted until the next billing month.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "A state zcd does not know.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No spend-cap budget (`on_ceiling = alert` sets none).",
+          "type": "string"
+        },
+        {
+          "const": "not-read",
+          "description": "Not read: no billing access was given.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "The budgets could not be read (see `warnings`).",
+          "type": "string"
+        }
+      ]
     },
     "Warning": {
       "description": "A read that failed.",

@@ -9,7 +9,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use zcd_core::ks_guard::{LabelRepairPorts, RepairOutcome, repair_from_labels, repair_state};
+use zcd_core::ks_guard::{
+    LabelRepairPorts, RepairOutcome, is_paid_project, repair_from_labels, repair_state,
+};
+use zcd_core::ks_state::{KsState, state_object};
 use zcd_core::ports::{
     ComputeApi, HostingApi, PortError, ProjectId, ProjectsApi, RunApi, StateStore,
 };
@@ -49,6 +52,7 @@ pub async fn repair(
         outcome = repair_from_labels(
             LabelRepairPorts {
                 store,
+                projects,
                 run,
                 hosting,
                 compute,
@@ -105,6 +109,18 @@ pub async fn repair(
                  tripped, `zcd revive` restores from it."
             );
         }
+    }
+    // A paid project whose state has no ceiling settings: `zcd revive` refuses to reopen it.
+    if is_paid_project(&found.labels)
+        && let Ok(Some(stored)) = store.read(&state_object(found.number)).await
+        && KsState::parse(&stored.bytes).is_ok_and(|state| state.graduate.is_none())
+    {
+        let _ = writeln!(
+            out,
+            "\nwarning: {project} is an app's paid project (label zcd-graduate), but its \
+             kill-switch state has no ceiling settings: ceiling settings lost; run `zcd graduate \
+             --stage create` first. Until then `zcd revive` refuses to reopen it."
+        );
     }
     Ok(out)
 }
@@ -171,6 +187,8 @@ mod tests {
             scaling: ServiceScaling::default(),
             traffic: Vec::new(),
             image: None,
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         }
     }
 
@@ -322,5 +340,76 @@ mod tests {
         ))
         .expect("idempotent");
         assert!(again.contains("nothing to repair"), "{again}");
+    }
+
+    #[test]
+    fn warns_when_a_paid_projects_state_lost_its_ceiling_settings() {
+        let project = ProjectId::parse("zcd-home-4f2a1c").expect("project");
+        let paid = |labels: &[(&str, &str)]| {
+            FakeProjects::new().with_project(Project {
+                id: project.clone(),
+                number: ProjectNumber(123_456_789_012),
+                display_name: "zcd".into(),
+                labels: labels
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                state: ProjectState::Active,
+                parent: None,
+                etag: None,
+            })
+        };
+        let mut state = KsState::fresh(HardStop {
+            mode: HardStopMode::Off,
+            consented_by: None,
+            consented_at: None,
+            project_id: project.to_string(),
+        });
+        state.rebuilt = true;
+        let store = FakeStateStore::new();
+        store.put(
+            &state_object(ProjectNumber(123_456_789_012)),
+            &state.to_canonical_bytes().expect("encode"),
+        );
+        let (run, hosting) = (FakeRun::new(), FakeHosting::new());
+        let out = block_on(repair(
+            &paid(&[("zcd-graduate", "blog")]),
+            &store,
+            &run,
+            &hosting,
+            &FakeCompute::new(),
+            &project,
+            now(),
+        ))
+        .expect("repaired");
+        assert!(out.contains("rebuilt=false written"), "{out}");
+        assert!(
+            out.contains("ceiling settings lost; run `zcd graduate --stage create` first"),
+            "{out}"
+        );
+        // Again, nothing to repair: the warning stays while the settings are missing.
+        let again = block_on(repair(
+            &paid(&[("zcd-graduate", "blog")]),
+            &store,
+            &run,
+            &hosting,
+            &FakeCompute::new(),
+            &project,
+            now(),
+        ))
+        .expect("idempotent");
+        assert!(again.contains("ceiling settings lost"), "{again}");
+        // Not a paid project: no warning.
+        let plain = block_on(repair(
+            &paid(&[]),
+            &store,
+            &run,
+            &hosting,
+            &FakeCompute::new(),
+            &project,
+            now(),
+        ))
+        .expect("plain");
+        assert!(!plain.contains("ceiling settings lost"), "{plain}");
     }
 }

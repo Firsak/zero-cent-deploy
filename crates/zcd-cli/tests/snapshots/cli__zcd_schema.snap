@@ -39,6 +39,36 @@ expression: stdout
       },
       "type": "object"
     },
+    "CloudSqlDisk": {
+      "description": "Cloud SQL disk type.",
+      "oneOf": [
+        {
+          "const": "hdd",
+          "description": "Standard hard disk.",
+          "type": "string"
+        },
+        {
+          "const": "ssd",
+          "description": "Solid-state disk.",
+          "type": "string"
+        }
+      ]
+    },
+    "CloudSqlTier": {
+      "description": "Cloud SQL machine tier.",
+      "oneOf": [
+        {
+          "const": "db-f1-micro",
+          "description": "Shared core, 0.6 GB memory.",
+          "type": "string"
+        },
+        {
+          "const": "db-g1-small",
+          "description": "Shared core, 1.7 GB memory.",
+          "type": "string"
+        }
+      ]
+    },
     "Db": {
       "additionalProperties": false,
       "description": "`[db]`: database binding of an `api-*` recipe.",
@@ -101,6 +131,172 @@ expression: stdout
         }
       },
       "type": "object"
+    },
+    "Graduate": {
+      "additionalProperties": false,
+      "description": "`[graduate]`: the app past the free tier, in a GCP project of its own with its own budget.\nAmounts are in the billing account's currency.",
+      "properties": {
+        "ceiling": {
+          "description": "Monthly ceiling, greater than 0, with no more decimal places than the currency has\n(EUR 2, JPY 0). `on_ceiling` says what happens before the month's spend reaches it.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "cloud_run_cap": {
+          "default": "auto",
+          "description": "Google's spend cap for Cloud Run, greater than 0, or `auto` (default): the ceiling minus\nfixed costs, the reserve for spend outside Cloud Run and the spend while Google enforces\nthe cap. Not used with `on_ceiling = \"alert\"`.",
+          "oneOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "cloud_sql": {
+          "$ref": "#/$defs/GraduateCloudSql",
+          "description": "Cloud SQL settings (`database = \"cloud-sql\"` only)."
+        },
+        "cpu": {
+          "default": 1,
+          "description": "vCPUs per instance, billed per request.",
+          "enum": [
+            1,
+            2,
+            4,
+            8
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "database": {
+          "$ref": "#/$defs/GraduateDatabase",
+          "description": "Database of the graduated app. Without it, the recipe's: `none` for `static`, `neon` for\n`api-neon`, `firestore` for `api-firestore`, `cloud-sql` for `api-postgres-micro`. An\n`api-neon` app can also move to `cloud-sql`."
+        },
+        "domain": {
+          "description": "New address of the app when it has no domain of its own; without it,\n`<project>.web.app`.",
+          "type": "string"
+        },
+        "firestore_collections": {
+          "description": "IDs of the app's top-level Firestore collections (`database = \"firestore\"`); zcd finds\ntheir subcollections itself. Required when the app shares its Firestore database with\nother apps; without it an isolated app moves the whole `(default)` database.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maintenance_allow": {
+          "description": "Read-only requests other than `GET`, `HEAD` and `OPTIONS` that still reach the app in\nmaintenance mode, such as `\"POST /api/search\"`, or a prefix: `\"POST /api/query/*\"`.",
+          "items": {
+            "pattern": "^(POST|PUT|PATCH|DELETE) ((/[A-Za-z0-9._~-]+)+(/|/\\*)?|/|/\\*)$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maintenance_page": {
+          "description": "Path in the repository of an own HTML maintenance page (UTF-8, at most 64 KiB); without\nit, a built-in English page.",
+          "type": "string"
+        },
+        "max_instances": {
+          "default": 10,
+          "description": "Maximum instances, 1 to 100.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "memory": {
+          "default": "512Mi",
+          "description": "Memory per instance: at least `512Mi`, `2Gi` with 4 vCPUs and `4Gi` with 8, at most 4Gi\nper vCPU.",
+          "pattern": "^[1-9][0-9]*(Mi|Gi)$",
+          "type": "string"
+        },
+        "min_instances": {
+          "default": 1,
+          "description": "Minimum instances, 0 to 10, set on the service; not above `max_instances`.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_ceiling": {
+          "default": "stop",
+          "description": "What happens at the ceiling: `alert` only reports, `stop` (default) stops the app until\n`zcd revive`, `unlink` also unlinks billing at 100 %; `unlink` needs\n`zcd graduate --accept-hard-stop=<app>` and is refused with a database in the project\n(`cloud-sql`, `firestore`).",
+          "enum": [
+            "alert",
+            "stop",
+            "unlink"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "ceiling"
+      ],
+      "type": "object"
+    },
+    "GraduateCloudSql": {
+      "additionalProperties": false,
+      "description": "`[graduate.cloud_sql]`: the Cloud SQL instance of `database = \"cloud-sql\"`. The disk never\ngrows by itself, so the monthly cost stays what the plan shows.",
+      "properties": {
+        "backups": {
+          "default": true,
+          "description": "Automatic daily backups.",
+          "type": "boolean"
+        },
+        "deletion_protection": {
+          "default": true,
+          "description": "Deletion protection: the instance cannot be deleted until zcd turns it off.",
+          "type": "boolean"
+        },
+        "disk": {
+          "$ref": "#/$defs/CloudSqlDisk",
+          "default": "hdd",
+          "description": "Disk type; it cannot change after the instance exists."
+        },
+        "disk_gb": {
+          "default": 10,
+          "description": "Disk size in GB, at least 10.",
+          "format": "uint32",
+          "minimum": 10,
+          "type": "integer"
+        },
+        "tier": {
+          "$ref": "#/$defs/CloudSqlTier",
+          "default": "db-f1-micro",
+          "description": "Machine tier."
+        }
+      },
+      "type": "object"
+    },
+    "GraduateDatabase": {
+      "description": "Database of a graduated app.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No database (`static`).",
+          "type": "string"
+        },
+        {
+          "const": "neon",
+          "description": "The app's Neon database, unchanged (a paid Neon plan is set in the Neon console).",
+          "type": "string"
+        },
+        {
+          "const": "firestore",
+          "description": "Firestore `(default)` database in the new project.",
+          "type": "string"
+        },
+        {
+          "const": "cloud-sql",
+          "description": "Cloud SQL for PostgreSQL in the new project.",
+          "type": "string"
+        }
+      ]
     },
     "Preview": {
       "additionalProperties": false,
@@ -316,6 +512,10 @@ expression: stdout
       "$ref": "#/$defs/Deploy",
       "default": {},
       "description": "Production deploy triggers."
+    },
+    "graduate": {
+      "$ref": "#/$defs/Graduate",
+      "description": "Past the free tier: the app runs in a GCP project of its own, with paid settings and a\nmonthly ceiling (`zcd graduate`). Present while the app is graduating or graduated."
     },
     "isolated": {
       "default": false,

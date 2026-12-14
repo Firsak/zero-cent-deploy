@@ -120,8 +120,8 @@ use crate::ports::{
     ArApi, BucketsApi, GITHUB_OIDC_ISSUER, IamApi, IamPolicy, Ingress, JobState, NewService,
     NewServiceAccount, ObjectName, OidcProviderSpec, PortError, Principal, ProjectId,
     ProjectNumber, ProjectsApi, RepositoryName, RunApi, SchedulerApi, SchedulerJob, SecretName,
-    SecretVersionState, SecretsApi, Service, ServiceAccountName, ServiceName, ServiceState,
-    ServiceUsageApi, StateStore, TemplateSummary, WifState, WorkloadIdentityApi,
+    SecretVersionState, SecretsApi, Service, ServiceAccountName, ServiceName, ServiceScalingWrite,
+    ServiceState, ServiceUsageApi, StateStore, TemplateSummary, WifState, WorkloadIdentityApi,
     WorkloadIdentityPoolName, WorkloadIdentityPoolSpec, WorkloadIdentityProviderName,
 };
 use crate::preview::preview_service_name;
@@ -297,7 +297,7 @@ impl CiTarget {
         ProjectNumber(self.project_number)
     }
 
-    fn workflow(&self, pin: &DistPin) -> WorkflowSpec {
+    pub(crate) fn workflow(&self, pin: &DistPin) -> WorkflowSpec {
         WorkflowSpec {
             app: self.app.clone(),
             project: self.project.clone(),
@@ -350,7 +350,7 @@ impl CiTarget {
     }
 
     /// Values from a plan file are checked again before they reach CEL, YAML or IAM.
-    fn check(&self) -> Result<(), CiError> {
+    pub(crate) fn check(&self) -> Result<(), CiError> {
         check_slug(&self.owner, &self.repo)?;
         if self.owner_id == 0 || self.repository_id == 0 {
             return Err(CiError::Invalid(format!(
@@ -1067,10 +1067,10 @@ pub enum CiError {
 
 /// What `zcd ci` depends on, as read. Its canonical JSON is the plan's state digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct Observed {
+pub(crate) struct Observed {
     pool: Option<PoolView>,
     provider: Option<ProviderView>,
-    prod_service: bool,
+    pub(crate) prod_service: bool,
     preview_service: Option<bool>,
     /// The preview service runs an image of `zcd-apps`: an older zcd deployed it.
     preview_unmoved: bool,
@@ -1085,7 +1085,7 @@ struct Observed {
     preview_repository: Option<bool>,
     dist_bucket: bool,
     /// The dist binary of the target version; `None` if the binary or its `.sha256` is missing.
-    pin: Option<DistPin>,
+    pub(crate) pin: Option<DistPin>,
     /// Present (`true`) or missing bindings, only for resources that exist.
     grants: Vec<(Grant, bool)>,
     /// Bindings of older zcd versions still held by this repository's principals.
@@ -1096,13 +1096,13 @@ struct Observed {
     shared_production: Vec<String>,
     workflow_sha256: Option<String>,
     /// Scheduled rebuilds with Cloud Scheduler.
-    schedule: ScheduleObs,
+    pub(crate) schedule: ScheduleObs,
 }
 
 /// Cloud Scheduler as `zcd ci` sees it. API values enter the plan digest through their `Debug`
 /// form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ScheduleObs {
+pub(crate) struct ScheduleObs {
     /// `cloudscheduler.googleapis.com` is on (else nothing below was listed).
     api: bool,
     /// The app's jobs (`zcd-<app>-<n>` calling the dispatch service for the app) by entry
@@ -1113,20 +1113,20 @@ struct ScheduleObs {
     /// never rewrites or deletes them.
     foreign: BTreeMap<usize, String>,
     /// Only when the app wants Cloud Scheduler.
-    wanted: Option<WantedObs>,
+    pub(crate) wanted: Option<WantedObs>,
     /// Without a cloud schedule: the app's token secret is still there.
     leftover_token: bool,
 }
 
 /// What a cloud schedule depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct WantedObs {
+pub(crate) struct WantedObs {
     /// `zcd-dispatch` and `zcd-scheduler`: exists.
     accounts: BTreeMap<String, bool>,
     /// The kill switch's image as written on its service.
     killswitch_image: Option<String>,
     /// That image by digest, when its tag is the one of this zcd version.
-    dispatch_image: Option<String>,
+    pub(crate) dispatch_image: Option<String>,
     #[serde(serialize_with = "debug_text")]
     dispatch: Option<Service>,
     #[serde(serialize_with = "debug_text")]
@@ -1199,7 +1199,7 @@ fn state_text(state: &WifState) -> String {
     }
 }
 
-async fn observe(
+pub(crate) async fn observe(
     ports: CiPorts<'_>,
     target: &CiTarget,
     repo: &dyn RepoFiles,
@@ -1524,7 +1524,7 @@ async fn observe_schedule(ports: CiPorts<'_>, target: &CiTarget) -> Result<Sched
 }
 
 /// The `src-<hash>` tag of the kill-switch sources in this zcd binary.
-fn embedded_killswitch_tag() -> Option<String> {
+pub(crate) fn embedded_killswitch_tag() -> Option<String> {
     KillswitchSources::embedded()
         .ok()
         .map(|sources| sources.tag())
@@ -1695,6 +1695,18 @@ impl CurrentState for CiState<'_> {
 /// `writes_workflow`: the plan also writes the workflow file, so the committed one may still pin
 /// an older zcd that needs [`ROLE_SERVICE_USAGE_CONSUMER`]; that revoke waits for a later plan.
 fn gcp_changes(target: &CiTarget, observed: &Observed, writes_workflow: bool) -> Vec<CiChange> {
+    let mut changes = identity_changes(target, observed, writes_workflow);
+    changes.extend(schedule_changes(target, &observed.schedule));
+    changes
+}
+
+/// The identity changes of [`gcp_changes`]: the pool, the provider, the grants and the
+/// revocations of older zcd versions' grants, without Cloud Scheduler.
+pub(crate) fn identity_changes(
+    target: &CiTarget,
+    observed: &Observed,
+    writes_workflow: bool,
+) -> Vec<CiChange> {
     let mut changes = Vec::new();
     let want_pool = pool_spec();
     match &observed.pool {
@@ -1739,14 +1751,13 @@ fn gcp_changes(target: &CiTarget, observed: &Observed, writes_workflow: bool) ->
             .cloned()
             .map(CiChange::Revoke),
     );
-    changes.extend(schedule_changes(target, &observed.schedule));
     changes
 }
 
 /// The Cloud Scheduler changes for `target`: shared pieces first (API, accounts, the token's
 /// readers, the dispatch service, its invoker), then the app's jobs. Without a cloud schedule
 /// only the deletion of the app's jobs.
-fn schedule_changes(target: &CiTarget, obs: &ScheduleObs) -> Vec<CiChange> {
+pub(crate) fn schedule_changes(target: &CiTarget, obs: &ScheduleObs) -> Vec<CiChange> {
     let mut changes = Vec::new();
     let entries = target.cloud_schedule();
     let Some(wanted) = obs.wanted.as_ref().filter(|_| !entries.is_empty()) else {
@@ -1881,6 +1892,22 @@ fn waits_for_workflow(grant: &Grant) -> bool {
 
 /// Refuses a target whose required resources are missing; returns the dist binary to pin.
 fn require(target: &CiTarget, observed: &Observed) -> Result<DistPin, CiError> {
+    let pin = require_setup(target, observed)?;
+    if !observed.prod_service {
+        return Err(CiError::Missing {
+            what: format!("the Cloud Run service {} ({})", target.app, target.region),
+            fix: "deploy once with `zcd deploy` (a human creates the service and its public \
+                  access), then run `zcd ci` again"
+                .to_owned(),
+        });
+    }
+    require_jobs(target, &observed.schedule)?;
+    Ok(pin)
+}
+
+/// The part of [`require`] that `zcd init` makes: accounts, the CI role, the image repositories
+/// and the dist binary to pin. The app's service may still be missing.
+pub(crate) fn require_setup(target: &CiTarget, observed: &Observed) -> Result<DistPin, CiError> {
     let missing = |what: String, fix: &str| {
         Err(CiError::Missing {
             what,
@@ -1964,20 +1991,18 @@ fn require(target: &CiTarget, observed: &Observed) -> Result<DistPin, CiError> {
              then `zcd ci` again to update the pin",
         );
     };
-    if !observed.prod_service {
-        return missing(
-            format!("the Cloud Run service {} ({})", target.app, target.region),
-            "deploy once with `zcd deploy` (a human creates the service and its public access), \
-             then run `zcd ci` again",
-        );
-    }
-    if let Some(wanted) = &observed.schedule.wanted {
+    Ok(pin)
+}
+
+/// The part of [`require`] about scheduled rebuilds: the token, the kill-switch image, and no
+/// job of another tool under the name of one of the app's jobs.
+pub(crate) fn require_jobs(target: &CiTarget, schedule: &ScheduleObs) -> Result<(), CiError> {
+    if let Some(wanted) = &schedule.wanted {
         require_schedule(target, wanted)?;
     }
     // A job of another tool in the place of one of the app's jobs: never overwritten.
     let entries = target.cloud_schedule().len();
-    if let Some((_, job)) = observed
-        .schedule
+    if let Some((_, job)) = schedule
         .foreign
         .iter()
         .find(|(index, _)| **index <= entries)
@@ -1994,7 +2019,7 @@ fn require(target: &CiTarget, observed: &Observed) -> Result<DistPin, CiError> {
             target.project
         )));
     }
-    Ok(pin)
+    Ok(())
 }
 
 /// A cloud schedule needs the token secret (with a version, for this repository) and the
@@ -2550,7 +2575,7 @@ fn check_workflow_set(spec: &CiSpec, repo: &dyn RepoFiles) -> Result<(), CiError
     Ok(())
 }
 
-async fn execute(
+pub(crate) async fn execute(
     ports: CiPorts<'_>,
     spec: &CiSpec,
     repo: &dyn RepoFiles,
@@ -2713,7 +2738,12 @@ async fn run_change(
         CiChange::UpdateDispatch { image, .. } => {
             let service = ports
                 .run
-                .update_template(&dispatch, &schedule::dispatch_template(project, image), &[])
+                .update_template(
+                    &dispatch,
+                    &schedule::dispatch_template(project, image),
+                    &[],
+                    ServiceScalingWrite::Reset,
+                )
                 .await?;
             state.dispatch_uri = service.uri;
         }

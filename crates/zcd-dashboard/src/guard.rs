@@ -17,22 +17,24 @@ use zcd_core::audit::AuditPorts;
 use zcd_core::inventory::InventoryPorts;
 use zcd_core::ports::{
     Address, Annotations, ArApi, BillingAccount, BillingAccountId, BillingApi, BillingInfo, Bucket,
-    BucketSpec, BucketsApi, Budget, BudgetName, BudgetSpec, BudgetsApi, CleanupPolicy, ComputeApi,
-    CustomDomain, CustomRole, CustomRoleName, CustomRoleSpec, Disk, DispatchLog, DispatchedAfter,
-    DockerImage, FirestoreApi, FirestoreDatabase, Firewall, Generation, HostingApi, HostingConfig,
-    HostingVersion, HostingVersionInfo, HttpProbe, HttpProbeRequest, HttpProbeResponse, IamApi,
-    IamPolicy, Ingress, Instance, InstanceName, JobName, Labels, LogBucket, LoggingApi, Money,
-    MonitoringApi, NeonApi, NeonBranch, NeonProject, Network, NewDatabase, NewFirewall,
-    NewInstance, NewInternalAddress, NewProject, NewService, NewServiceAccount, NewSubnetwork,
-    ObjectInfo, ObjectName, OidcProviderSpec, PortError, Principal, Project, ProjectId,
-    ProjectsApi, Release, Repository, RepositoryName, Revision, RevisionName, RevisionTemplate,
-    Router, RulesFile, RulesRelease, Ruleset, RunApi, RunMeter, SchedulerApi, SchedulerJob,
-    SchedulerJobSpec, Secret, SecretName, SecretValue, SecretVersion, SecretVersionName,
-    SecretsApi, Service, ServiceAccount, ServiceAccountKey, ServiceAccountName, ServiceName,
-    ServiceScaling, ServiceState, ServiceUsageApi, Site, SiteId, StateStore, StoredObject,
-    Subnetwork, TemplateSummary, TrafficTarget, VersionName, WorkloadIdentityApi,
-    WorkloadIdentityPool, WorkloadIdentityPoolName, WorkloadIdentityPoolSpec,
-    WorkloadIdentityProvider, WorkloadIdentityProviderName, WritePrecondition,
+    BucketSpec, BucketsApi, Budget, BudgetName, BudgetSpec, BudgetsApi, CleanupPolicy, CloudSqlApi,
+    ComputeApi, CustomDomain, CustomRole, CustomRoleName, CustomRoleSpec, Disk, DispatchLog,
+    DispatchedAfter, DockerImage, FirestoreApi, FirestoreDatabase, Firewall, Generation,
+    HostingApi, HostingConfig, HostingVersion, HostingVersionInfo, HttpProbe, HttpProbeRequest,
+    HttpProbeResponse, IamApi, IamPolicy, Ingress, Instance, InstanceName, JobName, Labels,
+    LogBucket, LoggingApi, Money, MonitoringApi, NeonApi, NeonBranch, NeonProject, Network,
+    NewDatabase, NewFirewall, NewInstance, NewInternalAddress, NewProject, NewService,
+    NewServiceAccount, NewSqlInstance, NewSubnetwork, ObjectInfo, ObjectName, OidcProviderSpec,
+    PortError, Principal, Project, ProjectId, ProjectsApi, Release, Repository, RepositoryName,
+    Revision, RevisionName, RevisionTemplate, Router, RulesFile, RulesRelease, Ruleset, RunApi,
+    RunMeter, SchedulerApi, SchedulerJob, SchedulerJobSpec, Secret, SecretName, SecretValue,
+    SecretVersion, SecretVersionName, SecretsApi, Service, ServiceAccount, ServiceAccountKey,
+    ServiceAccountName, ServiceName, ServiceScaling, ServiceScalingWrite, ServiceState,
+    ServiceUsageApi, Site, SiteId, SqlDatabaseVersion, SqlInstance, SqlInstanceName, SqlOperation,
+    SqlOperationOutcome, StateStore, StoredObject, Subnetwork, TemplateSummary, TrafficTarget,
+    VersionName, WorkloadIdentityApi, WorkloadIdentityPool, WorkloadIdentityPoolName,
+    WorkloadIdentityPoolSpec, WorkloadIdentityProvider, WorkloadIdentityProviderName,
+    WritePrecondition,
 };
 use zcd_core::reconcile::init::FixedQuota;
 
@@ -147,7 +149,8 @@ guard!(RunApi {
     write update_template(
         name: &ServiceName,
         template: &RevisionTemplate,
-        traffic: &[TrafficTarget]
+        traffic: &[TrafficTarget],
+        scaling: ServiceScalingWrite
     ) -> Service;
     write set_traffic(name: &ServiceName, traffic: &[TrafficTarget]) -> Service;
     write set_labels(name: &ServiceName, labels: &Labels) -> Service;
@@ -390,6 +393,20 @@ guard!(HttpProbe {
     read get(request: &HttpProbeRequest) -> HttpProbeResponse;
 });
 
+guard!(CloudSqlApi {
+    read get_instance(name: &SqlInstanceName) -> Option<SqlInstance>;
+    read list_database_versions(project: &ProjectId) -> Vec<SqlDatabaseVersion>;
+    write create_instance(spec: &NewSqlInstance) -> SqlOperation;
+    write wait_operation(operation: &SqlOperation) -> SqlOperationOutcome;
+    write set_deletion_protection(name: &SqlInstanceName, on: bool) -> SqlInstance;
+    write delete_instance(name: &SqlInstanceName) -> ();
+    write create_database(name: &SqlInstanceName, database: &str) -> ();
+    write delete_database(name: &SqlInstanceName, database: &str) -> ();
+    write create_user(name: &SqlInstanceName, user: &str, password: &SecretValue) -> ();
+    write set_user_password(name: &SqlInstanceName, user: &str, password: &SecretValue) -> ();
+    write export_database(name: &SqlInstanceName, database: &str, gs_uri: &str) -> SqlOperation;
+});
+
 /// Every port of one [`Reads`] behind its guard.
 pub(crate) struct Guarded<'a> {
     projects: Guard<'a, dyn ProjectsApi + 'a>,
@@ -411,6 +428,7 @@ pub(crate) struct Guarded<'a> {
     http: Guard<'a, dyn HttpProbe + 'a>,
     firestore: Option<Guard<'a, dyn FirestoreApi + 'a>>,
     neon: Option<Guard<'a, dyn NeonApi + 'a>>,
+    cloudsql: Option<Guard<'a, dyn CloudSqlApi + 'a>>,
 }
 
 impl<'a> Guarded<'a> {
@@ -439,6 +457,7 @@ impl<'a> Guarded<'a> {
                 .firestore()
                 .map(|firestore| Guard::new(firestore, limits)),
             neon: reads.neon().map(|neon| Guard::new(neon, limits)),
+            cloudsql: ports.cloudsql.map(|cloudsql| Guard::new(cloudsql, limits)),
         }
     }
 
@@ -466,6 +485,11 @@ impl<'a> Guarded<'a> {
                 .firestore
                 .as_ref()
                 .map(|firestore| firestore as &dyn FirestoreApi),
+            // Only the instance of a paid project is read, never changed.
+            cloudsql: self
+                .cloudsql
+                .as_ref()
+                .map(|cloudsql| cloudsql as &dyn CloudSqlApi),
         }
     }
 
@@ -484,6 +508,10 @@ impl<'a> Guarded<'a> {
             neon: self.neon.as_ref().map(|neon| neon as &dyn NeonApi),
             secrets: Some(&self.secrets),
             quota: &FixedQuota,
+            budgets: Some(zcd_core::inventory::BudgetReads {
+                billing: &self.billing,
+                budgets: &self.budgets,
+            }),
         }
     }
 
@@ -535,6 +563,17 @@ mod tests {
             "refused by zcd policy: the dashboard only reads"
         );
         assert!(projects.calls().is_empty());
+
+        let cloudsql = zcd_testkit::FakeCloudSql::new();
+        let guard = Guard::new(&cloudsql as &dyn CloudSqlApi, limits(PANEL_BUDGET));
+        let name = SqlInstanceName {
+            project: ProjectId::parse("zcd-shop-9b8c7d").expect("id"),
+            instance: "zcd-shop".to_owned(),
+        };
+        assert!(guard.get_instance(&name).await.expect("read").is_none());
+        let err = guard.delete_instance(&name).await.expect_err("refused");
+        assert!(matches!(err, PortError::Forbidden { .. }), "{err:?}");
+        assert_eq!(cloudsql.calls().len(), 1, "only the read reached the fake");
     }
 
     /// An HTTP probe that never answers.

@@ -1,0 +1,49 @@
+{
+  "status": 200,
+  "body": {
+    "entries": [
+      {
+        "insertId": "i1",
+        "timestamp": "2026-12-13T10:00:11Z",
+        "resource": {
+          "type": "cloud_run_job",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "location": "europe-west1",
+            "job_name": "zcd-shop-restore"
+          }
+        },
+        "labels": {
+          "run.googleapis.com/execution_name": "zcd-shop-restore-x7k2p",
+          "run.googleapis.com/task_index": "0",
+          "run.googleapis.com/task_attempt": "0"
+        },
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "textPayload": "pg_restore: connecting"
+      },
+      {
+        "insertId": "i2",
+        "timestamp": "2026-12-13T10:00:12Z",
+        "resource": {
+          "type": "cloud_run_job",
+          "labels": {
+            "project_id": "zcd-home-4f2a1c",
+            "location": "europe-west1",
+            "job_name": "zcd-shop-restore"
+          }
+        },
+        "labels": {
+          "run.googleapis.com/execution_name": "zcd-shop-restore-x7k2p",
+          "run.googleapis.com/task_index": "0",
+          "run.googleapis.com/task_attempt": "0"
+        },
+        "logName": "projects/zcd-home-4f2a1c/logs/run.googleapis.com%2Fstdout",
+        "jsonPayload": {
+          "message": "restored 12 tables",
+          "severity": "INFO"
+        }
+      }
+    ],
+    "nextPageToken": "page-2"
+  }
+}

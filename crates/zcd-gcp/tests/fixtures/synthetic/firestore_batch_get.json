@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": [
+    {"missing": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/gone", "readTime": "2026-12-13T09:00:00.000000Z"},
+    {
+      "found": {
+        "name": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/p1",
+        "fields": {
+          "title": {"stringValue": "Hello"},
+          "author": {"referenceValue": "projects/zcd-home-4f2a1c/databases/(default)/documents/users/u1"},
+          "tags": {"arrayValue": {"values": [{"stringValue": "a"}, {"integerValue": "2"}]}}
+        },
+        "createTime": "2026-12-01T10:00:00.000000Z",
+        "updateTime": "2026-12-01T10:00:00.000000Z"
+      },
+      "readTime": "2026-12-13T09:00:00.000000Z"
+    }
+  ]
+}

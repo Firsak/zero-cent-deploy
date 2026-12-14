@@ -42,6 +42,8 @@ fn template(revision: &str, commit: &str) -> RevisionTemplate {
         env: Vec::new(),
         labels: [("zcd-cold-ms".to_owned(), "812".to_owned())].into(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 
@@ -55,8 +57,13 @@ fn run_fake_records_revisions_and_models_a_failed_candidate() {
         labels: Labels::new(),
     };
     block_on(run.create_service(&blog(), &spec)).expect("created");
-    block_on(run.update_template(&blog(), &template("blog-00002-b", "c2"), &[]))
-        .expect("candidate");
+    block_on(run.update_template(
+        &blog(),
+        &template("blog-00002-b", "c2"),
+        &[],
+        ServiceScalingWrite::Reset,
+    ))
+    .expect("candidate");
     let candidate = RevisionName {
         service: blog(),
         revision: "blog-00002-b".into(),

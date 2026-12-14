@@ -1,0 +1,32 @@
+{
+  "ack": null,
+  "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": {
+      "at": "2026-11-20T10:02:12Z",
+      "cost": "10.25",
+      "interval": "2026-11-01T07:00:00Z"
+    },
+    "currency": "EUR",
+    "fixed_monthly": "0",
+    "on_ceiling": "alert",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+  },
+  "hard_stop": {
+    "consented_at": null,
+    "consented_by": null,
+    "mode": "off",
+    "project_id": "zcd-home-4f2a1c"
+  },
+  "intent": null,
+  "last_interval_seen": "2026-11-01T07:00:00Z",
+  "rebuilt": false,
+  "restore_pending": null,
+  "schema": 2,
+  "trip_interval": null,
+  "trip_key": null,
+  "trip_level": 0,
+  "tripped_at": null
+}

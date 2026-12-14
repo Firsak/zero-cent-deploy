@@ -6,10 +6,18 @@
 //!   until a human runs `zcd doctor --repair-state` (with the plugin, Claude Code asks first). An unreadable state or
 //!   mirror label is refused with 21 as well: the guard fails closed.
 //!
+//! Moving an app to a project of its own adds two refusals of `zcd deploy`: [`EXIT_GRADUATED`]
+//! (22) once the app has moved, and [`EXIT_MAINTENANCE`] (23) while its data moves.
+//!
 //! * Human path ([`check_state`]): reads the authoritative GCS object.
 //! * CI path ([`check_level_label`]): CI has no access to the state bucket, so it reads
-//!   the `zcd-ks-level` mirror on the kill-switch service and fails closed when the label is
-//!   absent or unreadable.
+//!   the `zcd-ks-level` mirror and fails closed when the label is absent or unreadable.
+//!
+//! The mirror is on the kill-switch service of the project. In an app's own paid project
+//! (project label `zcd-graduate`) its kill switch runs in the old project and mirrors the level
+//! on the paid project's own labels, or runs inside the paid project with the mirror on its own
+//! service; both places are read and the higher level wins ([`MirrorSource`]). CI reads them
+//! with its viewer roles.
 //!
 //! [`repair_state`] implements `zcd doctor --repair-state`: it clears `rebuilt` with a CAS write
 //! after describing what the kill switch reconstructed. [`repair_from_labels`] is its second
@@ -29,9 +37,10 @@ use crate::ks_state::{
     Timestamp, TripLevel, degraded_release_message, degraded_since, state_object,
 };
 use crate::ports::{
-    ComputeApi, HostingApi, Ingress, PortError, ProjectId, ProjectNumber, ReleaseKind, RunApi,
-    ServiceName, StateStore, WritePrecondition,
+    ComputeApi, HostingApi, Ingress, Labels, PortError, ProjectId, ProjectNumber, ProjectsApi,
+    ReleaseKind, RunApi, ServiceName, StateStore, WritePrecondition,
 };
+use crate::reconcile::graduate::labels::LABEL_GRADUATE;
 use crate::reconcile::init::{decode_scaling_label, scaling_text};
 use crate::reconcile::revive::{LABEL_PREV_INGRESS, LABEL_PREV_SCALING, service_key};
 
@@ -39,10 +48,37 @@ use crate::reconcile::revive::{LABEL_PREV_INGRESS, LABEL_PREV_SCALING, service_k
 pub const EXIT_TRIPPED: u8 = 20;
 /// Exit code while the state is missing, corrupt, rebuilt or unreadable.
 pub const EXIT_STATE_INVALID: u8 = 21;
+/// Exit code of a deploy to a service whose app moved to a project of its own
+/// (`zcd-graduated-to` on the service): deploy it there.
+pub const EXIT_GRADUATED: u8 = 22;
+/// Exit code of a deploy while the service is in maintenance mode (`zcd-maintenance=on`): its
+/// data is moving, and a new revision would drop the maintenance filter.
+pub const EXIT_MAINTENANCE: u8 = 23;
 /// Cloud Run service name of the kill switch.
 pub const KILLSWITCH_SERVICE: &str = "zcd-killswitch";
 /// CAS attempts of [`repair_state`] before giving up on concurrent writers.
 const REPAIR_ATTEMPTS: u32 = 3;
+
+/// Name prefix of the Cloud Run service of a graduated app's guard: the kill switch that guards
+/// the app's paid project runs in the old project as `zcd-ks-<app>`.
+pub const GUARD_SERVICE_PREFIX: &str = "zcd-ks-";
+
+/// `projects/<p>/locations/us-central1/services/zcd-ks-<app>`: the guard of `app`'s paid
+/// project, in the old project `project`.
+pub fn guard_service(project: &ProjectId, app: &str) -> ServiceName {
+    ServiceName {
+        project: project.clone(),
+        region: KILLSWITCH_REGION.to_owned(),
+        service: format!("{GUARD_SERVICE_PREFIX}{app}"),
+    }
+}
+
+/// The app whose paid project the service guards, when it is a guard ([`guard_service`]).
+pub fn guarded_app(name: &ServiceName) -> Option<&str> {
+    name.service
+        .strip_prefix(GUARD_SERVICE_PREFIX)
+        .filter(|app| !app.is_empty() && name.region == KILLSWITCH_REGION)
+}
 
 /// `projects/<p>/locations/us-central1/services/zcd-killswitch`.
 pub fn killswitch_service(project: &ProjectId) -> ServiceName {
@@ -51,6 +87,137 @@ pub fn killswitch_service(project: &ProjectId) -> ServiceName {
         region: KILLSWITCH_REGION.to_owned(),
         service: KILLSWITCH_SERVICE.to_owned(),
     }
+}
+
+/// Where the `zcd-ks-level` and `zcd-ks-degraded` mirrors of a project are, with the ports that
+/// read them.
+#[derive(Clone, Copy)]
+pub enum MirrorSource<'a> {
+    /// On the kill-switch service `zcd-killswitch` of the project (a zero-cost project).
+    Service(&'a dyn RunApi),
+    /// An app's paid project (label `zcd-graduate`): its guard runs in the old project and
+    /// mirrors the level on the paid project's own labels, or, when Google refuses a budget that
+    /// notifies another project's topic, runs inside the paid project and mirrors it on its own
+    /// service. Both are read; the higher level wins, and either `zcd-ks-degraded` counts.
+    Paid {
+        run: &'a dyn RunApi,
+        projects: &'a dyn ProjectsApi,
+    },
+}
+
+impl<'a> MirrorSource<'a> {
+    /// The source for a project with these labels.
+    pub fn of(project_labels: &Labels, run: &'a dyn RunApi, projects: &'a dyn ProjectsApi) -> Self {
+        if is_paid_project(project_labels) {
+            Self::Paid { run, projects }
+        } else {
+            Self::Service(run)
+        }
+    }
+
+    /// Reads the labels the mirror is on; `Ok(None)` when the kill-switch service of a zero-cost
+    /// project is missing. For a paid project, the two sources merged ([`merge_mirrors`]).
+    pub async fn labels(&self, project: &ProjectId) -> Result<Option<Labels>, InvalidReason> {
+        let unreadable = |err: PortError| InvalidReason::Unreadable(err.to_string());
+        match self {
+            Self::Service(run) => run
+                .get_service(&killswitch_service(project))
+                .await
+                .map(|service| service.map(|service| service.labels))
+                .map_err(unreadable),
+            Self::Paid { run, projects } => {
+                let own = match projects.get_project(project).await {
+                    Ok(Some(found)) => found.labels,
+                    Ok(None) => {
+                        return Err(InvalidReason::Unreadable(format!(
+                            "project {project} does not exist or you cannot see it"
+                        )));
+                    }
+                    Err(err) => return Err(unreadable(err)),
+                };
+                let service = run
+                    .get_service(&killswitch_service(project))
+                    .await
+                    .map_err(unreadable)?;
+                Ok(Some(merge_mirrors(
+                    &own,
+                    service.as_ref().map(|service| &service.labels),
+                )))
+            }
+        }
+    }
+
+    /// The reason for a missing or unknown `zcd-ks-level` value at this source.
+    fn label_missing(&self, value: Option<String>) -> InvalidReason {
+        match self {
+            Self::Service(_) => InvalidReason::LabelMissing(value),
+            Self::Paid { .. } => InvalidReason::ProjectLabelMissing(value),
+        }
+    }
+}
+
+/// The mirror of a paid project from its two places: the project's own labels (a guard in the
+/// old project) and the labels of its kill-switch service, if it has one (a guard inside the
+/// project). `zcd-ks-level` is the higher of the two; a value that is neither 0, 50 nor 100 in
+/// either place is kept as it is (fail closed); missing in both stays missing.
+/// `zcd-ks-degraded` is the project's, else the service's. Only these two labels are returned.
+pub fn merge_mirrors(project: &Labels, service: Option<&Labels>) -> Labels {
+    let mut merged = Labels::new();
+    let values = [Some(project), service]
+        .into_iter()
+        .flatten()
+        .filter_map(|labels| labels.get(LABEL_KS_LEVEL));
+    let mut level: Option<TripLevel> = None;
+    for value in values {
+        match TripLevel::from_label(value) {
+            Some(found) => level = Some(level.map_or(found, |seen| seen.max(found))),
+            None => {
+                merged.insert(LABEL_KS_LEVEL.to_owned(), value.clone());
+                level = None;
+                break;
+            }
+        }
+    }
+    if let Some(level) = level {
+        merged.insert(LABEL_KS_LEVEL.to_owned(), level.as_u8().to_string());
+    }
+    if let Some(since) = project
+        .get(LABEL_KS_DEGRADED)
+        .or_else(|| service.and_then(|labels| labels.get(LABEL_KS_DEGRADED)))
+    {
+        merged.insert(LABEL_KS_DEGRADED.to_owned(), since.clone());
+    }
+    merged
+}
+
+/// The mirror labels of `project` for a person's command that has both ports: the project is
+/// read first; a paid one (label `zcd-graduate`) gets [`merge_mirrors`] of its labels and its
+/// kill-switch service, any other the labels of its kill-switch service. `Ok(None)` when that
+/// service is missing (zero-cost project) or the project does not exist.
+pub async fn read_mirror(
+    run: &dyn RunApi,
+    projects: &dyn ProjectsApi,
+    project: &ProjectId,
+) -> Result<Option<Labels>, PortError> {
+    let own = projects
+        .get_project(project)
+        .await?
+        .map(|found| found.labels)
+        .unwrap_or_default();
+    let service = run
+        .get_service(&killswitch_service(project))
+        .await?
+        .map(|service| service.labels);
+    if is_paid_project(&own) {
+        Ok(Some(merge_mirrors(&own, service.as_ref())))
+    } else {
+        Ok(service)
+    }
+}
+
+/// `true` for an app's own paid project (label `zcd-graduate`).
+pub fn is_paid_project(project_labels: &Labels) -> bool {
+    project_labels.contains_key(LABEL_GRADUATE)
 }
 
 /// Why the state cannot be trusted.
@@ -68,6 +235,9 @@ pub enum InvalidReason {
     ServiceMissing,
     /// CI path: the `zcd-ks-level` label is absent or not `0`/`50`/`100`.
     LabelMissing(Option<String>),
+    /// The same for a paid project (label `zcd-graduate`): missing on both the project's labels
+    /// and its kill-switch service, or unknown in one of them.
+    ProjectLabelMissing(Option<String>),
     /// Human path: the state says 0 but the `zcd-ks-level` mirror shows a trip and
     /// `zcd-ks-degraded` (its value in `since`) is set: the kill switch closed the project while
     /// its state object refused every write.
@@ -139,12 +309,24 @@ impl fmt::Display for Verdict {
             Self::Invalid(InvalidReason::LabelMissing(value)) => write!(
                 f,
                 "the {LABEL_KS_LEVEL} label of zcd-killswitch is {}; refusing (fail closed)",
-                match value {
-                    Some(value) => format!("`{value}`, not 0, 50 or 100"),
-                    None => "missing".to_owned(),
-                }
+                label_text(value.as_deref())
+            ),
+            Self::Invalid(InvalidReason::ProjectLabelMissing(value)) => write!(
+                f,
+                "the {LABEL_KS_LEVEL} label of this paid project (its kill switch mirrors the \
+                 level on the project's labels, or on its own zcd-killswitch service) is {}; \
+                 finish `zcd graduate --stage create` (refusing, fail closed)",
+                label_text(value.as_deref())
             ),
         }
+    }
+}
+
+/// A `zcd-ks-level` value for a refusal: quoted, or `missing`.
+fn label_text(value: Option<&str>) -> String {
+    match value {
+        Some(value) => format!("`{value}`, not 0, 50 or 100"),
+        None => "missing".to_owned(),
     }
 }
 
@@ -172,19 +354,20 @@ pub async fn check_state(store: &dyn StateStore, number: ProjectNumber) -> Verdi
     }
 }
 
-/// CI path: reads the `zcd-ks-level` mirror on the kill-switch service.
-pub async fn check_level_label(run: &dyn RunApi, project: &ProjectId) -> Verdict {
-    match run.get_service(&killswitch_service(project)).await {
+/// CI path: reads the `zcd-ks-level` mirror (on the kill-switch service, or on a paid project's
+/// own labels).
+pub async fn check_level_label(mirror: MirrorSource<'_>, project: &ProjectId) -> Verdict {
+    match mirror.labels(project).await {
+        Err(reason) => Verdict::Invalid(reason),
         Ok(None) => Verdict::Invalid(InvalidReason::ServiceMissing),
-        Ok(Some(service)) => {
-            let value = service.labels.get(LABEL_KS_LEVEL);
+        Ok(Some(labels)) => {
+            let value = labels.get(LABEL_KS_LEVEL);
             match value.and_then(|value| TripLevel::from_label(value)) {
                 Some(TripLevel::L0) => Verdict::Clear,
                 Some(level) => Verdict::Tripped(level),
-                None => Verdict::Invalid(InvalidReason::LabelMissing(value.cloned())),
+                None => Verdict::Invalid(mirror.label_missing(value.cloned())),
             }
         }
-        Err(err) => Verdict::Invalid(InvalidReason::Unreadable(err.to_string())),
     }
 }
 
@@ -194,7 +377,7 @@ pub async fn check_level_label(run: &dyn RunApi, project: &ProjectId) -> Verdict
 /// ([`EXIT_STATE_INVALID`]).
 pub async fn check_human(
     store: &dyn StateStore,
-    run: &dyn RunApi,
+    mirror: MirrorSource<'_>,
     project: &ProjectId,
     number: ProjectNumber,
 ) -> Verdict {
@@ -202,39 +385,41 @@ pub async fn check_human(
     if state != Verdict::Clear {
         return state;
     }
-    match run.get_service(&killswitch_service(project)).await {
+    match mirror.labels(project).await {
+        Err(reason) => Verdict::Invalid(reason),
         Ok(None) => Verdict::Invalid(InvalidReason::ServiceMissing),
-        Ok(Some(service)) => mirror_verdict(&service),
-        Err(err) => Verdict::Invalid(InvalidReason::Unreadable(err.to_string())),
+        Ok(Some(labels)) => mirror_verdict(&mirror, &labels),
     }
 }
 
 /// `zcd route` and `zcd domain`, once the state says 0: the same refusal of a mirror above the
 /// state as [`check_human`]. A missing kill-switch service or label does not stop them (`zcd
 /// deploy` and `zcd audit` report it); a mirror that cannot be read does (fail closed).
-pub async fn check_mirror_ahead(run: &dyn RunApi, project: &ProjectId) -> Verdict {
-    match run.get_service(&killswitch_service(project)).await {
+pub async fn check_mirror_ahead(mirror: MirrorSource<'_>, project: &ProjectId) -> Verdict {
+    match mirror.labels(project).await {
+        Err(reason) => Verdict::Invalid(reason),
         Ok(None) => Verdict::Clear,
-        Ok(Some(service)) => match mirror_verdict(&service) {
-            Verdict::Invalid(InvalidReason::LabelMissing(_)) => Verdict::Clear,
+        Ok(Some(labels)) => match mirror_verdict(&mirror, &labels) {
+            Verdict::Invalid(
+                InvalidReason::LabelMissing(_) | InvalidReason::ProjectLabelMissing(_),
+            ) => Verdict::Clear,
             verdict => verdict,
         },
-        Err(err) => Verdict::Invalid(InvalidReason::Unreadable(err.to_string())),
     }
 }
 
-fn mirror_verdict(service: &crate::ports::Service) -> Verdict {
-    let value = service.labels.get(LABEL_KS_LEVEL);
+fn mirror_verdict(mirror: &MirrorSource<'_>, labels: &Labels) -> Verdict {
+    let value = labels.get(LABEL_KS_LEVEL);
     match value.and_then(|value| TripLevel::from_label(value)) {
         Some(TripLevel::L0) => Verdict::Clear,
-        Some(mirror) => match service.labels.get(LABEL_KS_DEGRADED) {
+        Some(level) => match labels.get(LABEL_KS_DEGRADED) {
             Some(since) => Verdict::Invalid(InvalidReason::MirrorAhead {
-                mirror,
+                mirror: level,
                 since: since.clone(),
             }),
-            None => Verdict::Tripped(mirror),
+            None => Verdict::Tripped(level),
         },
-        None => Verdict::Invalid(InvalidReason::LabelMissing(value.cloned())),
+        None => Verdict::Invalid(mirror.label_missing(value.cloned())),
     }
 }
 
@@ -404,6 +589,8 @@ pub async fn repair_state(
 #[derive(Clone, Copy)]
 pub struct LabelRepairPorts<'a> {
     pub store: &'a dyn StateStore,
+    /// Reads the project labels: a paid project keeps its mirror there too.
+    pub projects: &'a dyn ProjectsApi,
     pub run: &'a dyn RunApi,
     pub hosting: &'a dyn HostingApi,
     pub compute: &'a dyn ComputeApi,
@@ -680,8 +867,8 @@ fn merge_labels(state: &KsState, items: &EpisodeItems) -> Option<KsState> {
     added.then_some(merged)
 }
 
-/// `zcd doctor --repair-state` after a time without state writes: while the kill-switch
-/// service carries `zcd-ks-degraded`, records what that episode closed on labels only (CAS on the
+/// `zcd doctor --repair-state` after a time without state writes: while the mirror carries
+/// `zcd-ks-degraded` (the kill-switch service, or in a paid project its labels too), records what that episode closed on labels only (CAS on the
 /// state read). A state at 0 gets the trip the labels show; a recorded trip, or an interrupted
 /// revive, gets the episode's services and sites it lacks. Nothing to do without the label or
 /// when the state has them all.
@@ -694,14 +881,13 @@ pub async fn repair_from_labels(
     now: SystemTime,
 ) -> Result<RepairOutcome, RepairError> {
     let object = state_object(number);
-    let Some(service) = ports.run.get_service(&killswitch_service(project)).await? else {
+    let Some(mirror) = read_mirror(ports.run, ports.projects, project).await? else {
         return Ok(RepairOutcome::NothingToRepair);
     };
-    let Some(degraded) = service.labels.get(LABEL_KS_DEGRADED) else {
+    let Some(degraded) = mirror.get(LABEL_KS_DEGRADED) else {
         return Ok(RepairOutcome::NothingToRepair);
     };
-    let mirror = service
-        .labels
+    let mirror = mirror
         .get(LABEL_KS_LEVEL)
         .and_then(|value| TripLevel::from_label(value))
         .unwrap_or(TripLevel::L50);

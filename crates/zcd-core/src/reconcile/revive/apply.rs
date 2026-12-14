@@ -12,12 +12,12 @@ use std::time::SystemTime;
 use super::{
     Item, ItemKind, LABEL_PREV_INGRESS, PREV_MIRRORS, ReviveChange, ReviveError, RevivePorts,
     ReviveSpec, ReviveState, STATE_ATTEMPTS, TRIPS_PREFIX, account_id, account_mismatch,
-    acked_level, acknowledge, acknowledge_tripwire, billing_info_own_quota, check_raise,
-    check_raise_over_prior, check_request, decide_mode, history, hosting_config_from_json,
-    ingress_of, ingress_text, money_text, parse_service_name, pending_items, recorded_account,
-    single_budget, usable_state,
+    acked_level, acknowledge, acknowledge_tripwire, billing_info_own_quota, check_ceiling,
+    check_raise, check_raise_over_prior, check_request, decide_mode, history,
+    hosting_config_from_json, ingress_of, ingress_text, money_text, parse_service_name,
+    pending_items, recorded_account, single_budget, spend_cap_of, usable_state,
 };
-use crate::ks_guard::{KILLSWITCH_SERVICE, killswitch_service};
+use crate::ks_guard::{KILLSWITCH_SERVICE, is_paid_project, killswitch_service};
 use crate::ks_state::{
     AckMode, Amount, KsState, LABEL_KS_DEGRADED, LABEL_KS_LEVEL, LABEL_PREV_STATUS, PriorIngress,
     PriorScaling, SiteIntent, Timestamp, TripLevel, state_object,
@@ -25,8 +25,8 @@ use crate::ks_state::{
 use crate::plan::{ApplyError, PlanBody, PlanId, PlanStore, load_plan, verify_for_apply};
 use crate::ports::{
     BillingAccountId, Budget, Ingress, InstanceName, InstanceStatus, Money, ObjectName, PortError,
-    ProjectId, ProjectNumber, ReleaseKind, ServiceName, ServiceScaling, SiteId, StoredObject,
-    VersionName, VersionStatus, WritePrecondition,
+    ProjectId, ProjectNumber, ReleaseKind, ServiceName, ServiceScaling, SiteId, SpendCapInput,
+    SpendCapOutput, StoredObject, VersionName, VersionStatus, WritePrecondition,
 };
 use crate::reconcile::init::{budget_display_name, scaling_flags, scaling_text};
 use crate::reconcile::{BILLING_PROPAGATION_ATTEMPTS, BILLING_PROPAGATION_PAUSE};
@@ -99,13 +99,16 @@ fn check_spec(spec: &ReviveSpec, project: &ProjectId) -> Result<(), ReviveError>
         raise_budget: spec.raise_budget,
         resume: spec.resume,
         restore_earlier: false,
+        lift_spend_cap: spec.lift_spend_cap,
     })
     .or_else(|err| reject(err.to_string()))?;
     let mut links = Vec::new();
     let mut raises = Vec::new();
+    let mut lifts = 0;
     for change in &spec.changes {
         match change {
             ReviveChange::LinkBilling { account } => links.push(account_id(account)),
+            ReviveChange::LiftSpendCap { .. } => lifts += 1,
             ReviveChange::RaiseBudget { to, .. } => raises.push(*to),
             ReviveChange::WriteAck { .. } if spec.resume => {
                 return reject("--resume never writes a new ack".to_owned());
@@ -139,6 +142,12 @@ fn check_spec(spec: &ReviveSpec, project: &ProjectId) -> Result<(), ReviveError>
         return reject(format!(
             "it links {links:?} but names {:?} as the account to link",
             spec.link_billing
+        ));
+    }
+    if lifts != usize::from(spec.lift_spend_cap) {
+        return reject(format!(
+            "it lifts the spend cap {lifts} time(s) but asks for --lift-spend-cap {}",
+            spec.lift_spend_cap
         ));
     }
     let tripped = spec.trip_level.is_some_and(|level| level > TripLevel::L0);
@@ -381,10 +390,19 @@ impl<'a> Executor<'a> {
             }
             Err(err) => return Err(err),
         };
+        if self.spec.lift_spend_cap {
+            let lifted = self.lift_spend_cap(&linked).await;
+            match lifted {
+                Err(err) if go => {
+                    return Err(interrupted("lift the spend cap", &self.out.done, err));
+                }
+                other => other?,
+            }
+        }
         if !go {
             // Nothing tripped: what earlier degraded episodes closed, if the plan restores it.
             self.restore_earlier().await;
-            if self.earlier_restored.is_empty() {
+            if self.earlier_restored.is_empty() && !self.spec.lift_spend_cap {
                 self.out.nothing = true;
             } else if !self.keep_mirrors().await {
                 let restored = self.earlier_restored.clone();
@@ -461,6 +479,33 @@ impl<'a> Executor<'a> {
             return Ok(false);
         };
         if fresh {
+            // A paid project: no budget raise, and no re-arm while the month's spend still
+            // reaches the ceiling (also for a plan made while the state could not be read).
+            if self.spec.raise_budget.is_some() && state.graduate.is_some() {
+                return Err(ReviveError::RaiseBudgetGraduated(self.project().clone()));
+            }
+            // A paid project whose state lost `graduate` is refused too (the label decides).
+            let paid = state.graduate.is_none()
+                && self
+                    .ports
+                    .projects
+                    .get_project(self.project())
+                    .await?
+                    .is_some_and(|found| is_paid_project(&found.labels));
+            if state.graduate.is_some() || paid {
+                let current = match state.last_interval_seen.as_ref() {
+                    Some(interval) => {
+                        self.read_object(&history::history_object_name(interval))
+                            .await?
+                    }
+                    None => None,
+                };
+                if let Some(warning) =
+                    check_ceiling(self.project(), &state, current.as_deref(), paid, self.now)?
+                {
+                    self.out.warnings.push(warning);
+                }
+            }
             // The budget before it is raised: the floor of cost_at_ack is computed from it.
             if self.spec.raise_budget.is_some() || self.floor_candidate(&state).await? {
                 self.budget = self.read_budget(linked).await?;
@@ -727,12 +772,28 @@ impl<'a> Executor<'a> {
             return Ok(());
         }
         let name = killswitch_service(self.project());
-        let Some(service) = self.ports.run.get_service(&name).await? else {
-            self.out.warnings.push(format!(
-                "the kill-switch service {} does not exist: {LABEL_KS_LEVEL} cannot be reset and \
-                 CI keeps refusing deploys until `zcd init` recreates it",
-                name.service
-            ));
+        let paid = match self.ports.projects.get_project(self.project()).await? {
+            Some(found) => is_paid_project(&found.labels),
+            None => false,
+        };
+        let service = self.ports.run.get_service(&name).await?;
+        if paid {
+            self.mirror_project_level(
+                service
+                    .as_ref()
+                    .is_some_and(|service| service.labels.contains_key(LABEL_KS_LEVEL)),
+            )
+            .await?;
+        }
+        let Some(service) = service else {
+            // A paid project whose guard runs in the old project has no kill-switch service.
+            if !paid {
+                self.out.warnings.push(format!(
+                    "the kill-switch service {} does not exist: {LABEL_KS_LEVEL} cannot be reset \
+                     and CI keeps refusing deploys until `zcd init` recreates it",
+                    name.service
+                ));
+            }
             return Ok(());
         };
         let degraded = service.labels.contains_key(LABEL_KS_DEGRADED);
@@ -752,6 +813,92 @@ impl<'a> Executor<'a> {
             } else {
                 String::new()
             }
+        ));
+        Ok(())
+    }
+
+    /// `zcd-ks-level=0` on the labels of a paid project, `zcd-ks-degraded` removed, when they
+    /// carry a trip or a degraded mark, or when no place carries a level at all
+    /// (`service_level`: its kill-switch service carries one). Read-modify-write with the
+    /// project's etag: the guard in the old project writes these labels too.
+    async fn mirror_project_level(&mut self, service_level: bool) -> Result<(), ReviveError> {
+        let project = self.project();
+        for _ in 0..STATE_ATTEMPTS {
+            let Some(found) = self.ports.projects.get_project(project).await? else {
+                return Err(ReviveError::ProjectMissing(project.clone()));
+            };
+            let level = found.labels.get(LABEL_KS_LEVEL).map(String::as_str);
+            let degraded = found.labels.contains_key(LABEL_KS_DEGRADED);
+            let needed = degraded
+                || match level {
+                    Some(level) => level != "0",
+                    None => !service_level,
+                };
+            if !needed {
+                return Ok(());
+            }
+            let mut labels = found.labels;
+            labels.insert(LABEL_KS_LEVEL.to_owned(), "0".to_owned());
+            labels.remove(LABEL_KS_DEGRADED);
+            match self
+                .ports
+                .projects
+                .set_labels(project, &labels, found.etag.as_deref())
+                .await
+            {
+                Ok(_) => {
+                    self.out.done.push(format!(
+                        "set {LABEL_KS_LEVEL}=0 on project {project}{}",
+                        if degraded {
+                            format!(", removed {LABEL_KS_DEGRADED}")
+                        } else {
+                            String::new()
+                        }
+                    ));
+                    return Ok(());
+                }
+                Err(PortError::Conflict { .. }) => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(ReviveError::Contended(format!(
+            "the labels of project {project}"
+        )))
+    }
+
+    /// `--lift-spend-cap`: while Google enforces the spend cap of the paid project, set it to
+    /// wait for the next billing month. A cap no longer enforced is left as it is (warning).
+    async fn lift_spend_cap(&mut self, account: &str) -> Result<(), ReviveError> {
+        let project = self.project();
+        let found = self
+            .link
+            .settled(BUDGETS, || {
+                spend_cap_of(self.ports.budgets, project, account)
+            })
+            .await?;
+        let Some((budget, cap)) = found else {
+            return Err(ReviveError::SpendCapRefused(format!(
+                "the spend-cap budget of {project} is gone since the plan was made"
+            )));
+        };
+        if cap.is_none_or(|cap| cap.output != SpendCapOutput::Enforced) {
+            self.out.warnings.push(format!(
+                "Google no longer enforces the spend cap of {project} (budget {}): left as it is",
+                budget.name.0
+            ));
+            return Ok(());
+        }
+        self.link
+            .settled(BUDGETS, || {
+                self.ports
+                    .budgets
+                    .set_spend_cap_input(&budget.name, SpendCapInput::AwaitingNextPeriod)
+            })
+            .await?;
+        self.out.done.push(format!(
+            "lifted Google's spend cap of {project} (budget {}) until the next billing month: \
+             AWAITING_NEXT_PERIOD; Cloud Run may answer 503 for a few more minutes",
+            budget.name.0
         ));
         Ok(())
     }

@@ -281,6 +281,8 @@ mod tests {
     fn embedded_sources_never_include_tests_or_schema() {
         let paths = KillswitchSources::embedded_paths();
         assert!(paths.iter().any(|p| p.starts_with("zcd_killswitch/")));
+        // The Firestore probe job runs the same image.
+        assert!(paths.contains(&"zcd_killswitch/probe.py"));
         for path in &paths {
             assert!(
                 *path == "Dockerfile"

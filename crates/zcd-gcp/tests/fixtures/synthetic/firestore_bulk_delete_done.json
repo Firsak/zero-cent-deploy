@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)/operations/ASAxMjM0NTY3ODk",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.BulkDeleteDocumentsMetadata",
+      "operationState": "SUCCESSFUL"
+    },
+    "done": true,
+    "response": {
+      "@type": "type.googleapis.com/google.protobuf.Empty"
+    }
+  }
+}

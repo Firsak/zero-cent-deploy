@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "documents": [
+      {
+        "name": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/p1",
+        "fields": {"title": {"stringValue": "Hello"}},
+        "createTime": "2026-12-01T10:00:00.000000Z",
+        "updateTime": "2026-12-01T10:00:00.000000Z"
+      },
+      {
+        "name": "projects/zcd-home-4f2a1c/databases/(default)/documents/posts/p2-removed"
+      }
+    ],
+    "nextPageToken": "AFTER_P2"
+  }
+}

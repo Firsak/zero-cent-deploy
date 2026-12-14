@@ -114,6 +114,7 @@ pub fn render_plan(plan: &RevivePlan) -> String {
     let status = match (spec.trip_level, spec.resume) {
         (None, _) => "kill-switch state readable only after billing is linked".to_owned(),
         (Some(_), true) => "an earlier revive is unfinished".to_owned(),
+        (Some(zcd_core::ks_state::TripLevel::L0), false) => "kill switch not tripped".to_owned(),
         (Some(level), false) => format!("kill switch tripped at {} %", level.as_u8()),
     };
     let mode = match (spec.resume, spec.raise_budget) {
@@ -123,6 +124,11 @@ pub fn render_plan(plan: &RevivePlan) -> String {
             zcd_core::reconcile::revive::money_text(amount)
         ),
         (false, None) => "rearm (default)".to_owned(),
+    };
+    let mode = if spec.lift_spend_cap {
+        format!("{mode}, lift Google's spend cap")
+    } else {
+        mode
     };
     // Writing to a String cannot fail.
     let _ = writeln!(
@@ -273,6 +279,8 @@ mod tests {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: None,
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         }
     }
 
@@ -391,6 +399,7 @@ mod tests {
             raise_budget: raise.map(|a| a.parse::<Amount>().expect("amount")),
             resume: false,
             restore_earlier: false,
+            lift_spend_cap: false,
         }
     }
 
@@ -493,6 +502,7 @@ mod tests {
         let apis = fakes_with(TRIPPED50, earlier);
         let asked = ReviveRequest {
             restore_earlier: true,
+            lift_spend_cap: false,
             ..request(None)
         };
         let with_flag = block_on(plan(&apis, &asked, &store, at(T0))).expect("plan");

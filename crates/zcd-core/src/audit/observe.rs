@@ -46,10 +46,18 @@ use super::local::{dist_sha_object, dist_versions};
 use super::services::static_app;
 use super::snapshot::{
     AccountKeys, AppAccount, AppSecretView, BucketPolicy, CacheProbe, DataAccess, DataGrant,
-    DatabaseSecret, DispatchView, DistObjects, FirestoreView, Observed, PostgresView, RefusedApp,
-    RepositoryView, RoutedService, RulesView, ServiceView, Snapshot, StateBucketView, StateObject,
+    DatabaseSecret, DispatchView, DistObjects, ExternalGuard, FirestoreView, FreeTierUse,
+    GraduateView, GuardView, Observed, PaidView, PostgresView, RefusedApp, RepositoryView,
+    RoutedService, RulesView, ServiceView, Snapshot, StateBucketView, StateObject,
 };
 use super::{AuditInput, AuditPorts, Profile, app_wif_provider, zcd_pool};
+use crate::ks_guard::{guard_service, guarded_app};
+use crate::ports::{FILTER_CONTAINER, RunMeter};
+use crate::reconcile::graduate::create::sql_instance_name;
+use crate::reconcile::graduate::labels::{LABEL_GRADUATE, LABEL_GRADUATED_TO, LABEL_MAINTENANCE};
+use crate::reconcile::graduate::prices::{GraduatePrices, prices_object};
+use crate::reconcile::graduate::progress::{self as graduate_progress, Progress};
+use crate::reconcile::revive::spend_cap_of;
 
 /// Kill-switch heartbeat window: alerts arrive several times a day.
 pub const HEARTBEAT_WINDOW: Duration = Duration::from_secs(26 * 3600);
@@ -398,12 +406,38 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
             (true, true) => read_account(ports, project, &zcd_projects, &billing).await,
         }
     };
-    let (scheduler_counts, secret_versions, postgres, account_compute, dispatch_log) = futures_util::join!(
+    let graduate = async {
+        if full {
+            read_graduate(ports, project, &project_meta, &services, &billing).await
+        } else {
+            ci_denied("access to the state buckets and budgets")
+        }
+    };
+    let free_tier_use = async {
+        match (full, input.free_tier) {
+            (false, _) => ci_denied("monitoring.timeSeries.list"),
+            (true, false) => Observed::NotApplicable(
+                "the free-tier use is read only by `zcd audit` itself".to_owned(),
+            ),
+            (true, true) => read_free_tier(ports, project).await,
+        }
+    };
+    let (
+        scheduler_counts,
+        secret_versions,
+        postgres,
+        account_compute,
+        dispatch_log,
+        graduate,
+        free_tier_use,
+    ) = futures_util::join!(
         read_scheduler_counts(ports, project, &zcd_projects, &scheduler_jobs),
         secret_versions,
         postgres,
         account_compute,
         read_dispatch_followups(ports, project, dispatch_refusals, &scheduler_jobs),
+        graduate,
+        free_tier_use,
     );
 
     Snapshot {
@@ -447,7 +481,216 @@ pub async fn observe(ports: AuditPorts<'_>, input: &AuditInput) -> Snapshot {
         data_access,
         postgres,
         account_compute,
+        graduate,
+        free_tier_use,
     }
+}
+
+/// Window of the free-tier meters of `ready-to-graduate`.
+const FREE_TIER_WINDOW: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Window of the Hosting egress part of `ready-to-graduate`.
+const HOSTING_WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// The Cloud Run free-tier meters over 30 days and Hosting egress over 7 days of a zero-cost
+/// project; a paid project reads none of it.
+async fn read_free_tier(ports: AuditPorts<'_>, project: &ProjectId) -> Observed<FreeTierUse> {
+    let meter = |meter| ports.monitoring.run_usage(project, meter, FREE_TIER_WINDOW);
+    let (requests, vcpu, gib, hosting) = futures_util::join!(
+        meter(RunMeter::Requests),
+        meter(RunMeter::VcpuSeconds),
+        meter(RunMeter::GibSeconds),
+        ports.monitoring.hosting_sent_bytes(project, HOSTING_WEEK),
+    );
+    let read = || -> Result<FreeTierUse, PortError> {
+        Ok(FreeTierUse {
+            requests: requests?,
+            vcpu_seconds: vcpu?,
+            gib_seconds: gib?,
+            hosting_bytes_week: hosting?,
+        })
+    };
+    Observed::from_result(read(), "Cloud Run and Hosting use over 30 days")
+}
+
+/// The progress of `app`'s move as a rule wants it: `Err` with the reason when unreadable.
+fn progress_result(
+    result: Result<Option<Progress>, PortError>,
+) -> Result<Option<Progress>, String> {
+    result.map_err(|err| err.to_string())
+}
+
+/// What the graduate rules read: a paid project's progress, prices, spend cap, guard and Cloud
+/// SQL instance; a zero-cost project's guards with their heartbeats and the progress of the
+/// moves of its apps.
+async fn read_graduate(
+    ports: AuditPorts<'_>,
+    project: &ProjectId,
+    project_meta: &Observed<crate::ports::Project>,
+    services: &Observed<Vec<ServiceView>>,
+    billing: &Observed<crate::ports::BillingInfo>,
+) -> Observed<GraduateView> {
+    let meta = match project_meta {
+        Observed::Ok(meta) => meta,
+        other => return other.blocked(),
+    };
+    let services = match services {
+        Observed::Ok(services) => services,
+        other => return other.blocked(),
+    };
+    if let Some(app) = meta.labels.get(LABEL_GRADUATE) {
+        return Observed::Ok(read_paid(ports, project, meta.number, app, billing).await);
+    }
+    // A zero-cost project: its guards, and the apps a move touches here.
+    let guard_reads = services.iter().filter_map(|view| {
+        let app = guarded_app(&view.service.name)?.to_owned();
+        let name = view.service.name.clone();
+        Some(async move {
+            let heartbeat = Observed::from_result(
+                ports
+                    .monitoring
+                    .run_success_count(&name, HEARTBEAT_WINDOW)
+                    .await,
+                &format!("request count of {}", name.service),
+            );
+            GuardView {
+                app,
+                service: name,
+                heartbeat,
+            }
+        })
+    });
+    let mut apps: BTreeSet<String> = services
+        .iter()
+        .filter_map(|view| guarded_app(&view.service.name).map(str::to_owned))
+        .collect();
+    apps.extend(services.iter().filter_map(|view| {
+        let service = &view.service;
+        let touched = service.labels.contains_key(LABEL_MAINTENANCE)
+            || service.labels.contains_key(LABEL_GRADUATED_TO)
+            || service.sidecars.iter().any(|name| name == FILTER_CONTAINER);
+        touched
+            .then(|| service.labels.get(LABEL_PROJECT).cloned())
+            .flatten()
+    }));
+    let move_reads = apps.into_iter().map(|app| async move {
+        let progress = graduate_progress::load(ports.projects, ports.objects, project, &app).await;
+        (app, progress_result(progress))
+    });
+    let (guards, moves) = join(join_all(guard_reads), join_all(move_reads)).await;
+    Observed::Ok(GraduateView {
+        moves: moves.into_iter().collect(),
+        guards,
+        paid: None,
+    })
+}
+
+async fn read_paid(
+    ports: AuditPorts<'_>,
+    project: &ProjectId,
+    number: ProjectNumber,
+    app: &str,
+    billing: &Observed<crate::ports::BillingInfo>,
+) -> GraduateView {
+    let progress_at = graduate_progress::progress_location(number);
+    let progress = async {
+        match ports.objects.read(&progress_at).await {
+            Ok(None) => Ok(None),
+            Ok(Some(stored)) => graduate_progress::parse_progress(&progress_at, &stored.bytes)
+                .map(Some)
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        }
+    };
+    let prices_at = prices_object(number);
+    let prices = async {
+        Observed::from_result(
+            ports.objects.read(&prices_at).await.map(|stored| {
+                stored.map(|stored| {
+                    GraduatePrices::parse(&stored.bytes).map_err(|err| err.to_string())
+                })
+            }),
+            &format!("gs://{}/{}", prices_at.bucket, prices_at.object),
+        )
+    };
+    let spend_cap = async {
+        let info = match billing {
+            Observed::Ok(info) => info,
+            other => return other.blocked(),
+        };
+        match &info.account {
+            Some(account) => Observed::from_result(
+                spend_cap_of(ports.budgets, project, &account.0).await,
+                "the spend-cap budget",
+            ),
+            None => Observed::NotApplicable("billing is not linked".to_owned()),
+        }
+    };
+    let cloud_sql = async {
+        match ports.cloudsql {
+            Some(cloudsql) => Observed::from_result(
+                cloudsql
+                    .get_instance(&sql_instance_name(project, app))
+                    .await,
+                "the Cloud SQL instance",
+            ),
+            None => Observed::NotApplicable("this zcd cannot read Cloud SQL here".to_owned()),
+        }
+    };
+    let (progress, prices, spend_cap, cloud_sql) =
+        futures_util::join!(progress, prices, spend_cap, cloud_sql);
+    let guard = match &progress {
+        Ok(Some(progress)) => read_external_guard(ports, &progress.from_project, app).await,
+        Ok(None) => Observed::NotApplicable("no move recorded in this project".to_owned()),
+        Err(why) => Observed::Failed(format!("the progress of the move: {why}")),
+    };
+    GraduateView {
+        moves: [(app.to_owned(), progress)].into_iter().collect(),
+        guards: Vec::new(),
+        paid: Some(PaidView {
+            app: app.to_owned(),
+            prices,
+            spend_cap,
+            guard,
+            cloud_sql,
+        }),
+    }
+}
+
+/// The guard of `app`'s paid project in `from`, its heartbeat and the labels of `from`.
+async fn read_external_guard(
+    ports: AuditPorts<'_>,
+    from: &ProjectId,
+    app: &str,
+) -> Observed<ExternalGuard> {
+    let name = guard_service(from, app);
+    let labels = async {
+        match ports.projects.get_project(from).await {
+            Ok(Some(found)) => Observed::Ok(found.labels),
+            Ok(None) => Observed::Failed(format!("project {from} does not exist")),
+            Err(err) => Observed::from_error(err, &format!("project {from}")),
+        }
+    };
+    let (labels, service) = join(labels, ports.run.get_service(&name)).await;
+    let service = match service {
+        Ok(service) => service,
+        Err(err) => return Observed::from_error(err, &format!("service {}", name.service)),
+    };
+    let heartbeat = match &service {
+        Some(_) => Observed::from_result(
+            ports
+                .monitoring
+                .run_success_count(&name, HEARTBEAT_WINDOW)
+                .await,
+            &format!("request count of {}", name.service),
+        ),
+        None => Observed::NotApplicable("no guard service".to_owned()),
+    };
+    Observed::Ok(ExternalGuard {
+        project: from.clone(),
+        project_labels: labels,
+        service,
+        heartbeat,
+    })
 }
 
 /// The zcd subnet, the firewall rules of the zcd network and the project's Cloud Routers (of

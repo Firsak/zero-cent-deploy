@@ -156,4 +156,20 @@ pub trait PubSubApi: Send + Sync {
         topic: &TopicName,
         message: &PubSubMessage,
     ) -> Result<String, PortError>;
+    /// Deletes a topic (its subscriptions stay, detached). [`PortError::NotFound`] when there is
+    /// no such topic.
+    async fn delete_topic(&self, name: &TopicName) -> Result<(), PortError> {
+        Err(PortError::Unsupported {
+            message: format!("deleting the Pub/Sub topic {} is not supported", name.topic),
+        })
+    }
+    /// Deletes a subscription. [`PortError::NotFound`] when there is no such subscription.
+    async fn delete_subscription(&self, name: &SubscriptionName) -> Result<(), PortError> {
+        Err(PortError::Unsupported {
+            message: format!(
+                "deleting the Pub/Sub subscription {} is not supported",
+                name.subscription
+            ),
+        })
+    }
 }

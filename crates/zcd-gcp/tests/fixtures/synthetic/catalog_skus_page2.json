@@ -1,0 +1,74 @@
+{
+  "status": 200,
+  "body": {
+    "skus": [
+      {
+        "name": "services/152E-C115-5142/skus/0000-AAAA-0002",
+        "skuId": "0000-AAAA-0002",
+        "description": "Services Memory (Request-based billing) in europe-west1",
+        "serviceRegions": [
+          "europe-west1"
+        ],
+        "pricingInfo": [
+          {
+            "effectiveTime": "2026-12-13T06:00:00Z",
+            "pricingExpression": {
+              "usageUnit": "GiBy.s",
+              "tieredRates": [
+                {
+                  "startUsageAmount": 0,
+                  "unitPrice": {
+                    "currencyCode": "EUR",
+                    "units": "0",
+                    "nanos": 0
+                  }
+                },
+                {
+                  "startUsageAmount": 360000,
+                  "unitPrice": {
+                    "currencyCode": "EUR",
+                    "units": "0",
+                    "nanos": 2300
+                  }
+                }
+              ]
+            },
+            "currencyConversionRate": 0.92
+          }
+        ]
+      },
+      {
+        "name": "services/152E-C115-5142/skus/0000-AAAA-0003",
+        "skuId": "0000-AAAA-0003",
+        "description": "Requests",
+        "serviceRegions": [
+          "global"
+        ],
+        "pricingInfo": [
+          {
+            "effectiveTime": "2026-12-13T06:00:00Z",
+            "pricingExpression": {
+              "usageUnit": "count",
+              "tieredRates": [
+                {
+                  "startUsageAmount": 0,
+                  "unitPrice": {
+                    "currencyCode": "EUR"
+                  }
+                },
+                {
+                  "startUsageAmount": 2000000,
+                  "unitPrice": {
+                    "currencyCode": "EUR",
+                    "units": "0",
+                    "nanos": 368
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

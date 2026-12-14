@@ -368,6 +368,8 @@ path = "/blog"
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: None,
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             })),
             hosting: Arc::new(hosting),
         }
@@ -538,6 +540,8 @@ branch = "main"
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: None,
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             })
             .with_service(Service {
                 name: ServiceName {
@@ -552,6 +556,8 @@ branch = "main"
                 scaling: Default::default(),
                 traffic: Vec::new(),
                 image: None,
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             });
         let apis = RouteApis {
             run: Arc::new(run),

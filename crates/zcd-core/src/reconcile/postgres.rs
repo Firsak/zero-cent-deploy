@@ -72,7 +72,7 @@ pub use vm::*;
 use super::app_account::{
     app_runtime_account, create_app_account, is_apps_account, killswitch_member,
 };
-use crate::ks_guard::{InvalidReason, Verdict, check_human};
+use crate::ks_guard::{InvalidReason, MirrorSource, Verdict, check_human};
 use crate::ks_state::{HardStopMode, LABEL_HARD_STOP};
 use crate::manifest::{Manifest, Recipe};
 use crate::plan::{
@@ -940,7 +940,17 @@ impl Guard {
 }
 
 async fn read_guard(ports: PostgresPorts<'_>, project: &ProjectId, number: ProjectNumber) -> Guard {
-    Guard::of(check_human(ports.objects, ports.run, project, number).await)
+    // A database VM is never in a paid project (it moves to Cloud SQL): the mirror is on the
+    // kill-switch service.
+    Guard::of(
+        check_human(
+            ports.objects,
+            MirrorSource::Service(ports.run),
+            project,
+            number,
+        )
+        .await,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

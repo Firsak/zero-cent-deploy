@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use zcd_core::ports::{
     Bucket, BucketSpec, BucketsApi, Generation, IamPolicy, ObjectInfo, ObjectName, PortError,
-    ProjectId, WritePrecondition,
+    ProjectId, ProjectNumber, WritePrecondition,
 };
 
 use crate::iam::Policies;
@@ -34,6 +34,7 @@ pub enum BucketsCall {
         content_type: String,
         precondition: Option<WritePrecondition>,
     },
+    DeleteBucket(String),
 }
 
 struct StoredObject {
@@ -50,6 +51,8 @@ struct BucketsState {
     infos: BTreeMap<ObjectName, ObjectInfo>,
     policies: Policies,
     last_generation: i64,
+    /// What `projectNumber` the buckets of a project answer with.
+    numbers: BTreeMap<ProjectId, ProjectNumber>,
 }
 
 /// In-memory Cloud Storage buckets. Created buckets are Standard class with uniform access and
@@ -98,6 +101,12 @@ impl FakeBuckets {
         self
     }
 
+    /// The buckets of `project` answer with `number` as their `projectNumber` (builder style).
+    pub fn with_project_number(self, project: &ProjectId, number: ProjectNumber) -> Self {
+        lock(&self.state).numbers.insert(project.clone(), number);
+        self
+    }
+
     /// Project a bucket was created in.
     pub fn owner(&self, bucket: &str) -> Option<ProjectId> {
         lock(&self.state)
@@ -125,10 +134,14 @@ impl BucketsApi for FakeBuckets {
     async fn get_bucket(&self, name: &str) -> Result<Option<Bucket>, PortError> {
         self.recorder
             .enter(BucketsCall::GetBucket(name.to_owned()))?;
-        Ok(lock(&self.state)
-            .buckets
-            .get(name)
-            .map(|(_, bucket)| bucket.clone()))
+        let state = lock(&self.state);
+        Ok(state.buckets.get(name).map(|(project, bucket)| {
+            let mut bucket = bucket.clone();
+            if bucket.project_number.is_none() {
+                bucket.project_number = state.numbers.get(project).copied();
+            }
+            bucket
+        }))
     }
 
     async fn create_bucket(
@@ -155,6 +168,7 @@ impl BucketsApi for FakeBuckets {
             labels: spec.labels.clone(),
             retention: None,
             default_event_based_hold: false,
+            project_number: None,
         };
         state
             .buckets
@@ -246,5 +260,17 @@ impl BucketsApi for FakeBuckets {
             },
         );
         Ok(generation)
+    }
+
+    async fn delete_bucket(&self, name: &str) -> Result<(), PortError> {
+        self.recorder
+            .enter(BucketsCall::DeleteBucket(name.to_owned()))?;
+        let mut state = lock(&self.state);
+        if state.buckets.remove(name).is_none() {
+            return Err(bucket_missing(name));
+        }
+        state.objects.retain(|object, _| object.bucket != name);
+        state.infos.retain(|object, _| object.bucket != name);
+        Ok(())
     }
 }

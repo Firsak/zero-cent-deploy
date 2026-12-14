@@ -14,7 +14,14 @@ use crate::reconcile::init::{BUDGET_TOPIC, ROLE_OBJECT_ADMIN, tripwire};
 use crate::reconcile::revive::history;
 use crate::reconcile::revive::{LABEL_PREV_INGRESS, LABEL_PREV_SCALING, raised_budget_stays};
 
+use super::graduate::{
+    guard_elsewhere, guard_topic_id, mirror_resource, paid_app, paid_mirror_labels,
+};
 use super::services::{is_killswitch, killswitch};
+
+/// Member prefix of the service account of a paid project's guard in the project the app came
+/// from (`zcd-ksg-<hash>@<that project>`).
+const GUARD_ACCOUNT_PREFIX: &str = "serviceAccount:zcd-ksg-";
 use super::snapshot::{Snapshot, StateObject};
 use super::{Checked, Finding, Outcome, RuleId, SkipReason};
 
@@ -45,6 +52,17 @@ pub(super) fn budget(snapshot: &Snapshot) -> Checked {
     if budget.pubsub_topic.as_deref() == Some(topic.as_str()) {
         return Ok(Vec::new());
     }
+    // A paid project's budget notifies its guard in the project the app came from.
+    if let Some(app) = paid_app(snapshot) {
+        let guard = format!("/topics/{}", guard_topic_id(app));
+        if budget
+            .pubsub_topic
+            .as_deref()
+            .is_some_and(|topic| topic.starts_with("projects/") && topic.ends_with(&guard))
+        {
+            return Ok(Vec::new());
+        }
+    }
     Ok(vec![Finding::new(
         RuleId::Budget,
         budget.display_name.clone(),
@@ -57,6 +75,12 @@ pub(super) fn budget(snapshot: &Snapshot) -> Checked {
 }
 
 pub(super) fn budget_raised(snapshot: &Snapshot) -> Checked {
+    if paid_app(snapshot).is_some() {
+        return Err(Outcome::Skipped {
+            reason: SkipReason::NotApplicable,
+            message: "a paid project's budget is its ceiling (see graduate-ceiling)".to_owned(),
+        });
+    }
     let budget = snapshot.budget.get()?;
     let ack = snapshot
         .state
@@ -96,6 +120,12 @@ pub(super) fn budget_raised(snapshot: &Snapshot) -> Checked {
 }
 
 pub(super) fn cost(snapshot: &Snapshot) -> Checked {
+    if paid_app(snapshot).is_some() {
+        return Err(Outcome::Skipped {
+            reason: SkipReason::NotApplicable,
+            message: "a paid project spends on purpose (see graduate-ceiling)".to_owned(),
+        });
+    }
     let Some(bytes) = snapshot.history.get()? else {
         return Ok(Vec::new());
     };
@@ -165,16 +195,24 @@ pub(super) fn heartbeat(snapshot: &Snapshot) -> Checked {
 pub(super) fn ks_level_mirror(snapshot: &Snapshot) -> Checked {
     let state = state(snapshot)?;
     let services = snapshot.services.get()?;
-    let Some(view) = killswitch(services) else {
-        return Err(Outcome::Skipped {
-            reason: SkipReason::NotApplicable,
-            message: "no kill-switch service (see kill-switch)".to_owned(),
-        });
+    // A paid project: the project's own labels and its kill-switch service, the higher wins.
+    let mirror = match paid_mirror_labels(snapshot, services) {
+        Some(labels) => labels,
+        None => match killswitch(services) {
+            Some(view) => view.service.labels.clone(),
+            None => {
+                return Err(Outcome::Skipped {
+                    reason: SkipReason::NotApplicable,
+                    message: "no kill-switch service (see kill-switch)".to_owned(),
+                });
+            }
+        },
     };
+    let where_ = mirror_resource(snapshot);
     let id = &snapshot.project;
-    let label = view.service.labels.get(LABEL_KS_LEVEL).map(String::as_str);
+    let label = mirror.get(LABEL_KS_LEVEL).map(String::as_str);
     let expected = state.trip_level.label();
-    if let Some(since) = view.service.labels.get(LABEL_KS_DEGRADED) {
+    if let Some(since) = mirror.get(LABEL_KS_DEGRADED) {
         let since = degraded_since(since).map_or_else(|| since.clone(), |at| at.to_string());
         let (message, fix) = if state.trip_level == TripLevel::L0 {
             (
@@ -202,7 +240,7 @@ pub(super) fn ks_level_mirror(snapshot: &Snapshot) -> Checked {
         };
         return Ok(vec![Finding::new(
             RuleId::KsLevelMirror,
-            format!("label {LABEL_KS_DEGRADED} of {KILLSWITCH_SERVICE}"),
+            format!("label {LABEL_KS_DEGRADED} of {where_}"),
             message,
             fix,
         )]);
@@ -215,7 +253,7 @@ pub(super) fn ks_level_mirror(snapshot: &Snapshot) -> Checked {
         .is_some_and(|mirror| mirror > state.trip_level);
     Ok(vec![Finding::new(
         RuleId::KsLevelMirror,
-        format!("label {LABEL_KS_LEVEL} of {KILLSWITCH_SERVICE}"),
+        format!("label {LABEL_KS_LEVEL} of {where_}"),
         format!(
             "the mirror says {} but the state says {expected}; CI reads the mirror",
             label.unwrap_or("nothing")
@@ -347,7 +385,21 @@ pub(super) fn state_bucket(snapshot: &Snapshot) -> Checked {
         .iter()
         .find(|policy| &policy.bucket == name)
         .and_then(|policy| policy.policy.as_ref());
-    if policy.is_some_and(|policy| !policy.has_member(ROLE_OBJECT_ADMIN, &ks)) {
+    // A paid project's guard in another project writes the state as its own account there.
+    let guard_writes = |policy: &crate::ports::IamPolicy| {
+        guard_elsewhere(snapshot)
+            && policy.bindings.iter().any(|binding| {
+                binding.role == ROLE_OBJECT_ADMIN
+                    && binding.is_unconditional()
+                    && binding
+                        .members
+                        .iter()
+                        .any(|member| member.0.starts_with(GUARD_ACCOUNT_PREFIX))
+            })
+    };
+    if policy
+        .is_some_and(|policy| !policy.has_member(ROLE_OBJECT_ADMIN, &ks) && !guard_writes(policy))
+    {
         findings.push(Finding::new(
             RuleId::StateBucket,
             resource.clone(),

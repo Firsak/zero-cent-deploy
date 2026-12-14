@@ -1,0 +1,68 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: maintenance mode on (writes fail with SQLSTATE 25006 until it is turned off)
+BEGIN;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5s';
+DO $zcd$
+DECLARE
+  tables text;
+BEGIN
+  SELECT string_agg(t::text, ', ' ORDER BY t::oid) INTO tables FROM (SELECT c.oid::pg_catalog.regclass
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p')
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                          AND d.objid = c.oid AND d.deptype = 'e')
+     ORDER BY c.oid) AS list(t);
+  IF tables IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE ' || tables || ' IN SHARE ROW EXCLUSIVE MODE';
+  END IF;
+EXCEPTION
+  WHEN lock_not_available OR query_canceled OR deadlock_detected THEN
+    RAISE EXCEPTION 'zcd-pg busy: %', SQLERRM;
+END $zcd$;
+SET LOCAL statement_timeout = 0;
+CREATE SCHEMA IF NOT EXISTS zcd_maintenance;
+CREATE OR REPLACE FUNCTION zcd_maintenance.block() RETURNS trigger LANGUAGE plpgsql AS $body$BEGIN RAISE EXCEPTION 'writes are paused for maintenance' USING ERRCODE = '25006'; END$body$;
+DO $zcd$
+DECLARE
+  t regclass;
+  tables int := 0;
+BEGIN
+  FOR t IN SELECT c.oid::pg_catalog.regclass
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p')
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                          AND d.objid = c.oid AND d.deptype = 'e')
+     ORDER BY c.oid LOOP
+    tables := tables + 1;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                    WHERE tgrelid = t AND tgname = 'zcd_maintenance_block') THEN
+      EXECUTE format('CREATE TRIGGER zcd_maintenance_block'
+        ' BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %s'
+        ' FOR EACH STATEMENT EXECUTE FUNCTION zcd_maintenance.block()', t);
+    ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                   WHERE tgrelid = t AND tgname = 'zcd_maintenance_block' AND tgenabled <> 'O') THEN
+      EXECUTE format('ALTER TABLE %s ENABLE TRIGGER zcd_maintenance_block', t);
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'on-done', 'tables', tables);
+END $zcd$;
+COMMIT;

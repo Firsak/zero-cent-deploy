@@ -29,8 +29,13 @@ the whole contract with Pub/Sub:
   redelivery.
 
 Configuration: `ZCD_STATE_BUCKET` (`STATE_BUCKET` is accepted too) and `K_SERVICE` (set by Cloud
-Run); project id and region come from the metadata server. Nothing is read at import time, so the
-container always boots; the runtime is built on the first request and rebuilt after a failure.
+Run); project id and region come from the metadata server. The guard of a graduated app runs in
+another project and sets `ZCD_TARGET_PROJECT` to the paid project it guards (and
+`ZCD_STATE_BUCKET` to that project's bucket): every port acts there, the identity it excludes
+itself by stays its own. Nothing is read at import time, so the container always boots; the
+runtime is built on the first request and rebuilt after a failure.
+
+The same image runs the Firestore write probe as a Cloud Run job (`zcd_killswitch/probe.py`).
 """
 
 from __future__ import annotations
@@ -69,7 +74,7 @@ def build_reconciler(env: Mapping[str, str], logger: Logger, *,
     identity = actions.resolve_identity(env, fetch_metadata or actions.metadata_fetcher())
     session = (session_factory or actions.authorized_session)()
     ports = actions.build_ports(identity, bucket, session, logger, clock=clock, sleep=sleep)
-    return Reconciler(ports, Config(identity.project_id, identity.own_service))
+    return Reconciler(ports, Config(identity.target, identity.own_service))
 
 
 class App:

@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "sql#operation",
+    "name": "8a6c2f0e-1b3d-4e5f-9a7b-000000000001",
+    "status": "PENDING",
+    "operationType": "CREATE",
+    "targetId": "zcd-shop",
+    "targetProject": "zcd-home-4f2a1c",
+    "insertTime": "2026-12-13T10:00:00.000Z",
+    "selfLink": "https://sqladmin.googleapis.com/v1/projects/zcd-home-4f2a1c/operations/8a6c2f0e-1b3d-4e5f-9a7b-000000000001"
+  }
+}

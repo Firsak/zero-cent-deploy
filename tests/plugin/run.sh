@@ -1238,6 +1238,39 @@ pass|zcd secret snippet python
 pass|zcd secret snippet rust > src/zcd_secrets.rs
 pass|NEON_API_KEY= zcd ls
 pass|MY_NEON_API_KEY=x zcd ls
+# Moving an app between projects. A stage only prints a plan (the data stage of a Postgres app
+# also runs a read-only survey job), so a plain stage passes; the apply is asked as any apply.
+pass|zcd graduate
+pass|zcd graduate blog
+pass|zcd graduate --billing-account 012345-6789AB-CDEF01
+pass|zcd graduate blog --share-billing-account --dir ~/blog
+pass|zcd graduate --stage data
+pass|zcd graduate --stage switch --resume
+pass|zcd graduate --stage cleanup
+pass|zcd downgrade
+pass|zcd downgrade blog --database neon
+pass|zcd downgrade --stage data --resume
+pass|cd ~/blog && zcd graduate --stage ci
+ask|zcd graduate && zcd apply 0123abcd
+ask|zcd graduate --stage cleanup --confirm=blog
+ask|zcd graduate blog --stage cleanup --confirm blog
+ask|zcd downgrade --stage cleanup --confirm=blog
+ask|zcd graduate --abort
+ask|zcd graduate blog --abort --delete-data=blog
+ask|zcd downgrade --abort
+ask|zcd graduate --stage cleanup --confirm=blog --delete-data=blog
+ask|zcd downgrade --stage cleanup --delete-data=blog
+ask|zcd graduate --share-billing-account --accept-hard-stop=blog
+ask|zcd graduate --stage switch --accept-downtime=blog
+ask|zcd graduate --stage data --no-maintenance=blog
+ask|zcd graduate --stage data --no-maintenance blog
+ask|zcd graduate --stage data --no-maintenance-filter
+ask|zcd downgrade --stage data --no-maintenance-filter
+ask|zcd revive --project p --lift-spend-cap
+ask|z''cd gradu\\ate --abort
+ask|zcd \"graduate\" --stage cleanup --confirm=blog
+# `zcd init --accept-hard-stop` stays a plan.
+pass|zcd init --accept-hard-stop=zcd-grad-0a1b2c
 EOF
 
 # The PowerShell tool on Windows sends its command line in the same field: zcd.exe, the call
@@ -1297,6 +1330,18 @@ pass|Get-ChildItem C:\\src\\zcdemo
 pass|git status
 allow|zcd.exe ls --project p
 allow|zcd ls
+pass|zcd.exe graduate
+pass|zcd.exe graduate --stage data --dir C:\\src\\blog
+pass|zcd downgrade --database firestore
+ask|zcd.exe graduate --stage cleanup --confirm=blog
+ask|& \"C:\\tools\\zcd.exe\" graduate --abort
+ask|zcd.exe downgrade --stage cleanup --delete-data=blog
+ask|zcd.exe graduate --stage switch --accept-downtime=blog
+ask|zcd.exe graduate --stage data --no-maintenance=blog
+ask|zcd.exe graduate --stage data --no-maintenance-filter
+ask|zcd.exe graduate --accept-hard-stop=blog
+ask|zcd.exe revive --project p --lift-spend-cap
+ask|zcd gradu`ate --abort
 EOF
 
 # The command of hooks.json runs the hook from a plugin root with a space in its path.
@@ -1319,6 +1364,29 @@ run_hook "{
   }
 }"
 expect "multi-line hook JSON" contains "$reason" "deletes app blog at once"
+# The consent flags of a move get their own reasons, not those of `zcd down`.
+run_hook "$(bash_call 'zcd graduate --stage cleanup --confirm=blog --delete-data=blog')"
+expect "graduate --confirm: the cleanup reason" contains "$reason" "consents to the cleanup stage of the move"
+expect "graduate --confirm: the 301 is named" contains "$reason" "301"
+expect "graduate --delete-data: its own reason" contains "$reason" "\`--delete-data\` on a move"
+expect "graduate --confirm: not the reason of zcd down" not_contains "$reason" "zcd down"
+run_hook "$(bash_call 'zcd graduate --abort')"
+expect "graduate --abort: its reason" contains "$reason" "plans to take the move back"
+run_hook "$(bash_call 'zcd graduate --accept-hard-stop=blog')"
+expect "graduate --accept-hard-stop: its reason" contains "$reason" "unlinks billing of the app's paid project"
+run_hook "$(bash_call 'zcd graduate --stage data --no-maintenance=blog')"
+expect "graduate --no-maintenance: writes may be lost" contains "$reason" "may be lost"
+expect "graduate --no-maintenance: not the filter reason" not_contains "$reason" "shows no maintenance page"
+run_hook "$(bash_call 'zcd graduate --stage data --no-maintenance-filter')"
+expect "graduate --no-maintenance-filter: its reason" contains "$reason" "shows no maintenance page"
+expect "graduate --no-maintenance-filter: not the skip reason" not_contains "$reason" "may be lost"
+run_hook "$(bash_call 'zcd graduate --stage switch --accept-downtime=blog')"
+expect "graduate --accept-downtime: its reason" contains "$reason" "about 35 minutes of errors"
+run_hook "$(bash_call 'zcd revive --project p --lift-spend-cap')"
+expect "revive --lift-spend-cap: its reason" contains "$reason" "lift Google's spend cap"
+run_hook "$(bash_call 'zcd graduate --abort; zcd down blog --confirm=blog')"
+expect "a move and a down on one line: both reasons" contains "$reason" "deletes app blog at once"
+expect "a move and a down on one line: the move's reason too" contains "$reason" "plans to take the move back"
 # No command field: a zcd mention is asked.
 run_hook '{"tool_name":"Bash","tool_input":{"cmd":"zcd down blog"}}'
 expect "an unreadable command is asked" contains "$reason" "could not read the command"

@@ -239,6 +239,14 @@ fi
 #    --accept-free-tier-vm, a first deploy), and `zcd apply` is asked. `--delete-data` is asked
 #    even when it only prints a plan: it deletes a database or a database disk with all its data.
 #    So is `revive --restore-earlier-episodes`: it reopens what a person may want kept closed. `zcd neon logout` only deletes zcd's own local copy of a key and is not asked.
+#    `zcd graduate` and `zcd downgrade` only print the plan of a stage. Their consent flags are
+#    asked even so, because each one names something that cannot be taken back or that puts
+#    writes or money at risk: --confirm, --delete-data, --abort, --accept-hard-stop (with
+#    graduate), --accept-downtime, --no-maintenance, --no-maintenance-filter; so is
+#    `revive --lift-spend-cap`. A plain stage plan is not asked: for an app with Postgres,
+#    planning the data stage runs one job in the old project that only lists the tables and the
+#    size of the database and is deleted right after; it writes nothing, changes nothing users
+#    see, and the plan says it ran.
 #    `zcd secret set` is asked (it changes a live secret, and its value must come from the person's
 #    own terminal); `zcd secret rm` only prints a plan, `zcd secret ls` only reads and
 #    `zcd secret snippet` only prints a template.
@@ -333,7 +341,43 @@ if word apply; then
     fi
 fi
 
-if has '--confirm'; then
+# A move between projects (`zcd graduate`, `zcd downgrade`): its flags get their own reasons.
+# `zcd down` is still read as down when the same line also moves an app.
+moving=0
+if word graduate || word downgrade; then
+    moving=1
+fi
+removing=1
+if [ "$moving" -eq 1 ] && ! word down; then
+    removing=0
+fi
+
+if [ "$moving" -eq 1 ] && has '--confirm'; then
+    add "\`--confirm\` consents to the cleanup stage of the move: its plan deletes what the app left in the project it moved away from (services, images, secrets, CI access, scheduled rebuilds), and with \`zcd graduate\` on the app's own domain it makes the redirect from the old address permanent (301: browsers keep it forever and it cannot be withdrawn). After that apply \`--abort\` no longer works. The plan runs through \`zcd apply\`."
+fi
+if [ "$moving" -eq 1 ] && has '--abort'; then
+    add "\`--abort\` plans to take the move back: the app's service in the project it is moving away from returns to its own database and address, and what the move made in the other project is deleted (services, secrets, images, CI access; with \`zcd graduate\` also the spend cap, while the paid project, its budget and its kill switch stay). A Cloud SQL instance that already holds a copy is deleted only with --delete-data. The plan runs through \`zcd apply\`."
+fi
+if [ "$moving" -eq 1 ] && has '--delete-data'; then
+    add "\`--delete-data\` on a move deletes data that cannot be restored: the app's own documents in a shared Firestore database, or the Cloud SQL instance after an export. The plan runs through \`zcd apply\`."
+fi
+if word graduate && has '--accept-hard-stop'; then
+    add "\`zcd graduate --accept-hard-stop\` consents to on_ceiling = \"unlink\": at the ceiling the kill switch unlinks billing of the app's paid project, which stops everything in it."
+fi
+if has '--accept-downtime'; then
+    add "\`--accept-downtime\` allows the fallback domain move: about 35 minutes of errors (\"Site Not Found\", then certificate errors) while the domain and its certificate move, with the app in maintenance mode all that time."
+fi
+if has '--no-maintenance-filter'; then
+    add "\`--no-maintenance-filter\` keeps the database read-only while the data moves but shows no maintenance page: users see the app's own errors when they save."
+fi
+if has '--no-maintenance([=[:space:]]|$)'; then
+    add "\`--no-maintenance\` skips maintenance mode while the data moves: what users write during the copy may be lost, the copy is not compared with the old database, and \`--abort\` stops working as soon as the old service points at the new database."
+fi
+if has '--lift-spend-cap'; then
+    add "\`zcd revive --lift-spend-cap\` plans to lift Google's spend cap on Cloud Run of the app's paid project until the next billing month: until then only zcd's kill switch, which acts on billing data that can be 10-12 hours late, limits the spend. The plan runs through \`zcd apply\`."
+fi
+
+if [ "$removing" -eq 1 ] && has '--confirm'; then
     # The app name: --confirm must repeat it (zcd refuses anything else).
     app="$(printf '%s\n' "$cmd" | grep -Eo -e '--confirm[=[:space:]]+[a-z0-9][a-z0-9-]*' | head -n 1 | sed 's/^--confirm[=[:space:]]*//')"
     what="its Cloud Run services, container images, Hosting routes, preview, database and app secrets (never the Neon database itself), Firestore access (the Firestore data stays unless --delete-data), the database VM with its address and firewall rule (its data disk stays unless --delete-data), CI access, scheduled rebuilds (Cloud Scheduler jobs, GitHub token secret) and workflow schedule. Deleted services, images and secrets cannot be restored."
@@ -346,7 +390,7 @@ fi
 if has '--restore-earlier-episodes'; then
     add "\`zcd revive --restore-earlier-episodes\` plans to reopen services and start VMs that the kill switch closed in an earlier time when it could not write its state; a person may have meant some of them to stay closed. The plan lists each one; it runs through \`zcd apply\`."
 fi
-if has '--delete-data'; then
+if [ "$removing" -eq 1 ] && has '--delete-data'; then
     add "\`zcd down --delete-data\` deletes the project's Firestore database (default) with ALL its data, or for an api-postgres-micro app the Postgres data disk with ALL its data, after the app's services; this cannot be undone. With --confirm it runs at once; otherwise the plan runs through \`zcd apply\`."
 fi
 if has 'killswitch[[:space:]"'"'"'\\]+test'; then

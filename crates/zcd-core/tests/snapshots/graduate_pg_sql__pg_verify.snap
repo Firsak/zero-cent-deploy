@@ -1,0 +1,152 @@
+---
+source: crates/zcd-core/tests/graduate_pg_sql.rs
+expression: sql
+---
+-- zcd: what a copy is compared by (changes nothing)
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL client_min_messages = notice;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 3;
+SET LOCAL bytea_output = 'hex';
+DO $zcd$
+DECLARE
+  t regclass;
+  r record;
+  n_rows bigint;
+  cols text;
+  digest text;
+  me oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user);
+  tables int := 0;
+  seq_value bigint;
+  seq_called boolean;
+BEGIN
+  FOR t IN SELECT c.oid::pg_catalog.regclass
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind IN ('r', 'p')
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                          AND d.objid = c.oid AND d.deptype = 'e')
+     ORDER BY c.oid LOOP
+    tables := tables + 1;
+    EXECUTE format('SELECT count(*) FROM ONLY %s', t) INTO n_rows;
+    SELECT string_agg(format('%I', a.attname), ', ' ORDER BY k.ord) INTO cols
+      FROM pg_catalog.pg_index i
+     CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+     WHERE i.indrelid = t AND i.indisprimary;
+    digest := NULL;
+    IF cols IS NOT NULL THEN
+      EXECUTE format('SELECT md5(coalesce(string_agg(k, E''\n'' ORDER BY k COLLATE "C"), ''''))'
+        ' FROM (SELECT ROW(%s)::text AS k FROM ONLY %s) AS keys', cols, t) INTO digest;
+    END IF;
+    RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'verify-table', 'name', t::text,
+      'rows', n_rows, 'pk_md5', digest,
+      'owner', (SELECT relowner FROM pg_catalog.pg_class WHERE oid = t) = me,
+      'privileges', has_table_privilege(t, 'SELECT') AND has_table_privilege(t, 'INSERT')
+        AND has_table_privilege(t, 'UPDATE') AND has_table_privilege(t, 'DELETE'));
+  END LOOP;
+  FOR r IN
+    SELECT c.oid::pg_catalog.regclass AS s, c.relowner = me AS owner,
+           has_sequence_privilege(c.oid, 'USAGE') AS usage
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind = 'S'
+       AND n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                          AND d.objid = c.oid AND d.deptype = 'e')
+     ORDER BY c.oid
+  LOOP
+    seq_value := NULL;
+    seq_called := NULL;
+    IF has_sequence_privilege(r.s, 'SELECT') THEN
+      EXECUTE format('SELECT last_value, is_called FROM %s', r.s) INTO seq_value, seq_called;
+    END IF;
+    RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'verify-sequence', 'name', r.s::text,
+      'owner', r.owner, 'usage', r.usage, 'last_value', seq_value, 'is_called', seq_called);
+  END LOOP;
+  FOR r IN
+    SELECT n.nspname AS name, has_schema_privilege(n.oid, 'USAGE') AS usage,
+           has_schema_privilege(n.oid, 'CREATE') AS can_create
+      FROM pg_catalog.pg_namespace n
+     WHERE n.nspname !~ '^pg_'
+       AND n.nspname NOT IN ('information_schema', 'zcd_maintenance')
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                        WHERE d.classid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
+                          AND d.objid = n.oid AND d.deptype = 'e')
+     ORDER BY n.nspname
+  LOOP
+    RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'verify-schema', 'name', r.name,
+      'usage', r.usage, 'create', r.can_create);
+  END LOOP;
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'verify-catalog',
+    'constraints', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT format('%s %s %s', c.conrelid::pg_catalog.regclass, c.conname,
+                           pg_catalog.pg_get_constraintdef(c.oid))
+       FROM pg_catalog.pg_constraint c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.connamespace
+      WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass
+                         AND d.objid = c.oid AND d.deptype = 'e')) AS l(x)),
+    'indexes', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT pg_catalog.pg_get_indexdef(i.indexrelid)
+       FROM pg_catalog.pg_index i
+       JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                         AND d.objid = c.oid AND d.deptype = 'e')) AS l(x)),
+    'functions', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT format('%s %s %s %s %s', p.oid::pg_catalog.regprocedure, p.prokind,
+                           pg_catalog.pg_get_function_result(p.oid), p.prosecdef,
+                           md5(coalesce(p.prosrc, '')))
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                         AND d.objid = p.oid AND d.deptype = 'e')) AS l(x)),
+    'views', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT format('%s %s %s', c.oid::pg_catalog.regclass, c.relkind,
+                           (SELECT string_agg(format('%I %s', a.attname,
+                                                     format_type(a.atttypid, a.atttypmod)),
+                                              ', ' ORDER BY a.attnum)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped))
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('v', 'm') AND n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                         AND d.objid = c.oid AND d.deptype = 'e')) AS l(x)),
+    'triggers', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT format('%s %s %s %s %s', t.tgrelid::pg_catalog.regclass, t.tgname, t.tgtype,
+                           t.tgenabled, t.tgfoid::pg_catalog.regprocedure)
+       FROM pg_catalog.pg_trigger t
+       JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT t.tgisinternal AND t.tgname <> 'zcd_maintenance_block'
+        AND n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                         AND d.objid = c.oid AND d.deptype = 'e')) AS l(x)),
+    'defaults', (SELECT count(*) || ' ' || md5(coalesce(string_agg(x, E'\n' ORDER BY x COLLATE "C"), ''))
+       FROM (SELECT format('%s %I %s', d.adrelid::pg_catalog.regclass, a.attname,
+                           pg_catalog.pg_get_expr(d.adbin, d.adrelid))
+       FROM pg_catalog.pg_attrdef d
+       JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+       JOIN pg_catalog.pg_class c ON c.oid = d.adrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'zcd_maintenance') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                       WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass
+                         AND d.objid = c.oid AND d.deptype = 'e')) AS l(x)));
+  RAISE NOTICE 'zcd-pg %', json_build_object('kind', 'verify-done', 'tables', tables,
+    'maintenance_objects',
+      (SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname = 'zcd_maintenance')
+      + (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname = 'zcd_maintenance_block'));
+END $zcd$;
+ROLLBACK;

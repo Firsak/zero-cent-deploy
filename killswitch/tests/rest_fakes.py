@@ -109,7 +109,10 @@ class FakeGoogle:
     """In-memory Google. `fail(method, path_regex, status)` makes matching calls answer an
     error until `heal()`."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, project: str = PROJECT, own: str | None = OWN) -> None:
+        """`project`: the one the kill switch guards; `own`: its own service, `None` for a guard
+        that runs in another project."""
+        self.project = project
         self.calls: list[Call] = []
         self.objects: dict[str, tuple[bytes, int]] = {}
         self._gen = 1000
@@ -123,13 +126,18 @@ class FakeGoogle:
         self.label_operation_fails = False
         self.billing: dict[str, Any] = {"billingAccountName": BILLING, "billingEnabled": True}
         self.project_labels: dict[str, str] = {}
+        self.project_etag = 1
+        # Writes of the project's labels by someone else (zcd's CLI) that land between a read
+        # and the next label patch: each makes that patch lose with a stale etag.
+        self.concurrent_label_writes: list[dict[str, str]] = []
         # Cloud Monitoring totals by metric type (`run.googleapis.com/container/network/
         # sent_bytes_count` counts only `kind = "internet"`); a metric without traffic returns no
         # series, like Monitoring.
         self.traffic: dict[str, int | float] = {}
         self._failures: list[tuple[str, re.Pattern[str], int, str | None]] = []
-        self.add_service(OWN, "INGRESS_TRAFFIC_INTERNAL_ONLY", {"zcd-ks-level": "0"})
-        p = PROJECT
+        if own is not None:
+            self.add_service(own, "INGRESS_TRAFFIC_INTERNAL_ONLY", {"zcd-ks-level": "0"})
+        p = project
         self._routes: list[tuple[str, re.Pattern[str], Callable[..., FakeResponse]]] = [
             ("GET", re.compile(rf"/storage/v1/b/{BUCKET}/o/([^/]+)"), self._gcs_get),
             ("POST", re.compile(rf"/upload/storage/v1/b/{BUCKET}/o"), self._gcs_post),
@@ -157,6 +165,7 @@ class FakeGoogle:
             ("GET", re.compile(rf"/v1/projects/{p}/billingInfo"), self._billing_get),
             ("PUT", re.compile(rf"/v1/projects/{p}/billingInfo"), self._billing_put),
             ("GET", re.compile(rf"/v3/projects/{p}"), self._project_get),
+            ("PATCH", re.compile(rf"/v3/projects/{p}"), self._project_patch),
             ("GET", re.compile(rf"/v3/projects/{p}/timeSeries"), self._time_series),
         ]
 
@@ -241,13 +250,13 @@ class FakeGoogle:
         gen = str(int(svc["generation"]) + 1)
         svc["generation"] = svc["observedGeneration"] = gen
         region = name.split("/")[3]
-        return resp(200, {"name": f"projects/{PROJECT}/locations/{region}/operations/op-{gen}",
+        return resp(200, {"name": f"projects/{self.project}/locations/{region}/operations/op-{gen}",
                           "done": False})
 
     # -- Hosting
 
     def _sites_list(self, call: Call) -> FakeResponse:
-        return resp(200, {"sites": [{"name": f"projects/{PROJECT}/sites/{s}"}
+        return resp(200, {"sites": [{"name": f"projects/{self.project}/sites/{s}"}
                                     for s in sorted(self.releases)]})
 
     def _release_list(self, call: Call, site: str) -> FakeResponse:
@@ -308,13 +317,13 @@ class FakeGoogle:
     # -- Billing and project
 
     def _billing_get(self, call: Call) -> FakeResponse:
-        return resp(200, dict(self.billing, name=f"projects/{PROJECT}/billingInfo",
-                              projectId=PROJECT))
+        return resp(200, dict(self.billing, name=f"projects/{self.project}/billingInfo",
+                              projectId=self.project))
 
     def _billing_put(self, call: Call) -> FakeResponse:
         assert call.json == {"billingAccountName": ""}
         self.billing = {"billingAccountName": "", "billingEnabled": False}
-        return resp(200, dict(self.billing, name=f"projects/{PROJECT}/billingInfo"))
+        return resp(200, dict(self.billing, name=f"projects/{self.project}/billingInfo"))
 
     def _time_series(self, call: Call) -> FakeResponse:
         params = call.params
@@ -337,5 +346,20 @@ class FakeGoogle:
                                           "points": [point]}]})
 
     def _project_get(self, call: Call) -> FakeResponse:
-        return resp(200, {"projectId": PROJECT, "name": "projects/123456789012",
-                          "labels": dict(self.project_labels)})
+        return resp(200, {"projectId": self.project, "name": "projects/123456789012",
+                          "labels": dict(self.project_labels),
+                          "etag": f"W/\"{self.project_etag}\""})
+
+    def _project_patch(self, call: Call) -> FakeResponse:
+        """Resource Manager v3 `projects.patch` with `updateMask=labels` and the etag of the
+        read; the answer is a done operation without a name, as verified live."""
+        assert call.params == {"updateMask": "labels"}
+        assert set(call.json) == {"labels", "etag"}, call.json
+        if self.concurrent_label_writes:
+            self.project_labels.update(self.concurrent_label_writes.pop(0))
+            self.project_etag += 1
+        if call.json["etag"] != f"W/\"{self.project_etag}\"":
+            return api_error(409, "the project changed", status_name="ABORTED")
+        self.project_labels = dict(call.json["labels"])
+        self.project_etag += 1
+        return resp(200, {"done": True, "response": {"projectId": self.project}})

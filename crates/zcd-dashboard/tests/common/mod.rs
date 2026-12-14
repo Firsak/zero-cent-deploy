@@ -28,8 +28,9 @@ use zcd_testkit::inventory::{
     seed_linked_account, seed_linked_database,
 };
 use zcd_testkit::{
-    FakeAr, FakeBilling, FakeBuckets, FakeBudgets, FakeHttpProbe, FakeIam, FakeLogging,
-    FakeMonitoring, FakeScheduler, FakeSecrets, FakeServiceUsage, FakeWorkloadIdentity,
+    FakeAr, FakeBilling, FakeBuckets, FakeBudgets, FakeCloudSql, FakeHttpProbe, FakeIam,
+    FakeLogging, FakeMonitoring, FakeScheduler, FakeSecrets, FakeServiceUsage,
+    FakeWorkloadIdentity,
 };
 
 /// The port the router believes it listens on.
@@ -52,6 +53,7 @@ pub struct World {
     pub secrets: FakeSecrets,
     pub scheduler: FakeScheduler,
     pub http: FakeHttpProbe,
+    pub cloudsql: FakeCloudSql,
 }
 
 fn service(project: &str, region: &str, name: &str) -> ServiceName {
@@ -75,6 +77,7 @@ fn with_state_bucket(buckets: FakeBuckets, project: &str, number: ProjectNumber)
         labels: Labels::new(),
         retention: None,
         default_event_based_hold: false,
+        project_number: None,
     };
     let policy = IamPolicy {
         version: 1,
@@ -111,6 +114,7 @@ impl World {
             secrets: FakeSecrets::new(),
             scheduler: FakeScheduler::new(),
             http: FakeHttpProbe::new(),
+            cloudsql: FakeCloudSql::new(),
         };
         // The audit and the inventory read the same Secret Manager.
         seed_linked_database(&world.secrets);
@@ -296,6 +300,7 @@ impl Reads for FakeReads {
             scheduler: &world.scheduler,
             http: &world.http,
             firestore: Some(&inventory.firestore),
+            cloudsql: Some(&world.cloudsql),
         }
     }
 
@@ -365,11 +370,12 @@ pub async fn all(app: &Router, paths: &[&str]) -> Vec<(u16, String, Duration)> {
 }
 
 /// The panels of each screen.
-pub const OVERVIEW: [&str; 4] = [
+pub const OVERVIEW: [&str; 5] = [
     "/panel/overview/spend",
     "/panel/overview/free-tier",
     "/panel/overview/hosting",
     "/panel/overview/kill-switch",
+    "/panel/overview/paid",
 ];
 pub const SERVICES: [&str; 1] = ["/panel/services/services"];
 pub const DATA: [&str; 3] = [

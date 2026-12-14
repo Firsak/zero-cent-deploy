@@ -4,6 +4,8 @@ mod commands;
 mod docker;
 mod docker_app;
 mod docker_config;
+mod docker_imagetools;
+mod git_remote;
 mod local_auth;
 mod pause;
 mod probe;
@@ -75,7 +77,9 @@ enum Command {
     /// Updates an existing service directly. Without a Dockerfile it prints a plan of generated
     /// files; a first deploy (a new public service, with [preview] also <name>-preview) prints a
     /// plan as well; `zcd apply <id>` executes them. --preview deploys the preview service. Exit
-    /// 20: kill switch tripped; 21: its state needs `zcd doctor --repair-state`.
+    /// 20: kill switch tripped; 21: its state needs `zcd doctor --repair-state`; 22: the app
+    /// moved to a paid project of its own (deploy it there); 23: the service is in maintenance
+    /// mode while its data moves.
     Deploy(commands::deploy::DeployArgs),
     /// Route the app of zcd.toml under its [route] path on the shared Hosting site.
     ///
@@ -101,6 +105,20 @@ enum Command {
     /// plan id, or "0 changes"; `zcd apply <id>` executes it. --set-github-token stores the
     /// GitHub token scheduled rebuilds need (with the plugin, Claude Code asks first).
     Ci(CiArgs),
+    /// Move an app to a paid project of its own under a monthly ceiling, in stages: create, ci,
+    /// data, switch, cleanup.
+    ///
+    /// Each stage only reads Google Cloud and the app's repository and prints a plan and its id;
+    /// `zcd apply <id>` (with the plugin, Claude Code asks first) executes it. The create stage
+    /// needs --billing-account or --share-billing-account. Not implemented yet in this version:
+    /// it reads zcd.toml, then exits with 1 and reads nothing in Google Cloud.
+    Graduate(commands::graduate::GraduateArgs),
+    /// Move a graduated app back to its zero-cost project, in the same stages as `zcd graduate`.
+    ///
+    /// Each stage prints a plan and its id; `zcd apply <id>` (with the plugin, Claude Code asks
+    /// first) executes it. Not implemented yet in this version: it reads zcd.toml, then exits
+    /// with 1 and reads nothing in Google Cloud.
+    Downgrade(commands::graduate::DowngradeArgs),
     /// Neon Postgres for the api-neon recipe: keep an API key (login, logout) and plan the
     /// secret with a branch's connection string (link).
     ///
@@ -308,6 +326,10 @@ struct ReviveArgs {
     /// labels and the plan lists them.
     #[arg(long)]
     restore_earlier_episodes: bool,
+    /// An app's paid project only: while Google enforces its Cloud Run spend cap (every service
+    /// answers 503), lift it until the next billing month. zcd's kill switch stays.
+    #[arg(long)]
+    lift_spend_cap: bool,
 }
 
 /// `--raise-budget 3`, `2.5`, `2.50`.
@@ -504,6 +526,8 @@ fn main() -> ExitCode {
         Some(Command::Route(args)) => route(args),
         Some(Command::Domain(args)) => domain(args),
         Some(Command::Ci(args)) => ci(args),
+        Some(Command::Graduate(args)) => commands::graduate::graduate(args),
+        Some(Command::Downgrade(args)) => commands::graduate::downgrade(args),
         Some(Command::Neon { command }) => neon(command),
         Some(Command::Firestore { command }) => firestore(command),
         Some(Command::Postgres { command }) => postgres(command),
@@ -635,6 +659,7 @@ fn revive(args: ReviveArgs) -> ExitCode {
         raise_budget: args.raise_budget,
         resume: args.resume,
         restore_earlier: args.restore_earlier_episodes,
+        lift_spend_cap: args.lift_spend_cap,
     };
     match block_on(commands::revive::plan(
         &apis,
@@ -1161,6 +1186,86 @@ mod tests {
             assert!(!shown.contains(full), "{shown}");
         }
         assert!(shown.contains("…-0000"), "{shown}");
+    }
+
+    #[test]
+    fn graduate_flags_parse_and_exclusive_pairs_are_refused() {
+        use zcd_core::reconcile::graduate::{DowngradeDatabase, Stage};
+        let Command::Graduate(args) = Cli::try_parse_from([
+            "zcd",
+            "graduate",
+            "shop",
+            "--billing-account",
+            "000000-000000-000000",
+            "--stage",
+            "data",
+            "--resume",
+            "--no-maintenance-filter",
+            "--accept-downtime=shop",
+            "--accept-hard-stop=shop",
+        ])
+        .expect("parses")
+        .command
+        .expect("a command") else {
+            panic!("not graduate");
+        };
+        assert_eq!(args.app.as_deref(), Some("shop"));
+        assert_eq!(args.stage.stage, Some(Stage::Data));
+        assert!(args.stage.resume && args.stage.no_maintenance_filter);
+        assert_eq!(args.stage.accept_downtime.as_deref(), Some("shop"));
+        assert_eq!(args.accept_hard_stop.as_deref(), Some("shop"));
+        assert_eq!(
+            args.billing_account.map(|id| id.0).as_deref(),
+            Some("000000-000000-000000")
+        );
+
+        let Command::Downgrade(args) = Cli::try_parse_from([
+            "zcd",
+            "downgrade",
+            "--database",
+            "neon",
+            "--stage",
+            "cleanup",
+            "--delete-data=shop",
+            "--confirm=shop",
+        ])
+        .expect("parses")
+        .command
+        .expect("a command") else {
+            panic!("not downgrade");
+        };
+        assert_eq!(args.app, None);
+        assert_eq!(args.database, Some(DowngradeDatabase::Neon));
+        assert_eq!(args.stage.stage, Some(Stage::Cleanup));
+        assert_eq!(args.stage.delete_data.as_deref(), Some("shop"));
+        assert_eq!(args.stage.confirm.as_deref(), Some("shop"));
+
+        for refused in [
+            &[
+                "graduate",
+                "--billing-account",
+                "000000-000000-000000",
+                "--share-billing-account",
+            ][..],
+            &["graduate", "--abort", "--resume"],
+            &["graduate", "--abort", "--stage", "ci"],
+            &["downgrade", "--abort", "--confirm=shop"],
+            &["graduate", "--billing-account", "0000"],
+            &["graduate", "--billing-account", "billing"],
+            &["downgrade", "--resume", "--abort"],
+            &[
+                "graduate",
+                "--no-maintenance=shop",
+                "--no-maintenance-filter",
+            ],
+            &["graduate", "--stage", "deploy"],
+            &["downgrade", "--database", "cloud-sql"],
+            &["downgrade", "--share-billing-account"],
+        ] {
+            let err = Cli::try_parse_from(std::iter::once("zcd").chain(refused.iter().copied()))
+                .expect_err("refused");
+            assert_eq!(err.exit_code(), 2, "{refused:?}: {err}");
+        }
     }
 
     #[test]

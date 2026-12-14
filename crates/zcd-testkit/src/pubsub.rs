@@ -39,6 +39,8 @@ pub enum PubSubCall {
         topic: TopicName,
         message: PubSubMessage,
     },
+    DeleteTopic(TopicName),
+    DeleteSubscription(SubscriptionName),
 }
 
 #[derive(Default)]
@@ -265,5 +267,27 @@ impl PubSubApi for FakePubSub {
             .published
             .push((topic.clone(), id.clone(), message.clone()));
         Ok(id)
+    }
+
+    async fn delete_topic(&self, name: &TopicName) -> Result<(), PortError> {
+        self.recorder.enter(PubSubCall::DeleteTopic(name.clone()))?;
+        match lock(&self.state).topics.remove(name) {
+            Some(_) => Ok(()),
+            None => Err(topic_missing(name)),
+        }
+    }
+
+    async fn delete_subscription(&self, name: &SubscriptionName) -> Result<(), PortError> {
+        self.recorder
+            .enter(PubSubCall::DeleteSubscription(name.clone()))?;
+        match lock(&self.state).subscriptions.remove(name) {
+            Some(_) => Ok(()),
+            None => Err(PortError::NotFound {
+                resource: format!(
+                    "projects/{}/subscriptions/{}",
+                    name.project, name.subscription
+                ),
+            }),
+        }
     }
 }

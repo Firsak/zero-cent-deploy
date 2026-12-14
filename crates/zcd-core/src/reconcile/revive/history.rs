@@ -232,6 +232,54 @@ pub fn max_cost(history: &[u8], interval: &Timestamp) -> Option<Amount> {
         .max()
 }
 
+/// The spend rate per hour the kill switch last recorded for `interval` (a graduated app: the
+/// `rate` of a spend line, or of a tripwire line, priced at list prices); the newest by
+/// `recorded_at`, a later line on a tie. `None` without a line that has a canonical `rate`.
+/// Test lines count: their rate is measured traffic, not a made-up cost.
+pub fn latest_rate(history: &[u8], interval: &Timestamp) -> Option<Amount> {
+    let target = instant(interval);
+    String::from_utf8_lossy(history)
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let entry: Value = serde_json::from_str(line).ok()?;
+            entry.get("key")?.as_str()?;
+            let at = Timestamp::parse(entry.get("interval")?.as_str()?).ok()?;
+            if instant(&at) != target {
+                return None;
+            }
+            let rate = entry.get("rate")?.as_str()?.parse::<Amount>().ok()?;
+            let recorded = entry
+                .get("recorded_at")
+                .and_then(Value::as_str)
+                .and_then(|text| Timestamp::parse(text).ok())
+                .map(|at| instant(&at));
+            (rate >= Amount::ZERO).then_some(((recorded, index), rate))
+        })
+        .max_by_key(|(order, _)| *order)
+        .map(|(_, rate)| rate)
+}
+
+/// The trip of `state` happened in its current interval, and the history has no record of that
+/// interval that tells its spend: no real record, and no `zcd killswitch test` record at the
+/// trip level (a test trip's spend is made up and checks nothing).
+pub fn trip_spend_unrecorded(state: &KsState, current_history: Option<&[u8]>) -> bool {
+    let (Some(current), Some(tripped)) = (&state.last_interval_seen, &state.trip_interval) else {
+        return false;
+    };
+    let target = instant(current);
+    if state.trip_level == TripLevel::L0 || instant(tripped) != target {
+        return false;
+    }
+    let level = state.trip_level.as_u8();
+    !current_history
+        .map(entries)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.interval == target)
+        .any(|entry| !entry.test || entry.level.is_some_and(|l| l >= level))
+}
+
 /// One real spend record of a billing month, for a chart of the month's spend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpendPoint {
@@ -424,7 +472,7 @@ pub fn floor_candidate(state: &KsState, current_history: Option<&[u8]>) -> bool 
 
 /// Lowest spend of `interval` at which the kill switch reaches `level` with budget `budget`,
 /// under `ack` (the ack in effect before this trip; mirrors `level()` in `reconcile.py`).
-fn trip_threshold(
+pub fn trip_threshold(
     level: TripLevel,
     budget: Amount,
     ack: Option<&Ack>,
@@ -972,5 +1020,60 @@ mod tests {
         assert_eq!(interval_start(at(nov + 86_400 * 20)).as_str(), NOV);
         assert_eq!(interval_start(at(nov - 1)).as_str(), "2026-10-01T07:00:00Z");
         assert_eq!(month_start(2027, 1), instant(&ts("2027-01-01T08:00:00Z")).0);
+    }
+
+    #[test]
+    fn the_latest_recorded_rate_of_the_interval_wins() {
+        let with_rate = |cost: &str, rate: &str, at: &str| {
+            line(cost, 0, false).replace(
+                "\"test\":false",
+                &format!("\"test\":false,\"rate\":\"{rate}\",\"recorded_at\":\"{at}\""),
+            )
+        };
+        let nov = ts(NOV);
+        assert_eq!(latest_rate(line("0.5", 0, false).as_bytes(), &nov), None);
+        let history = format!(
+            "{}{}{}{}",
+            with_rate("0.2", "0.3", "2026-11-20T11:00:00Z"),
+            with_rate("0.1", "0.05", "2026-11-20T10:00:00Z"),
+            line("0.6", 0, false),
+            with_rate("0.3", "bad", "2026-11-20T12:00:00Z"),
+        );
+        assert_eq!(latest_rate(history.as_bytes(), &nov), Some(amount("0.3")));
+        // A tripwire line with its rate counts; one of another interval does not.
+        let tripwire = format!(
+            "{{\"interval\":\"{NOV}\",\"key\":\"{NOV}|tripwire|x\",\"rate\":\"0.9\",\
+             \"recorded_at\":\"2026-11-20T13:00:00Z\",\"source\":\"tripwire\"}}\n"
+        );
+        let both = format!("{history}{tripwire}");
+        assert_eq!(latest_rate(both.as_bytes(), &nov), Some(amount("0.9")));
+        let december = ts("2026-12-01T08:00:00Z");
+        assert_eq!(latest_rate(both.as_bytes(), &december), None);
+    }
+
+    #[test]
+    fn a_trip_without_a_record_of_its_spend_is_noticed() {
+        let state = tripped(TripLevel::L50);
+        assert!(trip_spend_unrecorded(&state, None));
+        assert!(trip_spend_unrecorded(&state, Some(b"")));
+        // A real record of the interval tells the spend, whatever its level.
+        assert!(!trip_spend_unrecorded(
+            &state,
+            Some(line("0.2", 0, false).as_bytes())
+        ));
+        // A test record at the trip level: a test tripped it.
+        assert!(!trip_spend_unrecorded(
+            &state,
+            Some(line("0.5", 50, true).as_bytes())
+        ));
+        assert!(trip_spend_unrecorded(
+            &state,
+            Some(line("0.2", 0, true).as_bytes())
+        ));
+        // Nothing tripped, or the trip was in another interval.
+        assert!(!trip_spend_unrecorded(&tripped(TripLevel::L0), None));
+        let mut older = tripped(TripLevel::L50);
+        older.trip_interval = Some(ts("2026-10-01T07:00:00Z"));
+        assert!(!trip_spend_unrecorded(&older, None));
     }
 }

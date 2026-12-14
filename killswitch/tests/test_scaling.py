@@ -7,6 +7,10 @@ trip, revision templates that keep instances and the dispatch service it may not
 
 from __future__ import annotations
 
+import copy
+import json
+from pathlib import Path
+
 import pytest
 
 from zcd_killswitch import actions
@@ -413,6 +417,27 @@ def test_resources_without_cpu_idle_count_as_cpu_always_allocated(
     session.on("GET", SVC_PATH, resp(200, {"name": SVC, "ingress": "INGRESS_TRAFFIC_ALL",
                                            "template": {"containers": containers}}))
     assert run_port(http).get_service(SVC).cpu_always_allocated is always
+
+
+# The service zcd writes while the maintenance filter runs (the Rust adapter's contract test
+# checks it writes exactly this fixture): app and filter both request-billed.
+MAINTENANCE_SERVICE = (Path(__file__).resolve().parents[2] / "crates" / "zcd-gcp" / "tests"
+                       / "fixtures" / "synthetic" / "run_services_get_maintenance.json")
+
+
+def test_a_service_behind_the_maintenance_filter_is_not_always_on(
+        session: FakeSession, http: actions.HttpClient) -> None:
+    body = json.loads(MAINTENANCE_SERVICE.read_text(encoding="utf-8"))["body"]
+    containers = body["template"]["containers"]
+    assert [c.get("name") for c in containers] == ["app", "zcd-maintenance"]
+    assert all(c["resources"]["cpuIdle"] is True for c in containers)
+    body["name"] = SVC
+    # A filter written without `cpuIdle` would bill CPU around the clock: always on.
+    unbilled = copy.deepcopy(body)
+    del unbilled["template"]["containers"][1]["resources"]["cpuIdle"]
+    session.on("GET", SVC_PATH, resp(200, body), resp(200, unbilled))
+    assert run_port(http).get_service(SVC).cpu_always_allocated is False
+    assert run_port(http).get_service(SVC).cpu_always_allocated is True
 
 
 @pytest.mark.parametrize(("raw", "want"), [

@@ -93,6 +93,8 @@ fn run_template(revision: &str) -> RevisionTemplate {
         env: Vec::new(),
         labels: Labels::new(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 
@@ -128,9 +130,13 @@ fn run_fake_keeps_ingress_on_template_patches_and_replaces_labels() {
             tag: Some("zcd-cand".into()),
         },
     ];
-    let deployed =
-        block_on(run.update_template(&blog_service(), &run_template("blog-00002-bbb"), &candidate))
-            .expect("deploy");
+    let deployed = block_on(run.update_template(
+        &blog_service(),
+        &run_template("blog-00002-bbb"),
+        &candidate,
+        ServiceScalingWrite::Reset,
+    ))
+    .expect("deploy");
     assert_eq!(
         deployed.ingress,
         Ingress::Internal,
@@ -161,6 +167,140 @@ fn run_fake_keeps_ingress_on_template_patches_and_replaces_labels() {
             RunCall::SetLabels { .. }
         ]
     ));
+}
+
+/// Like the REST adapter: sidecars are reported by name, the app's env gets its `PORT` once a
+/// sidecar takes the requests, a template write drops containers zcd did not write, and a
+/// kept minimum is set at the service level with the maximum kept (refused above it).
+#[test]
+fn run_fake_models_sidecars_and_kept_instances() {
+    let fake = Arc::new(FakeRun::new());
+    let run: Arc<dyn RunApi> = fake.clone();
+    block_on(run.create_service(
+        &blog_service(),
+        &NewService {
+            template: run_template("blog-00001-aaa"),
+            ingress: Ingress::All,
+            labels: Labels::new(),
+        },
+    ))
+    .expect("create");
+    let mut service = fake.service(&blog_service()).expect("service");
+    service.unexpected_containers = vec!["proxy".into()];
+    service.scaling.max_instances = Some(20);
+    fake.insert_service(service);
+
+    let mut filtered = run_template("blog-00002-bbb");
+    filtered.sidecars.push(Sidecar {
+        name: FILTER_CONTAINER.into(),
+        image: "filter".into(),
+        port: Some(8081),
+        cpu: FILTER_CPU.into(),
+        memory: FILTER_MEMORY.into(),
+        env: Vec::new(),
+        depends_on_app: true,
+        secret_volume: None,
+    });
+    // Above the revision maximum, then above the service-level one: refused, nothing changes.
+    for (template, min, why) in [
+        (filtered.clone(), 3, "revision maximum 2"),
+        (
+            RevisionTemplate {
+                max_instances: 30,
+                ..filtered.clone()
+            },
+            21,
+            "service-level maximum 20",
+        ),
+    ] {
+        let err = block_on(run.update_template(
+            &blog_service(),
+            &template,
+            &[],
+            ServiceScalingWrite::Keep { min },
+        ))
+        .expect_err("refused");
+        assert!(
+            matches!(&err, PortError::InvalidArgument { message } if message.contains(why)),
+            "{err:?}"
+        );
+    }
+    // Like the REST adapter: a sidecar other than the filter, or one setting PORT, is refused.
+    let mut renamed = filtered.clone();
+    renamed.sidecars[0].name = "proxy".into();
+    let mut own_port = filtered.clone();
+    own_port.sidecars[0].env.push(EnvVar {
+        name: "PORT".into(),
+        value: EnvValue::Literal("8081".into()),
+    });
+    for bad in [renamed, own_port] {
+        assert!(matches!(
+            block_on(run.update_template(&blog_service(), &bad, &[], ServiceScalingWrite::Reset)),
+            Err(PortError::InvalidArgument { .. })
+        ));
+        assert!(matches!(
+            block_on(run.create_service(
+                &ServiceName {
+                    service: "other".into(),
+                    ..blog_service()
+                },
+                &NewService {
+                    template: bad.clone(),
+                    ingress: Ingress::All,
+                    labels: Labels::new(),
+                },
+            )),
+            Err(PortError::InvalidArgument { .. })
+        ));
+    }
+    assert_eq!(
+        fake.service(&blog_service())
+            .expect("service")
+            .unexpected_containers,
+        ["proxy"]
+    );
+    let deployed = block_on(run.update_template(
+        &blog_service(),
+        &filtered,
+        &[],
+        ServiceScalingWrite::Keep { min: 1 },
+    ))
+    .expect("deploy");
+    assert_eq!(deployed.sidecars, [FILTER_CONTAINER]);
+    assert!(deployed.unexpected_containers.is_empty());
+    assert_eq!(deployed.image.as_deref(), Some(filtered.image.as_str()));
+    assert_eq!(
+        deployed.scaling,
+        ServiceScaling {
+            min_instances: 1,
+            max_instances: Some(20),
+            ..ServiceScaling::default()
+        }
+    );
+    let revision = block_on(run.get_revision(&RevisionName {
+        service: blog_service(),
+        revision: "blog-00002-bbb".into(),
+    }))
+    .expect("read")
+    .expect("exists");
+    assert_eq!(revision.sidecars, [FILTER_CONTAINER]);
+    assert_eq!(revision.env, filtered.app_env());
+    let summary = block_on(run.template_summary(&blog_service()))
+        .expect("read")
+        .expect("exists");
+    assert_eq!(summary.sidecars, [FILTER_CONTAINER]);
+    assert_eq!(summary.cpu_idle, Some(true));
+
+    let plain = block_on(run.update_template(
+        &blog_service(),
+        &run_template("blog-00003-ccc"),
+        &[],
+        ServiceScalingWrite::Reset,
+    ))
+    .expect("deploy");
+    assert!(plain.sidecars.is_empty());
+    assert_eq!(plain.scaling.min_instances, 0);
+    assert_eq!(plain.scaling.max_instances, Some(20));
 }
 
 #[test]

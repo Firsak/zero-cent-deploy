@@ -270,3 +270,37 @@ async fn custom_domains_are_listed_across_pages_by_an_unbound_adapter() {
     }
     assert_eq!(h.requests().await.len(), sent);
 }
+
+#[tokio::test]
+async fn a_custom_domain_of_another_project_is_deleted_by_its_own_path() {
+    // Assumed shape (REST reference): `DELETE …/customDomains/{domain}` answers an operation.
+    let h = Harness::start().await;
+    let domain =
+        "/v1beta1/projects/zcd-spike-1a2b3c/sites/zcd-spike-1a2b3c/customDomains/a.example.com";
+    Mock::given(method("DELETE"))
+        .and(path(domain))
+        .respond_with(json(200, json!({"name": "projects/p/operations/op-1"})))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let gone =
+        "/v1beta1/projects/zcd-spike-1a2b3c/sites/zcd-spike-1a2b3c/customDomains/b.example.com";
+    Mock::given(method("DELETE"))
+        .and(path(gone))
+        .respond_with(json(
+            404,
+            json!({"error": {"code": 404, "status": "NOT_FOUND", "message": "not found"}}),
+        ))
+        .mount(&h.server)
+        .await;
+    // Bound to another project: the call names the site's own project.
+    let api = hosting(&h);
+    api.delete_custom_domain(&project(), &site(), "a.example.com")
+        .await
+        .expect("deleted");
+    api.delete_custom_domain(&project(), &site(), "b.example.com")
+        .await
+        .expect("a domain that is not bound is not an error");
+    h.server.verify().await;
+    assert_auth_headers(&h.requests().await);
+}

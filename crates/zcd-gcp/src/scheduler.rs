@@ -8,8 +8,9 @@
 //! * `POST v1/projects/{p}/locations/{l}/jobs` with the full job (client-chosen name: a repeat
 //!   gets ALREADY_EXISTS, so the HTTP client's no-retry rule for POST loses nothing);
 //! * `PATCH v1/{name}?updateMask=description,schedule,timeZone,httpTarget,retryConfig,
-//!   attemptDeadline`: every field zcd writes, never `state` (pause / resume are separate
-//!   methods zcd does not call).
+//!   attemptDeadline`: every field zcd writes, never `state`;
+//! * `POST v1/{name}:pause` and `POST v1/{name}:resume` with an empty body (a job paused while
+//!   an app moves to another project, resumed when the move's CI is pushed).
 //!
 //! The request body of an HTTP target is base64 on the wire. Durations are protobuf durations
 //! (`"60s"`); fields left out (proto3 JSON drops zero values) read as zero. Only HTTP targets
@@ -177,6 +178,27 @@ impl SchedulerApi for SchedulerRest {
     async fn delete_job(&self, name: &JobName) -> Result<(), PortError> {
         let _: Value = self.client.delete(self.job_url(name)?).await?;
         Ok(())
+    }
+
+    async fn pause_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        self.state_call(name, "pause").await
+    }
+
+    async fn resume_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        self.state_call(name, "resume").await
+    }
+}
+
+impl SchedulerRest {
+    /// `POST v1/{name}:<verb>` with an empty body; the answer is the job.
+    async fn state_call(&self, name: &JobName, verb: &str) -> Result<SchedulerJob, PortError> {
+        let job = self.job_url(name)?;
+        let url =
+            Url::parse(&format!("{job}:{verb}")).map_err(|err| PortError::InvalidArgument {
+                message: format!("bad Cloud Scheduler URL: {err}"),
+            })?;
+        let wire: WireJob = self.client.post(url, &serde_json::json!({})).await?;
+        checked(name, wire)
     }
 }
 

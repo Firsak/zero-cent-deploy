@@ -1,0 +1,137 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/europe-west1/services/blog/revisions/blog-00005-mnt",
+    "uid": "0c7d9f0e-1111-4c2b-9d7e-5a1b2c3d4e5f",
+    "generation": "1",
+    "labels": {
+      "zcd-image-mb": "48",
+      "zcd-build-s": "95",
+      "zcd-cold-ms": "812",
+      "zcd-peak-mib": "37",
+      "zcd-commit": "abc1234",
+      "zcd-trigger": "push",
+      "client.knative.dev/nonce": "xyz"
+    },
+    "createTime": "2026-11-11T09:00:05.123456Z",
+    "updateTime": "2026-11-11T09:00:05.123456Z",
+    "launchStage": "GA",
+    "service": "blog",
+    "scaling": {
+      "maxInstanceCount": 2
+    },
+    "maxInstanceRequestConcurrency": 80,
+    "timeout": "300s",
+    "serviceAccount": "zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com",
+    "containers": [
+      {
+        "name": "zcd-maintenance",
+        "image": "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/maintenance@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "ports": [
+          {
+            "containerPort": 8081
+          }
+        ],
+        "resources": {
+          "limits": {
+            "cpu": "0.1",
+            "memory": "128Mi"
+          },
+          "cpuIdle": true
+        },
+        "env": [
+          {
+            "name": "ZCD_FILTER_PORT",
+            "value": "8081"
+          },
+          {
+            "name": "ZCD_APP_PORT",
+            "value": "8080"
+          }
+        ],
+        "dependsOn": [
+          "app"
+        ],
+        "volumeMounts": [
+          {
+            "name": "zcd-maintenance-secret",
+            "mountPath": "/zcd/page"
+          }
+        ]
+      },
+      {
+        "name": "app",
+        "image": "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-apps/blog@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "resources": {
+          "limits": {
+            "cpu": "1",
+            "memory": "512Mi"
+          },
+          "cpuIdle": true
+        },
+        "env": [
+          {
+            "name": "ZCD_MAINTENANCE",
+            "value": "1"
+          },
+          {
+            "name": "API_KEY",
+            "valueSource": {
+              "secretKeyRef": {
+                "secret": "projects/zcd-home-4f2a1c/secrets/zcd-blog-API_KEY",
+                "version": "3"
+              }
+            }
+          },
+          {
+            "name": "PORT",
+            "value": "8080"
+          }
+        ],
+        "startupProbe": {
+          "tcpSocket": {
+            "port": 8080
+          },
+          "timeoutSeconds": 240,
+          "periodSeconds": 240,
+          "failureThreshold": 1
+        }
+      }
+    ],
+    "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN1",
+    "conditions": [
+      {
+        "type": "Ready",
+        "state": "CONDITION_SUCCEEDED",
+        "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+      },
+      {
+        "type": "ContainerHealthy",
+        "state": "CONDITION_SUCCEEDED",
+        "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+      },
+      {
+        "type": "ResourcesAvailable",
+        "state": "CONDITION_SUCCEEDED",
+        "lastTransitionTime": "2026-11-11T09:00:05.123456Z"
+      }
+    ],
+    "observedGeneration": "1",
+    "logUri": "https://console.cloud.google.com/logs/viewer?project=zcd-home-4f2a1c",
+    "etag": "\"CKqVz7kGEJjEndoB\"",
+    "volumes": [
+      {
+        "name": "zcd-maintenance-secret",
+        "secret": {
+          "secret": "projects/zcd-home-4f2a1c/secrets/zcd-maint-page",
+          "items": [
+            {
+              "path": "page.html",
+              "version": "1"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

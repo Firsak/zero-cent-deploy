@@ -368,6 +368,10 @@ pub fn dispatch_summary(project: &ProjectId, image: &str) -> TemplateSummary {
         cpu_idle: Some(true),
         service_account: Some(account(project, SA_DISPATCH).email()),
         env: dispatch_env(),
+        vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -387,6 +391,8 @@ pub fn dispatch_template(project: &ProjectId, image: &str) -> RevisionTemplate {
         env: dispatch_env(),
         labels: Labels::new(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 

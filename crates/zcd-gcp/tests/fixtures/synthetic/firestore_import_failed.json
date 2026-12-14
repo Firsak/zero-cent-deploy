@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)/operations/ASA5ODc2NTQzMjE",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.ImportDocumentsMetadata",
+      "operationState": "FAILED"
+    },
+    "done": true,
+    "error": {
+      "code": 7,
+      "message": "The caller does not have permission to read gs://zcd-grad-home/firestore/2026-12-13"
+    }
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "status": 200,
+  "body": {
+    "skus": [
+      {
+        "name": "services/152E-C115-5142/skus/0000-AAAA-0001",
+        "skuId": "0000-AAAA-0001",
+        "description": "Services CPU (Request-based billing) in europe-west1",
+        "category": {
+          "serviceDisplayName": "Cloud Run",
+          "resourceFamily": "Compute",
+          "resourceGroup": "CPU",
+          "usageType": "OnDemand"
+        },
+        "serviceRegions": [
+          "europe-west1"
+        ],
+        "pricingInfo": [
+          {
+            "effectiveTime": "2026-12-13T06:00:00Z",
+            "summary": "",
+            "pricingExpression": {
+              "usageUnit": "s",
+              "displayQuantity": 1,
+              "usageUnitDescription": "second",
+              "baseUnit": "s",
+              "baseUnitDescription": "second",
+              "baseUnitConversionFactor": 1,
+              "tieredRates": [
+                {
+                  "startUsageAmount": 0,
+                  "unitPrice": {
+                    "currencyCode": "EUR",
+                    "units": "0",
+                    "nanos": 0
+                  }
+                },
+                {
+                  "startUsageAmount": 180000,
+                  "unitPrice": {
+                    "currencyCode": "EUR",
+                    "units": "0",
+                    "nanos": 22100
+                  }
+                }
+              ]
+            },
+            "currencyConversionRate": 0.92
+          }
+        ],
+        "serviceProviderName": "Google"
+      }
+    ],
+    "nextPageToken": "page-2"
+  }
+}

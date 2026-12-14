@@ -109,3 +109,34 @@ async fn offline_mode_and_bad_urls_are_refused_before_any_connection() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_bearer_token_is_sent_and_never_echoed_back() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .and(header("authorization", "Bearer id-token-123"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-echo", "seen id-token-123"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let token = SecretValue::new(b"id-token-123".to_vec());
+    let answer = probe()
+        .get_with_bearer(&format!("{}/health", server.uri()), &token)
+        .await
+        .expect("probe");
+    assert_eq!(answer.status, 200);
+    assert!(!answer.headers["x-echo"].contains("id-token-123"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_bearer_token_never_goes_over_plain_http_to_another_host() {
+    let token = SecretValue::new(b"id-token-123".to_vec());
+    let err = ReqwestProbe::new(NetworkPolicy::Online, Duration::from_secs(5))
+        .expect("probe")
+        .get_with_bearer("http://example.com/health", &token)
+        .await
+        .expect_err("refused");
+    assert!(matches!(err, PortError::InvalidArgument { .. }), "{err:?}");
+}

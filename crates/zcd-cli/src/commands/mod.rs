@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod domain;
 pub mod down;
 pub mod firestore;
+pub mod graduate;
 pub mod init;
 pub mod killswitch;
 pub mod ls;

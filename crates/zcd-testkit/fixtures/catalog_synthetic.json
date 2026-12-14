@@ -1,0 +1,27 @@
+{
+  "note": "Synthetic Catalog API prices for tests: made-up SKU IDs, prices of the right order of magnitude, not Google's list prices.",
+  "services": [
+    {
+      "service_id": "152E-C115-5142",
+      "currency": "EUR",
+      "skus": [
+        {"sku_id": "F0A0-0000-0001", "description": "CPU Allocation Time (request-based)", "usage_unit": "s", "price": "0.000021853", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0002", "description": "Memory Allocation Time (request-based)", "usage_unit": "GiBy.s", "price": "0.000002276", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0003", "description": "Idle Min-Instance CPU Allocation Time", "usage_unit": "s", "price": "0.000002276", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0004", "description": "Idle Min-Instance Memory Allocation Time", "usage_unit": "GiBy.s", "price": "0.000002276", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0005", "description": "Requests", "usage_unit": "count", "price": "0.00000037", "regions": ["global"]}
+      ]
+    },
+    {
+      "service_id": "152E-C115-5142",
+      "currency": "USD",
+      "skus": [
+        {"sku_id": "F0A0-0000-0001", "description": "CPU Allocation Time (request-based)", "usage_unit": "s", "price": "0.000024", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0002", "description": "Memory Allocation Time (request-based)", "usage_unit": "GiBy.s", "price": "0.0000025", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0003", "description": "Idle Min-Instance CPU Allocation Time", "usage_unit": "s", "price": "0.0000025", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0004", "description": "Idle Min-Instance Memory Allocation Time", "usage_unit": "GiBy.s", "price": "0.0000025", "regions": ["europe-west1"]},
+        {"sku_id": "F0A0-0000-0005", "description": "Requests", "usage_unit": "count", "price": "0.0000004", "regions": ["global"]}
+      ]
+    }
+  ]
+}

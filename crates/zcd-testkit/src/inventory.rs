@@ -58,6 +58,9 @@ pub struct InventoryFakes {
     pub firestore: FakeFirestore,
     pub neon: FakeNeon,
     pub secrets: FakeSecrets,
+    /// Billing and budgets: the spend cap of a paid project.
+    pub billing: crate::FakeBilling,
+    pub budgets: crate::FakeBudgets,
 }
 
 /// The own runtime account of `shop` in [`ISOLATED`] as `zcd neon link` leaves it: zcd's display
@@ -190,6 +193,8 @@ fn create(run: &FakeRun, spec: NewRun<'_>) {
         env: Vec::new(),
         labels: labels(spec.revision_labels),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     };
     let created = block_on(run.create_service(
         &name,
@@ -482,6 +487,8 @@ impl InventoryFakes {
             firestore,
             neon,
             secrets,
+            billing: crate::FakeBilling::new(),
+            budgets: crate::FakeBudgets::new(),
         }
     }
 
@@ -523,6 +530,10 @@ impl InventoryFakes {
             neon: if neon { Some(&self.neon) } else { None },
             secrets: Some(&self.secrets),
             quota: &FixedQuota,
+            budgets: Some(zcd_core::inventory::BudgetReads {
+                billing: &self.billing,
+                budgets: &self.budgets,
+            }),
         }
     }
 }

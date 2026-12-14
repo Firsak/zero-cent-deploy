@@ -1,6 +1,5 @@
 ---
 source: crates/zcd-dashboard/tests/screens.rs
-assertion_line: 54
 expression: body
 ---
 <!doctype html>
@@ -87,6 +86,10 @@ meter { width: 120px; }
 <section>
 <h2>Kill switch</h2>
 <div class="panel" data-panel="/panel/overview/kill-switch" aria-live="polite" aria-busy="true"><p class="loading">loading…</p><noscript><p><a href="/panel/overview/kill-switch">Show Kill switch</a> (JavaScript is off: the panel opens as a page of its own).</p></noscript></div>
+</section>
+<section>
+<h2>Paid projects</h2>
+<div class="panel" data-panel="/panel/overview/paid" aria-live="polite" aria-busy="true"><p class="loading">loading…</p><noscript><p><a href="/panel/overview/paid">Show Paid projects</a> (JavaScript is off: the panel opens as a page of its own).</p></noscript></div>
 </section>
 </main>
 <script>(function () {

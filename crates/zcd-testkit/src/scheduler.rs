@@ -29,6 +29,8 @@ pub enum SchedulerCall {
         spec: SchedulerJobSpec,
     },
     DeleteJob(JobName),
+    PauseJob(JobName),
+    ResumeJob(JobName),
 }
 
 /// In-memory Cloud Scheduler. Created jobs are `ENABLED`; an update keeps the state.
@@ -174,6 +176,29 @@ impl SchedulerApi for FakeScheduler {
             .map(|_| ())
             .ok_or_else(|| job_missing(name))
     }
+
+    async fn pause_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        self.recorder.enter(SchedulerCall::PauseJob(name.clone()))?;
+        set_state(&self.jobs, name, JobState::Paused)
+    }
+
+    async fn resume_job(&self, name: &JobName) -> Result<SchedulerJob, PortError> {
+        self.recorder
+            .enter(SchedulerCall::ResumeJob(name.clone()))?;
+        set_state(&self.jobs, name, JobState::Enabled)
+    }
+}
+
+/// Pause and resume: the job keeps its settings, only its state changes.
+fn set_state(
+    jobs: &Mutex<BTreeMap<JobName, SchedulerJob>>,
+    name: &JobName,
+    state: JobState,
+) -> Result<SchedulerJob, PortError> {
+    let mut jobs = lock(jobs);
+    let job = jobs.get_mut(name).ok_or_else(|| job_missing(name))?;
+    job.state = state;
+    Ok(job.clone())
 }
 
 /// A call to [`FakeGitHub`]. The token is kept as a [`SecretValue`] (redacted `Debug`).

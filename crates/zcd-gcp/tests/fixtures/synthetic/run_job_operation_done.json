@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/europe-west1/operations/0b1c2d3e-0000-4000-8000-000000000003",
+    "done": true,
+    "metadata": {
+      "@type": "type.googleapis.com/google.cloud.run.v2.Job",
+      "name": "projects/zcd-home-4f2a1c/locations/europe-west1/jobs/zcd-shop-restore"
+    },
+    "response": {
+      "@type": "type.googleapis.com/google.cloud.run.v2.Job",
+      "name": "projects/zcd-home-4f2a1c/locations/europe-west1/jobs/zcd-shop-restore",
+      "generation": "1"
+    }
+  }
+}

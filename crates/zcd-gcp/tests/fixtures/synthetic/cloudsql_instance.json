@@ -1,0 +1,40 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "sql#instance",
+    "name": "zcd-shop",
+    "project": "zcd-home-4f2a1c",
+    "state": "RUNNABLE",
+    "databaseVersion": "POSTGRES_17",
+    "region": "europe-west1",
+    "gceZone": "europe-west1-b",
+    "connectionName": "zcd-home-4f2a1c:europe-west1:zcd-shop",
+    "backendType": "SECOND_GEN",
+    "serviceAccountEmailAddress": "p100000000042-abcd12@gcp-sa-cloud-sql.iam.gserviceaccount.com",
+    "currentDiskSize": "1234567890",
+    "settings": {
+      "kind": "sql#settings",
+      "tier": "db-f1-micro",
+      "edition": "ENTERPRISE",
+      "availabilityType": "ZONAL",
+      "dataDiskType": "PD_HDD",
+      "dataDiskSizeGb": "10",
+      "storageAutoResize": false,
+      "deletionProtectionEnabled": true,
+      "pricingPlan": "PER_USE",
+      "activationPolicy": "ALWAYS",
+      "settingsVersion": "3",
+      "backupConfiguration": {
+        "kind": "sql#backupConfiguration",
+        "enabled": false,
+        "pointInTimeRecoveryEnabled": false
+      },
+      "ipConfiguration": {
+        "ipv4Enabled": true
+      },
+      "userLabels": {
+        "zcd-app": "shop"
+      }
+    }
+  }
+}

@@ -13,6 +13,7 @@ use crate::reconcile::neon::{app_runtime_account, killswitch_member};
 use crate::reconcile::postgres;
 use crate::reconcile::schedule::is_dispatch;
 
+use super::graduate::{guard_elsewhere, is_paid_app};
 use super::snapshot::{Observed, ServiceView, Snapshot, StateObject};
 use super::{Checked, Finding, MAX_INSTANCES, RuleId, Severity};
 
@@ -195,11 +196,13 @@ pub fn planned_service_findings(
     .collect()
 }
 
-/// Instances kept by the revision template or by the service-level scaling.
+/// Instances kept by the revision template or by the service-level scaling. The app's service
+/// in its paid project keeps its planned minimum there: `graduate-template-always-on` checks it.
 pub(super) fn min_instances(snapshot: &Snapshot) -> Checked {
     let services = snapshot.services.get()?;
     Ok(services
         .iter()
+        .filter(|view| !is_paid_app(snapshot, view))
         .flat_map(|view| {
             let name = &view.service.name;
             let template = view
@@ -216,10 +219,13 @@ pub(super) fn min_instances(snapshot: &Snapshot) -> Checked {
         .collect())
 }
 
+/// The maximum of the app's service in its paid project is `[graduate]`'s, which its ceiling
+/// bounds (`graduate-invariant`), not the zero-cost limit.
 pub(super) fn max_instances(snapshot: &Snapshot) -> Checked {
     let services = snapshot.services.get()?;
     Ok(services
         .iter()
+        .filter(|view| !is_paid_app(snapshot, view))
         .filter_map(|view| {
             let template = view.template.as_ref()?;
             max_instances_finding(&view.service.name, template.max_instances)
@@ -231,6 +237,7 @@ pub(super) fn cpu_always_allocated(snapshot: &Snapshot) -> Checked {
     let services = snapshot.services.get()?;
     Ok(services
         .iter()
+        .filter(|view| !is_paid_app(snapshot, view))
         .filter(|view| view.template.as_ref().and_then(|t| t.cpu_idle) == Some(false))
         .map(|view| {
             let name = &view.service.name;
@@ -453,6 +460,8 @@ pub(super) fn kill_switch(snapshot: &Snapshot) -> Checked {
     let mut findings = Vec::new();
     let resource_name = format!("service {KILLSWITCH_SERVICE} ({KILLSWITCH_REGION})");
     match killswitch(services) {
+        // A paid project whose guard runs in the project the app came from: `guard-down`.
+        None if guard_elsewhere(snapshot) => {}
         None => findings.push(Finding::new(
             RuleId::KillSwitch,
             &resource_name,

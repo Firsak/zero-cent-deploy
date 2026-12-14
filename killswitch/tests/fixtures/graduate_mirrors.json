@@ -1,0 +1,1535 @@
+{
+ "cases": [
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "valid",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "unlink",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "unlink",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "unlink",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "unlink",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "alert",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "alert",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "alert",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "alert",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "0",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "0",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "0",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "no fixed cost",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "50",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "5000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "50",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "fixed above the ceiling",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "0.01",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "0.01",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "one minor unit",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "pretty-printed prices",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "1500",
+    "ceiling_alert": null,
+    "currency": "JPY",
+    "fixed_monthly": "7",
+    "on_ceiling": "stop",
+    "prices_sha256": "91b393d35ce97445c0d72ba6fd6d20d3aa181a02fced8357873b2ad81d88f141"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1500",
+    "zcd-grad-currency": "jpy",
+    "zcd-grad-fixed": "7",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "91b393d35ce9",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "1500",
+    "currency": "JPY",
+    "fixed_monthly": "7",
+    "on_ceiling": "stop",
+    "prices_prefix": "91b393d35ce9"
+   },
+   "name": "yen, no minor unit digits",
+   "prices": "{\n  \"currency\": \"JPY\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"2\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"15\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10.001",
+    "ceiling_alert": null,
+    "currency": "KWD",
+    "fixed_monthly": "0.001",
+    "on_ceiling": "stop",
+    "prices_sha256": "7b6197944316be141a7c957ff755b12285c13fa479affff6c31e43173f06c928"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "10001",
+    "zcd-grad-currency": "kwd",
+    "zcd-grad-fixed": "1",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "7b6197944316",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10.001",
+    "currency": "KWD",
+    "fixed_monthly": "0.001",
+    "on_ceiling": "stop",
+    "prices_prefix": "7b6197944316"
+   },
+   "name": "dinar, three digits",
+   "prices": "{\n  \"currency\": \"KWD\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"2\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"15\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "1.2345",
+    "ceiling_alert": null,
+    "currency": "CLF",
+    "fixed_monthly": "0.08",
+    "on_ceiling": "stop",
+    "prices_sha256": "98adad0aaf4bcda28422a67e7986608dbbf34f8b239e90e7d7591fc1a1a45fea"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "12345",
+    "zcd-grad-currency": "clf",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "98adad0aaf4b",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "1.2345",
+    "currency": "CLF",
+    "fixed_monthly": "0.08",
+    "on_ceiling": "stop",
+    "prices_prefix": "98adad0aaf4b"
+   },
+   "name": "unidad de fomento, four digits",
+   "prices": "{\n  \"currency\": \"CLF\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"2\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"15\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "18446744073709551615",
+    "ceiling_alert": null,
+    "currency": "JPY",
+    "fixed_monthly": "18446744073709551615",
+    "on_ceiling": "stop",
+    "prices_sha256": "91b393d35ce97445c0d72ba6fd6d20d3aa181a02fced8357873b2ad81d88f141"
+   },
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "18446744073709551615",
+    "zcd-grad-currency": "jpy",
+    "zcd-grad-fixed": "18446744073709551615",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "91b393d35ce9",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "18446744073709551615",
+    "currency": "JPY",
+    "fixed_monthly": "18446744073709551615",
+    "on_ceiling": "stop",
+    "prices_prefix": "91b393d35ce9"
+   },
+   "name": "largest count",
+   "prices": "{\n  \"currency\": \"JPY\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"2\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"15\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "18446744073709551616",
+    "zcd-grad-currency": "jpy",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "91b393d35ce9",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "count over 64 bits",
+   "prices": "{\n  \"currency\": \"JPY\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"2\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"15\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "0",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "zero ceiling",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "other labels only",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "no app label",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "empty app label",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "no prices object",
+   "prices": null
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "prices not json",
+   "prices": "{"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "prices of another schema",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 3\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "41dd5b1c867e",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "41dd5b1c867e"
+   },
+   "name": "prices in another currency",
+   "prices": "{\n  \"currency\": \"USD\",\n  \"fetched_at\": \"2026-12-11T09:30:00Z\",\n  \"items\": {\n    \"1000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000024\",\n      \"unit\": \"s\"\n    },\n    \"1000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.0000025\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"1000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.0000025\",\n      \"unit\": \"s\"\n    },\n    \"1000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.0000025\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"1000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.0000004\",\n      \"unit\": \"count\"\n    },\n    \"1000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.15\",\n      \"unit\": \"GiBy\"\n    },\n    \"1000-0000-0007\": {\n      \"kind\": \"firestore-reads\",\n      \"price\": \"0.0000003\",\n      \"unit\": \"count\"\n    },\n    \"1000-0000-0008\": {\n      \"kind\": \"firestore-writes\",\n      \"price\": \"0.0000009\",\n      \"unit\": \"count\"\n    },\n    \"1000-0000-0009\": {\n      \"kind\": \"firestore-deletes\",\n      \"price\": \"0.0000001\",\n      \"unit\": \"count\"\n    },\n    \"1000-0000-0010\": {\n      \"kind\": \"firestore-storage\",\n      \"price\": \"0.15\",\n      \"unit\": \"GiBy.mo\"\n    },\n    \"1000-0000-0011\": {\n      \"kind\": \"sql-instance\",\n      \"price\": \"0.0105\",\n      \"unit\": \"h\"\n    },\n    \"1000-0000-0012\": {\n      \"kind\": \"sql-storage\",\n      \"price\": \"0.09\",\n      \"unit\": \"GiBy.mo\"\n    },\n    \"1000-0000-0013\": {\n      \"kind\": \"sql-backup\",\n      \"price\": \"0\",\n      \"unit\": \"GiBy.mo\"\n    }\n  },\n  \"reserve_min\": \"1.18\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "41dd5b1c867e",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "41dd5b1c867e"
+   },
+   "name": "prices of another hash",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": {
+    "app": "my-blog",
+    "budget_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_",
+    "ceiling": "10",
+    "ceiling_alert": null,
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_sha256": "6fe1535cfae0dfc4c3d6666397a64ffae3f7f2414d053e8778a8f54993374f35"
+   },
+   "labels": {
+    "zcd-grad-budget": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": {
+    "budget_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_",
+    "ceiling": "10",
+    "currency": "EUR",
+    "fixed_monthly": "8",
+    "on_ceiling": "stop",
+    "prices_prefix": "6fe1535cfae0"
+   },
+   "name": "budget id of 63 characters",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "budget id of 64 characters",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no ceiling",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no fixed",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no currency",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no on_ceiling",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no budget",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "no prices",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "01000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '01000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "01000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '01000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "-1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '-1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "-1000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '-1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "+1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '+1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "+1000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '+1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "10.00",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '10.00'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "10.00",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '10.00'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1e3",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '1e3'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "1e3",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '1e3'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": " 1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling ' 1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": " 1000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed ' 1000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000 ",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '1000 '",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "1000 ",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '1000 '",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling ''",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed ''",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1_000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '1_000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "1_000",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '1_000'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "\u0661\u0660\u0660\u0660",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "ceiling '\u0661\u0660\u0660\u0660'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "\u0661\u0660\u0660\u0660",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "fixed '\u0661\u0660\u0660\u0660'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "EUR",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'EUR'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "Eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'Eur'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eu",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'eu'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "euro",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'euro'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "xau",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'xau'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "xxx",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'xxx'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "xdr",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'xdr'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "zzz",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency 'zzz'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "\u00e9ur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "currency '\u00e9ur'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "STOP",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "on_ceiling 'STOP'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "pause",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "on_ceiling 'pause'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "on_ceiling ''",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop ",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "on_ceiling 'stop '",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "budget ''",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "Budget",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "budget 'Budget'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "budget.id",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "budget 'budget.id'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "b\u00fcdget",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "budget 'b\u00fcdget'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "prices '6fe1535cfae'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6fe1535cfae00",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "prices '6fe1535cfae00'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "6FE1535CFAE0",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "prices '6FE1535CFAE0'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "gggggggggggg",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "prices 'gggggggggggg'",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  },
+  {
+   "graduate": null,
+   "labels": {
+    "zcd-grad-budget": "3f6c2a1e-8b4d-4c1a-9e2f-5a7b6c8d9e0f",
+    "zcd-grad-ceiling": "1000",
+    "zcd-grad-currency": "eur",
+    "zcd-grad-fixed": "800",
+    "zcd-grad-on-ceiling": "stop",
+    "zcd-grad-prices": "",
+    "zcd-graduate": "my-blog",
+    "zcd-purpose": "app"
+   },
+   "mirrors": null,
+   "name": "prices ''",
+   "prices": "{\n  \"currency\": \"EUR\",\n  \"fetched_at\": \"2026-12-11T09:00:00Z\",\n  \"items\": {\n    \"0000-0000-0001\": {\n      \"kind\": \"run-cpu-active\",\n      \"price\": \"0.000021853\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0002\": {\n      \"kind\": \"run-memory-active\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0003\": {\n      \"kind\": \"run-cpu-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"s\"\n    },\n    \"0000-0000-0004\": {\n      \"kind\": \"run-memory-idle\",\n      \"price\": \"0.000002276\",\n      \"unit\": \"GiBy.s\"\n    },\n    \"0000-0000-0005\": {\n      \"kind\": \"run-requests\",\n      \"price\": \"0.00000037\",\n      \"unit\": \"count\"\n    },\n    \"0000-0000-0006\": {\n      \"kind\": \"hosting-egress\",\n      \"price\": \"0.1347\",\n      \"unit\": \"GiBy\"\n    }\n  },\n  \"reserve_min\": \"1\",\n  \"schema\": 2\n}\n"
+  }
+ ],
+ "minor_units": {
+  "AED": 2,
+  "AFN": 2,
+  "ALL": 2,
+  "AMD": 2,
+  "ANG": 2,
+  "AOA": 2,
+  "ARS": 2,
+  "AUD": 2,
+  "AWG": 2,
+  "AZN": 2,
+  "BAM": 2,
+  "BBD": 2,
+  "BDT": 2,
+  "BGN": 2,
+  "BHD": 3,
+  "BIF": 0,
+  "BMD": 2,
+  "BND": 2,
+  "BOB": 2,
+  "BOV": 2,
+  "BRL": 2,
+  "BSD": 2,
+  "BTN": 2,
+  "BWP": 2,
+  "BYN": 2,
+  "BZD": 2,
+  "CAD": 2,
+  "CDF": 2,
+  "CHE": 2,
+  "CHF": 2,
+  "CHW": 2,
+  "CLF": 4,
+  "CLP": 0,
+  "CNY": 2,
+  "COP": 2,
+  "COU": 2,
+  "CRC": 2,
+  "CUP": 2,
+  "CVE": 2,
+  "CZK": 2,
+  "DJF": 0,
+  "DKK": 2,
+  "DOP": 2,
+  "DZD": 2,
+  "EGP": 2,
+  "ERN": 2,
+  "ETB": 2,
+  "EUR": 2,
+  "FJD": 2,
+  "FKP": 2,
+  "GBP": 2,
+  "GEL": 2,
+  "GHS": 2,
+  "GIP": 2,
+  "GMD": 2,
+  "GNF": 0,
+  "GTQ": 2,
+  "GYD": 2,
+  "HKD": 2,
+  "HNL": 2,
+  "HTG": 2,
+  "HUF": 2,
+  "IDR": 2,
+  "ILS": 2,
+  "INR": 2,
+  "IQD": 3,
+  "IRR": 2,
+  "ISK": 0,
+  "JMD": 2,
+  "JOD": 3,
+  "JPY": 0,
+  "KES": 2,
+  "KGS": 2,
+  "KHR": 2,
+  "KMF": 0,
+  "KPW": 2,
+  "KRW": 0,
+  "KWD": 3,
+  "KYD": 2,
+  "KZT": 2,
+  "LAK": 2,
+  "LBP": 2,
+  "LKR": 2,
+  "LRD": 2,
+  "LSL": 2,
+  "LYD": 3,
+  "MAD": 2,
+  "MDL": 2,
+  "MGA": 2,
+  "MKD": 2,
+  "MMK": 2,
+  "MNT": 2,
+  "MOP": 2,
+  "MRU": 2,
+  "MUR": 2,
+  "MVR": 2,
+  "MWK": 2,
+  "MXN": 2,
+  "MXV": 2,
+  "MYR": 2,
+  "MZN": 2,
+  "NAD": 2,
+  "NGN": 2,
+  "NIO": 2,
+  "NOK": 2,
+  "NPR": 2,
+  "NZD": 2,
+  "OMR": 3,
+  "PAB": 2,
+  "PEN": 2,
+  "PGK": 2,
+  "PHP": 2,
+  "PKR": 2,
+  "PLN": 2,
+  "PYG": 0,
+  "QAR": 2,
+  "RON": 2,
+  "RSD": 2,
+  "RUB": 2,
+  "RWF": 0,
+  "SAR": 2,
+  "SBD": 2,
+  "SCR": 2,
+  "SDG": 2,
+  "SEK": 2,
+  "SGD": 2,
+  "SHP": 2,
+  "SLE": 2,
+  "SOS": 2,
+  "SRD": 2,
+  "SSP": 2,
+  "STN": 2,
+  "SVC": 2,
+  "SYP": 2,
+  "SZL": 2,
+  "THB": 2,
+  "TJS": 2,
+  "TMT": 2,
+  "TND": 3,
+  "TOP": 2,
+  "TRY": 2,
+  "TTD": 2,
+  "TWD": 2,
+  "TZS": 2,
+  "UAH": 2,
+  "UGX": 0,
+  "USD": 2,
+  "USN": 2,
+  "UYI": 0,
+  "UYU": 2,
+  "UYW": 4,
+  "UZS": 2,
+  "VED": 2,
+  "VES": 2,
+  "VND": 0,
+  "VUV": 0,
+  "WST": 2,
+  "XAF": 0,
+  "XCD": 2,
+  "XCG": 2,
+  "XOF": 0,
+  "XPF": 0,
+  "YER": 2,
+  "ZAR": 2,
+  "ZMW": 2,
+  "ZWG": 2
+ }
+}

@@ -60,6 +60,10 @@ fn template(min: u32, max: u32, account: &str) -> TemplateSummary {
         cpu_idle: Some(true),
         service_account: Some(sa(account)),
         env: Vec::new(),
+        vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -80,6 +84,8 @@ fn service(region: &str, name: &str, ingress: Ingress, labels: &[(&str, &str)]) 
         scaling: Default::default(),
         traffic: Vec::new(),
         image: Some("img".into()),
+        sidecars: Vec::new(),
+        unexpected_containers: Vec::new(),
     }
 }
 
@@ -258,6 +264,7 @@ pub fn clean() -> Snapshot {
                 labels: BTreeMap::new(),
                 retention: None,
                 default_event_based_hold: false,
+                project_number: None,
             }),
             object: Some(crate::ports::ObjectInfo {
                 name: crate::ks_state::state_object(ProjectNumber(NUMBER)),
@@ -334,6 +341,8 @@ pub fn clean() -> Snapshot {
         data_access: Observed::Ok(super::snapshot::DataAccess::default()),
         postgres: Observed::Ok(super::snapshot::PostgresView::default()),
         account_compute: Observed::Ok(Default::default()),
+        graduate: Observed::Ok(Default::default()),
+        free_tier_use: Observed::Ok(Default::default()),
     }
 }
 

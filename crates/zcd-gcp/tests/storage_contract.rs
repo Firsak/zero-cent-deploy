@@ -378,3 +378,32 @@ async fn listings_follow_every_page_and_keep_to_the_prefix() {
         Err(PortError::InvalidArgument { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_bucket_is_deleted_after_every_object_in_it() {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{BUCKET}/o")))
+        .respond_with(json(
+            200,
+            json!({"items": [{"name": "export/a"}, {"name": "export/b"}]}),
+        ))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    for object in ["export%2Fa", "export%2Fb"] {
+        Mock::given(method("DELETE"))
+            .and(path(format!("/storage/v1/b/{BUCKET}/o/{object}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&h.server)
+            .await;
+    }
+    Mock::given(method("DELETE"))
+        .and(path(format!("/storage/v1/b/{BUCKET}")))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    storage(&h).delete_bucket(BUCKET).await.expect("deleted");
+}

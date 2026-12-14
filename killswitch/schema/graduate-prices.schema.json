@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Firsak/zero-cent-deploy/killswitch/schema/graduate-prices.schema.json",
+  "title": "zcd prices of a graduated app, schema 2",
+  "description": "Object gs://zcd-state-<projnum>/killswitch/graduate-prices.json in the state bucket of the paid project of a graduated app. Written by the CLI (zcd graduate, create stage, on every new plan of that stage), read by the kill switch's traffic tripwire. List prices from the Cloud Billing Catalog API in the billing account's currency, without free tier. Same canonical JSON as state.json (sorted keys, 2-space indent, ': ' and ',' separators, UTF-8 without ASCII escaping, trailing newline; every field always present). Its sha256 over these bytes is graduate.prices_sha256 in state.json. Each kind appears at most once (not expressible here; both readers check it).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "currency", "fetched_at", "reserve_min", "items"],
+  "properties": {
+    "schema": {
+      "description": "Format version (2: reserve_min added). A reader that sees another value treats the object as invalid.",
+      "const": 2
+    },
+    "currency": {
+      "description": "ISO 4217 code of the billing account, upper case; equal to graduate.currency in state.json.",
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "fetched_at": {
+      "description": "When the CLI read the prices from the Catalog API.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "reserve_min": {
+      "description": "The smallest reserve of the ceiling for spend outside Cloud Run: 1 EUR in the account's currency, from the ratio of the same Cloud Run SKU priced in EUR and in that currency (rounded up to its minor unit by the CLI). Decimal string > 0, no exponent, no trailing zeros.",
+      "type": "string",
+      "pattern": "^(0\\.[0-9]*[1-9]|[1-9][0-9]*(\\.[0-9]*[1-9])?)$"
+    },
+    "items": {
+      "description": "Catalog SKU ID → price.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[0-9A-Za-z][0-9A-Za-z-]*$" },
+      "additionalProperties": { "$ref": "#/$defs/item" }
+    }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "unit", "price"],
+      "properties": {
+        "kind": {
+          "description": "What the SKU prices. run-cpu-active / run-memory-active: Cloud Run instance time while serving; run-cpu-idle / run-memory-idle: idle minimum instances; run-requests; hosting-egress: Firebase Hosting data sent; firestore-reads / -writes / -deletes: document operations; firestore-storage: stored data; sql-instance / sql-storage / sql-backup: Cloud SQL.",
+          "enum": [
+            "run-cpu-active",
+            "run-memory-active",
+            "run-cpu-idle",
+            "run-memory-idle",
+            "run-requests",
+            "hosting-egress",
+            "firestore-reads",
+            "firestore-writes",
+            "firestore-deletes",
+            "firestore-storage",
+            "sql-instance",
+            "sql-storage",
+            "sql-backup"
+          ]
+        },
+        "unit": {
+          "description": "The Catalog usage unit the price is for (s, GiBy.s, GiBy, count, h, GiBy.mo, ...).",
+          "type": "string",
+          "minLength": 1
+        },
+        "price": {
+          "description": "List price of one unit: decimal string >= 0, no exponent, no trailing zeros.",
+          "type": "string",
+          "pattern": "^(0|0\\.[0-9]*[1-9]|[1-9][0-9]*(\\.[0-9]*[1-9])?)$"
+        }
+      }
+    }
+  }
+}

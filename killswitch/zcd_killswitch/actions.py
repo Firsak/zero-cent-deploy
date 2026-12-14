@@ -12,8 +12,10 @@ Rules shared by every call (`HttpClient`):
   and GCS writes guarded by `ifGenerationMatch`). A POST is never repeated after a 5xx or a
   timeout (it may already have happened); the next budget message retries it;
 - every resource name that ends up in a URL is checked against a strict pattern and must belong
-  to the configured project (the kill switch never touches another project). This also
-  keeps server-provided names from steering requests elsewhere.
+  to the guarded project (the kill switch never touches another project: its own, or, for the
+  guard of a graduated app, the one `ZCD_TARGET_PROJECT` names). This also keeps
+  server-provided names from steering requests elsewhere;
+- no `x-goog-user-project` header (`authorized_session`).
 
 Waiting for Cloud Run patches (the ingress LRO takes ~3–5 s and creates no revision; nor does
 a service-level scaling patch): the adapter polls `services.get` (the kill switch role has
@@ -72,6 +74,8 @@ GCS_API = "https://storage.googleapis.com/storage/v1/"
 GCS_UPLOAD_API = "https://storage.googleapis.com/upload/storage/v1/"
 MONITORING_API = "https://monitoring.googleapis.com/v3/"
 METADATA_URL = "http://metadata.google.internal/computeMetadata/v1/"
+# The project a guard outside it watches (a graduated app's paid project).
+TARGET_PROJECT_ENV = "ZCD_TARGET_PROJECT"
 SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 
 TIMEOUT = (5.0, 30.0)  # (connect, read) seconds, every non-GET call
@@ -824,7 +828,8 @@ class CloudBilling:
 
 
 # ---------------------------------------------------------------------------------------------
-# Mirrors: `zcd-ks-level` on the own service, `zcd-hard-stop` on the project
+# Mirrors: `zcd-ks-level` on the own service (or the guarded project), `zcd-hard-stop` and the
+# ceiling mirrors of a graduated app on the project
 # ---------------------------------------------------------------------------------------------
 
 
@@ -879,6 +884,149 @@ class LabelMirror:
         tripwire, fast = self._project_label(st.LABEL_TRIPWIRE, st.LABEL_FAST_ALERTS)
         return tripwire, fast
 
+    def get_graduate_labels(self) -> dict[str, str]:
+        return _graduate_labels(self.http.json("GET", f"{CRM_API}projects/{self.project}"))
+
+
+def _graduate_labels(project: Mapping[str, Any]) -> dict[str, str]:
+    """`zcd-graduate` and the ceiling mirrors among a project's labels."""
+    labels = _dict(project.get("labels"))
+    return {k: labels[k] for k in (st.LABEL_GRADUATE, *st.GRADUATE_MIRROR_LABELS)
+            if isinstance(labels.get(k), str)}
+
+
+# Conflicting writes of a project's labels: the etag changed between the read and the patch.
+# Resource Manager names no error for it; these are the canonical answers to a stale etag.
+_ETAG_CONFLICT_STATUSES = frozenset({409, 412})
+_ETAG_CONFLICT_REASONS = frozenset({"ABORTED", "FAILED_PRECONDITION"})
+PROJECT_LABEL_TRIES = 5
+
+
+class ProjectLabelMirror:
+    """`MirrorPort` of a guard that runs outside the project it guards (a graduated app's paid
+    project has no kill switch service): `zcd-ks-level` and `zcd-ks-degraded` are labels of the
+    target project itself, next to `zcd-hard-stop` and the tripwire labels (CI reads them with
+    `projects.get` and cannot change them).
+
+    zcd's CLI writes labels of the same project, and `projects.patch` with `updateMask=labels`
+    replaces the whole map, so every write is a read-modify-write with the etag of the read: a
+    conflict (the project changed in between) reads again and retries, at most
+    `PROJECT_LABEL_TRIES` times. The patch answers an operation that is already done and has no
+    name (verified live); the project is read once more to see the change, and a write that
+    replaced it in between is answered by another attempt. One that is not done is checked by
+    reading the project until the labels show the change, for at most `LRO_TIMEOUT_S` or the
+    caller's `timeout`."""
+
+    def __init__(self, http: HttpClient, project: str, *, tries: int = PROJECT_LABEL_TRIES,
+                 lro_timeout: float = LRO_TIMEOUT_S, poll_interval: float = LRO_POLL_S,
+                 sleep: Callable[[float], None] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        self.http = http
+        self.project = _checked(_SEGMENT_RE, project, "project id").group(0)
+        self.tries = max(1, tries)
+        self.lro_timeout = lro_timeout
+        self.poll_interval = poll_interval
+        self._sleep = sleep
+        self._monotonic = monotonic
+
+    def _url(self) -> str:
+        return f"{CRM_API}projects/{self.project}"
+
+    def _read(self) -> tuple[dict[str, str], str | None]:
+        project = self.http.json("GET", self._url())
+        labels = {str(k): str(v) for k, v in _dict(project.get("labels")).items()}
+        etag = project.get("etag")
+        return labels, etag if isinstance(etag, str) and etag else None
+
+    def _labels(self, *keys: str) -> tuple[str | None, ...]:
+        labels, _ = self._read()
+        return tuple(labels.get(k) for k in keys)
+
+    def _update(self, change: Callable[[dict[str, str]], dict[str, str] | None],
+                timeout: float | None) -> None:
+        """Applies `change` (the new whole map, or `None`: nothing to do) to a fresh read."""
+        for attempt in range(1, self.tries + 1):
+            labels, etag = self._read()
+            wanted = change(dict(labels))
+            if wanted is None or wanted == labels:
+                return
+            body: dict[str, object] = {"labels": wanted}
+            if etag is not None:
+                body["etag"] = etag
+            try:
+                operation = self.http.json("PATCH", self._url(),
+                                           params={"updateMask": "labels"}, json=body)
+            except ApiError as exc:
+                conflict = exc.status in _ETAG_CONFLICT_STATUSES or (
+                    exc.status == 400 and not _ETAG_CONFLICT_REASONS.isdisjoint(exc.reasons))
+                if conflict and attempt < self.tries:
+                    continue
+                raise
+            changed = {k: wanted.get(k) for k in labels.keys() | wanted.keys()
+                       if labels.get(k) != wanted.get(k)}
+            if self._finish(operation, changed, timeout):
+                return
+        raise PortError(f"labels of project {self.project}: another write replaced the change "
+                        f"after each of {self.tries} attempts")
+
+    def _finish(self, operation: Mapping[str, Any], changed: Mapping[str, str | None],
+                timeout: float | None) -> bool:
+        """`True` once the project shows every `changed` label (`None`: removed); other labels
+        may change meanwhile. A done operation is checked by one read: whether Resource Manager
+        refuses a stale etag in `projects.patch` is not verified live, so a write in between
+        may have replaced the whole map; then `False`, and the caller applies the change again.
+        An operation that is not done yet is awaited by reading the project."""
+        if operation.get("done"):
+            error = _dict(operation.get("error"))
+            if error:
+                raise PortError(f"labels of project {self.project}: operation failed: "
+                                f"{_short(str(error.get('message') or error))}")
+            labels, _ = self._read()
+            return all(labels.get(k) == v for k, v in changed.items())
+        wait = self.lro_timeout if timeout is None else max(0.0, min(self.lro_timeout, timeout))
+        deadline = self._monotonic() + wait
+        while True:
+            self._sleep(self.poll_interval)
+            labels, _ = self._read()
+            if all(labels.get(k) == v for k, v in changed.items()):
+                return True
+            if self._monotonic() >= deadline:
+                raise PortError(f"labels of project {self.project}: not applied after "
+                                f"{wait:g} s")
+
+    def get_ks_level(self) -> str | None:
+        return self._labels(st.LABEL_KS_LEVEL)[0]
+
+    def set_ks_level(self, level: int, *, timeout: float | None = None) -> None:
+        self._update(lambda labels: {**labels, st.LABEL_KS_LEVEL: str(level)}, timeout)
+
+    def get_ks_labels(self) -> tuple[str | None, str | None]:
+        level, degraded = self._labels(st.LABEL_KS_LEVEL, st.LABEL_KS_DEGRADED)
+        return level, degraded
+
+    def set_degraded(self, level: int, since: str, *, timeout: float | None = None) -> None:
+        self._update(lambda labels: {**labels, st.LABEL_KS_LEVEL: str(level),
+                                     st.LABEL_KS_DEGRADED: since}, timeout)
+
+    def clear_degraded(self, since: str, *, timeout: float | None = None) -> None:
+        def change(labels: dict[str, str]) -> dict[str, str] | None:
+            if labels.get(st.LABEL_KS_DEGRADED) != since:
+                return None
+            del labels[st.LABEL_KS_DEGRADED]
+            return labels
+
+        self._update(change, timeout)
+
+    def get_hard_stop(self) -> str | None:
+        return self._labels(st.LABEL_HARD_STOP)[0]
+
+    def get_tripwire_labels(self) -> tuple[str | None, str | None]:
+        tripwire, fast = self._labels(st.LABEL_TRIPWIRE, st.LABEL_FAST_ALERTS)
+        return tripwire, fast
+
+    def get_graduate_labels(self) -> dict[str, str]:
+        return _graduate_labels(self.http.json("GET", self._url()))
+
 
 # ---------------------------------------------------------------------------------------------
 # Cloud Monitoring (v3): the traffic tripwire's reading
@@ -897,6 +1045,13 @@ TRAFFIC_FILTERS = {
                        ' AND resource.type = "cloud_run_revision"',
     "run_requests": 'metric.type = "run.googleapis.com/request_count"'
                     ' AND resource.type = "cloud_run_revision"',
+}
+# Read only for a graduated app: successful document operations of every Firestore database, the
+# series the official metrics list names for billing (`firestore.googleapis.com/Database`).
+FIRESTORE_FILTERS = {
+    "firestore_reads": 'metric.type = "firestore.googleapis.com/document/read_ops_count"',
+    "firestore_writes": 'metric.type = "firestore.googleapis.com/document/write_ops_count"',
+    "firestore_deletes": 'metric.type = "firestore.googleapis.com/document/delete_ops_count"',
 }
 MONITORING_TIMEOUT = (3.0, 10.0)  # (connect, read) seconds per query
 MONITORING_TRIES = 2
@@ -949,7 +1104,7 @@ class CloudMonitoring:
         return total
 
     def traffic(self, start: datetime, end: datetime, *,
-                timeout: float | None = None) -> TrafficSample:
+                timeout: float | None = None, firestore: bool = False) -> TrafficSample:
         if end - start < timedelta(minutes=1):
             raise PortError("a metric window must be at least 60 s")
         # Two tries of one query must fit `timeout`.
@@ -963,15 +1118,19 @@ class CloudMonitoring:
             key, metric_filter = item
             return key, self._sum(http, metric_filter, start, end)
 
+        filters = {**TRAFFIC_FILTERS, **(FIRESTORE_FILTERS if firestore else {})}
         # Every query has its own (connect, read) timeout, capped by `timeout`.
-        with ThreadPoolExecutor(max_workers=len(TRAFFIC_FILTERS)) as pool:
-            values = dict(pool.map(read, TRAFFIC_FILTERS.items()))
+        with ThreadPoolExecutor(max_workers=len(filters)) as pool:
+            values = dict(pool.map(read, filters.items()))
         return TrafficSample(
             hosting_bytes=int(values["hosting_bytes"]),
             run_internet_bytes=int(values["run_internet_bytes"]),
             run_vcpu_seconds=values["run_vcpu_seconds"],
             run_gib_seconds=values["run_gib_seconds"],
             run_requests=int(values["run_requests"]),
+            firestore_reads=int(values.get("firestore_reads", 0)),
+            firestore_writes=int(values.get("firestore_writes", 0)),
+            firestore_deletes=int(values.get("firestore_deletes", 0)),
         )
 
 
@@ -982,16 +1141,30 @@ class CloudMonitoring:
 
 @dataclass(frozen=True)
 class Identity:
-    """Who the kill switch is. `own_service` is the full name it excludes from enforcement:
-    a service with the same id in another region is NOT us and gets closed."""
+    """Who the kill switch is and which project it guards. `own_service` is the full name it
+    excludes from enforcement: a service with the same id in another region is NOT us and gets
+    closed. `target_project` is set only for the guard of a graduated app, which runs in another
+    project (`ZCD_TARGET_PROJECT`); otherwise the kill switch guards its own project."""
 
     project_id: str
     region: str
     service: str
+    target_project: str | None = None
 
     @property
     def own_service(self) -> str:
         return f"projects/{self.project_id}/locations/{self.region}/services/{self.service}"
+
+    @property
+    def target(self) -> str:
+        """The project every port acts on."""
+        return self.target_project or self.project_id
+
+    @property
+    def cross_project(self) -> bool:
+        """The guard of a graduated app: the target is another project, which has no kill
+        switch service of its own to carry the mirror labels."""
+        return self.target != self.project_id
 
 
 def metadata_fetcher(session: HttpSession | None = None, *, tries: int = 3,
@@ -1019,13 +1192,17 @@ def metadata_fetcher(session: HttpSession | None = None, *, tries: int = 3,
 
 
 def resolve_identity(env: Mapping[str, str], fetch: Callable[[str], str]) -> Identity:
-    """Project id and region from the metadata server, service id from `K_SERVICE`."""
+    """Project id and region from the metadata server, service id from `K_SERVICE`, the
+    guarded project from `ZCD_TARGET_PROJECT` (the own project when unset or empty)."""
     service = _checked(_SEGMENT_RE, env.get("K_SERVICE", ""), "K_SERVICE").group(0)
     project = _checked(_SEGMENT_RE, fetch("project/project-id"), "project id").group(0)
     # `projects/<number>/regions/<region>`
     region_raw = fetch("instance/region")
     region = _checked(_SEGMENT_RE, region_raw.rsplit("/", 1)[-1], "region").group(0)
-    return Identity(project, region, service)
+    target_raw = env.get(TARGET_PROJECT_ENV) or None
+    target = None if target_raw is None else \
+        _checked(_SEGMENT_RE, target_raw, TARGET_PROJECT_ENV).group(0)
+    return Identity(project, region, service, target)
 
 
 def authorized_session(pool_size: int = HTTP_POOL_SIZE) -> Any:
@@ -1035,6 +1212,11 @@ def authorized_session(pool_size: int = HTTP_POOL_SIZE) -> Any:
     from google.auth.transport.requests import AuthorizedSession
 
     credentials, _ = google.auth.default(scopes=list(SCOPES))
+    # Never `x-goog-user-project`: the runtime service account's calls count against the
+    # project of each resource (verified live, also for a guard acting on another project).
+    if getattr(credentials, "quota_project_id", None) and \
+            hasattr(credentials, "with_quota_project"):
+        credentials = credentials.with_quota_project(None)
     session = AuthorizedSession(credentials)
     session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8,
                                                             pool_maxsize=pool_size))
@@ -1044,17 +1226,23 @@ def authorized_session(pool_size: int = HTTP_POOL_SIZE) -> Any:
 def build_ports(identity: Identity, bucket: str, session: HttpSession, logger: Logger, *,
                 clock: Clock | None = None,
                 sleep: Callable[[float], None] = time.sleep) -> Ports:
-    """Every port over one shared `HttpClient`."""
+    """Every port over one shared `HttpClient`, all on the guarded project (`identity.target`).
+    The mirror is the own service's labels, or the target project's for a guard in another
+    project."""
     http = HttpClient(session, sleep=sleep)
-    run = CloudRun(http, identity.project_id, sleep=sleep, logger=logger)
+    target = identity.target
+    run = CloudRun(http, target, sleep=sleep, logger=logger)
+    mirror: LabelMirror | ProjectLabelMirror = \
+        ProjectLabelMirror(http, target, sleep=sleep) if identity.cross_project \
+        else LabelMirror(http, run, target, identity.own_service)
     return Ports(
         store=GcsStore(http, bucket),
         run=run,
-        hosting=FirebaseHosting(http, identity.project_id, logger=logger),
-        compute=ComputeEngine(http, identity.project_id, sleep=sleep, logger=logger),
-        billing=CloudBilling(http, identity.project_id),
-        mirror=LabelMirror(http, run, identity.project_id, identity.own_service),
+        hosting=FirebaseHosting(http, target, logger=logger),
+        compute=ComputeEngine(http, target, sleep=sleep, logger=logger),
+        billing=CloudBilling(http, target),
+        mirror=mirror,
         clock=clock if clock is not None else SystemClock(),
         logger=logger,
-        metrics=CloudMonitoring(session, identity.project_id, sleep=sleep),
+        metrics=CloudMonitoring(session, target, sleep=sleep),
     )

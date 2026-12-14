@@ -17,9 +17,9 @@ use zcd_core::changes::RepoFiles;
 use zcd_core::manifest::LABEL_PROJECT;
 use zcd_core::plan::{PLAN_TTL_SECS, Plan, PlanBody, PlanId, PlanStore};
 use zcd_core::ports::{
-    ArApi, AssetApi, BucketsApi, ComputeApi, FirestoreApi, HostingApi, IamApi, PortError,
-    ProjectId, ProjectState, ProjectsApi, RunApi, SchedulerApi, SecretsApi, ServiceUsageApi,
-    WorkloadIdentityApi,
+    ArApi, AssetApi, BucketsApi, CloudSqlApi, ComputeApi, FirestoreApi, HostingApi, IamApi,
+    PortError, ProjectId, ProjectState, ProjectsApi, RunApi, SchedulerApi, SecretsApi,
+    ServiceUsageApi, StateStore, WorkloadIdentityApi,
 };
 use zcd_core::reconcile::Pause;
 use zcd_core::reconcile::down::{
@@ -29,9 +29,9 @@ use zcd_core::reconcile::down::{
 use zcd_core::reconcile::init::{HOST_SHARED, LABEL_HOST};
 use zcd_core::store::DirRepo;
 use zcd_gcp::{
-    ArRest, AssetRest, ComputeRest, CredentialsEnv, FirestoreRest, GcpClient, HostingRest, IamRest,
-    NetworkPolicy, ProjectsRest, RunRest, SchedulerRest, SecretsRest, ServiceUsageRest,
-    StorageRest, TokenChain, WifRest,
+    ArRest, AssetRest, CloudSqlRest, ComputeRest, CredentialsEnv, FirestoreRest, GcpClient,
+    HostingRest, IamRest, NetworkPolicy, ProjectsRest, RunRest, SchedulerRest, SecretsRest,
+    ServiceUsageRest, StorageRest, TokenChain, WifRest,
 };
 
 use crate::commands::init::bootstrap_client;
@@ -52,6 +52,8 @@ pub struct DownApis {
     pub firestore: Arc<dyn FirestoreApi>,
     pub compute: Arc<dyn ComputeApi>,
     pub service_usage: Arc<dyn ServiceUsageApi>,
+    pub cloudsql: Arc<dyn CloudSqlApi>,
+    pub objects: Arc<dyn StateStore>,
     pub pause: Arc<dyn Pause>,
     /// zcd's config directory, where `zcd deploy --preview` saves the preview password; `None`
     /// leaves local files alone.
@@ -75,6 +77,8 @@ impl DownApis {
             firestore: &*self.firestore,
             compute: &*self.compute,
             service_usage: &*self.service_usage,
+            cloudsql: &*self.cloudsql,
+            objects: &*self.objects,
             pause: &*self.pause,
             repo,
         }
@@ -100,13 +104,15 @@ pub fn google_apis(network: NetworkPolicy, project: &ProjectId) -> Result<DownAp
         hosting: Arc::new(HostingRest::new(client.clone(), project.clone())),
         secrets: Arc::new(SecretsRest::new(client.clone())),
         iam: Arc::new(IamRest::new(client.clone())),
-        buckets: storage,
+        buckets: storage.clone(),
+        objects: storage,
         wif: Arc::new(WifRest::new(client.clone())),
         asset: Arc::new(AssetRest::new(client.clone())),
         scheduler: Arc::new(SchedulerRest::new(client.clone())),
         firestore: Arc::new(FirestoreRest::new(client.clone())),
         compute: Arc::new(ComputeRest::new(client.clone())?),
-        service_usage: Arc::new(ServiceUsageRest::new(client)),
+        service_usage: Arc::new(ServiceUsageRest::new(client.clone())),
+        cloudsql: Arc::new(CloudSqlRest::new(client)),
         pause: Arc::new(TokioPause),
         config_dir: crate::commands::deploy::config_dir(),
     })
@@ -456,6 +462,8 @@ mod tests {
                 image: Some(format!(
                     "europe-west1-docker.pkg.dev/{PROJECT}/zcd-apps/{name}:v1"
                 )),
+                sidecars: Vec::new(),
+                unexpected_containers: Vec::new(),
             });
         }
         block_on(run.add_iam_binding(
@@ -556,6 +564,8 @@ mod tests {
             firestore: Arc::new(zcd_testkit::FakeFirestore::new()),
             compute: Arc::new(zcd_testkit::FakeCompute::new()),
             service_usage: Arc::new(zcd_testkit::FakeServiceUsage::new()),
+            cloudsql: Arc::new(zcd_testkit::FakeCloudSql::new()),
+            objects: Arc::new(zcd_testkit::FakeStateStore::new()),
             pause: Arc::new(NoPause),
             config_dir: None,
         }

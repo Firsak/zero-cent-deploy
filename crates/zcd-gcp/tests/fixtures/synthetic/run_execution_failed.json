@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/locations/europe-west1/jobs/zcd-shop-restore/executions/zcd-shop-restore-x7k2p",
+    "job": "zcd-shop-restore",
+    "taskCount": 1,
+    "failedCount": 1,
+    "startTime": "2026-12-13T10:00:05Z",
+    "completionTime": "2026-12-13T10:00:40Z",
+    "conditions": [
+      {
+        "type": "Completed",
+        "state": "CONDITION_FAILED",
+        "executionReason": "NON_ZERO_EXIT_CODE",
+        "message": "Task zcd-shop-restore-x7k2p-task0 failed with message: The container exited with an error."
+      }
+    ]
+  }
+}

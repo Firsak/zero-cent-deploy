@@ -95,6 +95,36 @@ Dockerfile (zcd writes one when there is none and never overwrites yours).
 > Google's billing data lags hours behind the spend. 0 € is the goal and the budget is a cap you hear about
 > late, not a hard ceiling. See [Risks](docs/risks-and-limits.md#risks).
 
+## When an app outgrows 0 €
+
+`zcd graduate` moves one app into a Google Cloud project of its own that pays for a warm instance, more CPU
+or memory, or Cloud SQL, under a monthly **ceiling** you set in `[graduate]` of its `zcd.toml`. It runs in
+stages (`create`, `ci`, `data`, `switch`, `cleanup`), each one a plan you approve, and `zcd downgrade` moves
+the app back. The money, honestly:
+
+- **The ceiling can be passed by up to about 10 %.** Billing data reaches the budget 10–12 hours late
+  (verified live) and budget messages come about every 20 minutes, so zcd stops the app early, from a
+  forecast, but a moderate rise in spend can still slip through until the next message. Google's own spend
+  cap for Cloud Run needs a few minutes more to take effect; that tail is counted inside the ceiling.
+- **At the ceiling the app stops.** Google's spend cap answers every request of the paid project with
+  Google's own bare 503 page, until the next month or `zcd revive --lift-spend-cap`; zcd's kill switch
+  closes the app until `zcd revive`. With `on_ceiling = "alert"` nothing stops and only e-mails warn you.
+- **Neon is outside the ceiling.** A paid Neon plan is billed by Neon and set in the Neon console by hand.
+- **Prices are list prices in your billing account's currency**, from Google's price catalog, without the
+  free tier or discounts. One warm instance (1 vCPU, 512 MiB) is about 9 € a month in europe-west1.
+- **Use a second billing account.** The free tier is per account: a warm instance uses most of it, and your
+  zero-cost projects would start paying and be closed by their kill switch. `--share-billing-account`
+  accepts exactly that.
+- **While the data moves, writes pause** for minutes (Firestore 7–10 minutes each way): reads work, saving
+  shows a maintenance page, and the app gets `ZCD_MAINTENANCE=1` to show a banner. The database's read-only
+  mode stops ordinary app code, not a deliberate bypass: tables created during the window, Postgres large
+  objects and code that drops zcd's triggers are not covered.
+- **The redirect from the old address becomes permanent (301) on your own domain at `cleanup`**, and
+  browsers keep a 301 forever. A new domain may show certificate errors for about 30 minutes. Telling
+  Google Search Console about the move is up to you.
+
+See [Growing past 0 €](docs/graduate.md).
+
 ## Install
 
 ### Prerequisites
@@ -357,6 +387,7 @@ described in [SECURITY.md](SECURITY.md).
 | [Kill switch and traffic tripwire](docs/kill-switch.md) | What closes the project, when, and how to revive it |
 | [Risks and known limits](docs/risks-and-limits.md) | Where zcd can cost you money or fall short |
 | [Removing things, and seeing the cost](docs/removing-and-cost.md) | `zcd down`, the dashboard and the bill |
+| [Growing past 0 €](docs/graduate.md) | `zcd graduate` and `zcd downgrade`: a paid project under a monthly ceiling, and back |
 | [Threat model](docs/security/threat-model.md) and [SECURITY.md](SECURITY.md) | How money or access can be lost, and how to report a vulnerability |
 | **When something goes wrong, and beyond** | |
 | [Troubleshooting](docs/troubleshooting.md) | Common errors and exit codes |

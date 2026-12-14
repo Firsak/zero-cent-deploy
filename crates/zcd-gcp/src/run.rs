@@ -5,8 +5,15 @@
 //! * template patches use `updateMask=template,scaling[,traffic]` and the body never contains
 //!   `ingress`, so a concurrent kill-switch ingress patch survives a deploy (the etag in the body
 //!   is not enforced by Cloud Run, only the mask protects ingress). `scaling` is the
-//!   service-level scaling, set back to automatic with no instance kept on every deploy (its
-//!   maximum read first and sent back): instances it keeps are billed whatever the template says;
+//!   service-level scaling, set to automatic with no instance kept on every deploy, or with the
+//!   minimum a paid app keeps (its maximum read first and sent back): instances it keeps are
+//!   billed whatever the template says;
+//! * the app is `containers[0]`; with sidecars (the maintenance filter) it is named `app`, has no
+//!   `ports`, an explicit `PORT` and a TCP startup probe, and the sidecar with a port takes the
+//!   requests after it (`dependsOn`). Every container is request-billed (`cpuIdle: true`).
+//!   Without sidecars the template is written exactly as before (one unnamed container).
+//!   Reads find the app by name: the only container not named `zcd-maintenance` (old revisions
+//!   name none); any other container is reported as unexpected;
 //! * service-level scaling alone changes through `updateMask=scaling` ([`RunApi::set_scaling`]);
 //!   no new revision;
 //! * `updateMask=labels` replaces the whole map, so callers merge first
@@ -26,9 +33,10 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use zcd_core::ports::{
-    EnvValue, EnvVar, Ingress, Labels, NewService, PortError, Principal, ProjectId, Revision,
-    RevisionName, RevisionReadiness, RevisionTemplate, RunApi, SecretName, Service, ServiceName,
-    ServiceScaling, TemplateSummary, TrafficRevision, TrafficStatus, TrafficTarget,
+    APP_CONTAINER, ContainerRoles, EnvValue, EnvVar, Ingress, Labels, NewService, PortError,
+    Principal, ProjectId, Revision, RevisionName, RevisionReadiness, RevisionTemplate, RunApi,
+    SecretName, Service, ServiceName, ServiceScaling, ServiceScalingWrite, Sidecar,
+    TemplateSummary, TrafficRevision, TrafficStatus, TrafficTarget, VpcEgress,
 };
 
 use crate::http::{GcpClient, api_url, path_segment};
@@ -40,6 +48,9 @@ use crate::wire::{duration_from_wire, duration_to_wire, timestamp_from_wire, uns
 const MAX_CONCURRENCY: u32 = 1000;
 /// Longest request timeout Cloud Run accepts.
 const MAX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Volume of the Cloud SQL connector and where the app's container sees its sockets.
+const CLOUDSQL_VOLUME: &str = "cloudsql";
+const CLOUDSQL_MOUNT: &str = "/cloudsql";
 
 /// How often an IAM read-modify-write is retried after a concurrent policy change (409 ABORTED).
 const IAM_ATTEMPTS: u32 = 3;
@@ -181,25 +192,38 @@ impl RunApi for RunRest {
         name: &ServiceName,
         template: &RevisionTemplate,
         traffic: &[TrafficTarget],
+        scaling: ServiceScalingWrite,
     ) -> Result<Service, PortError> {
         // Never `ingress` here: a kill switch may have closed the service mid-deploy.
-        // Service-level scaling back to automatic, no instance kept: zcd.toml only sets the
-        // template's scaling, and instances kept at the service level are billed around the clock.
+        // Service-level scaling automatic, no instance kept unless `scaling` asks for some (a
+        // paid app's minimum): instances kept at the service level are billed around the clock.
         // An empty traffic list keeps the current split instead of sending `traffic: []`, which
         // Cloud Run would read as "100% to the latest revision" and expose an untested candidate.
         // The template is checked before any request. The service-level maximum the service has
         // is sent back, not wiped: Google gives every service one (`maxInstanceCount: 20`,
         // verified live), and it caps a traffic spike.
         let wire_template = template_to_wire(template)?;
+        let min_instances = template.kept_instances(scaling)?;
         let max_instances = self
             .get_service(name)
             .await?
             .and_then(|service| service.scaling.max_instances);
+        if let Some(max) = max_instances
+            && max < min_instances
+        {
+            return Err(PortError::InvalidArgument {
+                message: format!(
+                    "{min_instances} kept instances exceed the service-level maximum {max} of {}",
+                    name.service
+                ),
+            });
+        }
         let mut body = Map::new();
         body.insert("template".into(), wire_template);
         body.insert(
             "scaling".into(),
             scaling_to_wire(&ServiceScaling {
+                min_instances,
                 max_instances,
                 ..ServiceScaling::default()
             }),
@@ -428,8 +452,10 @@ fn revision_from_wire(service: &ServiceName, wire: WireRevision) -> Result<Revis
         }
         _ => RevisionReadiness::Pending,
     };
-    let mut containers = wire.containers.into_iter();
-    let first = containers.next();
+    let roles = ContainerRoles::of(wire.containers.iter().map(|c| c.name.as_deref()));
+    let first = roles
+        .app
+        .and_then(|index| wire.containers.into_iter().nth(index));
     let env = match &first {
         Some(container) => container
             .env
@@ -439,6 +465,8 @@ fn revision_from_wire(service: &ServiceName, wire: WireRevision) -> Result<Revis
         None => Vec::new(),
     };
     Ok(Revision {
+        sidecars: roles.sidecars,
+        unexpected_containers: roles.unexpected,
         name: RevisionName {
             service: service.clone(),
             revision,
@@ -477,6 +505,38 @@ struct WireSummaryTemplate {
     service_account: Option<String>,
     #[serde(default)]
     containers: Vec<WireSummaryContainer>,
+    #[serde(default)]
+    volumes: Vec<WireSummaryVolume>,
+    #[serde(default)]
+    vpc_access: Option<WireVpcAccess>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSummaryVolume {
+    #[serde(default)]
+    cloud_sql_instance: Option<WireCloudSqlInstance>,
+}
+
+#[derive(Deserialize)]
+struct WireCloudSqlInstance {
+    #[serde(default)]
+    instances: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireVpcAccess {
+    #[serde(default)]
+    network_interfaces: Vec<WireNetworkInterface>,
+}
+
+#[derive(Deserialize)]
+struct WireNetworkInterface {
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    subnetwork: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +551,8 @@ struct WireScaling {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireSummaryContainer {
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     image: Option<String>,
     #[serde(default)]
@@ -542,7 +604,38 @@ fn parse_template_summary(name: &ServiceName, raw: Value) -> Result<TemplateSumm
     let Some(template) = wire.template else {
         return Ok(TemplateSummary::default());
     };
-    let container = template.containers.into_iter().next();
+    let roles = ContainerRoles::of(template.containers.iter().map(|c| c.name.as_deref()));
+    // Discovery document, `ResourceRequirements.cpuIdle`: "true by default. However, if
+    // ResourceRequirements is set, the caller must explicitly set this field to true to preserve
+    // the default behavior." Resources without `cpuIdle` therefore mean CPU always allocated.
+    // Folded over every container: one that keeps CPU allocated bills the whole instance.
+    let cpu_idle = template
+        .containers
+        .iter()
+        .filter_map(|container| container.resources.as_ref())
+        .map(|resources| resources.cpu_idle.unwrap_or(false))
+        .reduce(|all, idle| all && idle);
+    // The Cloud SQL connector and Direct VPC egress, as the adapter writes them: a template
+    // rebuilt from this summary keeps the app's way to its database.
+    let cloudsql_instances = template
+        .volumes
+        .iter()
+        .filter_map(|volume| volume.cloud_sql_instance.as_ref())
+        .flat_map(|sql| sql.instances.iter().cloned())
+        .collect();
+    let vpc_egress = template
+        .vpc_access
+        .as_ref()
+        .and_then(|vpc| vpc.network_interfaces.first())
+        .and_then(|interface| {
+            Some(VpcEgress {
+                network: interface.network.clone().filter(|n| !n.is_empty())?,
+                subnetwork: interface.subnetwork.clone().filter(|n| !n.is_empty())?,
+            })
+        });
+    let container = roles
+        .app
+        .and_then(|index| template.containers.into_iter().nth(index));
     let env = match &container {
         Some(container) => container
             .env
@@ -556,13 +649,6 @@ fn parse_template_summary(name: &ServiceName, raw: Value) -> Result<TemplateSumm
         .and_then(|container| container.resources.as_ref())
         .map(|resources| resources.limits.clone())
         .unwrap_or_default();
-    // Discovery document, `ResourceRequirements.cpuIdle`: "true by default. However, if
-    // ResourceRequirements is set, the caller must explicitly set this field to true to preserve
-    // the default behavior." Resources without `cpuIdle` therefore mean CPU always allocated.
-    let cpu_idle = container
-        .as_ref()
-        .and_then(|container| container.resources.as_ref())
-        .map(|resources| resources.cpu_idle.unwrap_or(false));
     let limit = |key: &str| limits.get(key).filter(|value| !value.is_empty()).cloned();
     Ok(TemplateSummary {
         memory: limit("memory"),
@@ -592,6 +678,10 @@ fn parse_template_summary(name: &ServiceName, raw: Value) -> Result<TemplateSumm
             .service_account
             .filter(|account| !account.is_empty()),
         env,
+        vpc_egress,
+        cloudsql_instances,
+        sidecars: roles.sidecars,
+        unexpected_containers: roles.unexpected,
     })
 }
 
@@ -701,7 +791,7 @@ struct WireServiceScaling {
     manual_instance_count: Option<u32>,
 }
 
-/// The part of `Service.template` the domain reads: the containers' images.
+/// The part of `Service.template` the domain reads: the containers' names and images.
 #[derive(Deserialize)]
 struct WireTemplate {
     #[serde(default)]
@@ -710,6 +800,8 @@ struct WireTemplate {
 
 #[derive(Deserialize)]
 struct WireContainer {
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     image: Option<String>,
     #[serde(default)]
@@ -745,6 +837,14 @@ fn parse_service(raw: Value) -> Result<Service, PortError> {
         .into_iter()
         .map(|status| traffic_status_from_wire(&wire.name, status))
         .collect::<Result<_, _>>()?;
+    let containers = wire
+        .template
+        .map(|template| template.containers)
+        .unwrap_or_default();
+    let roles = ContainerRoles::of(containers.iter().map(|c| c.name.as_deref()));
+    let app = roles
+        .app
+        .and_then(|index| containers.into_iter().nth(index));
     Ok(Service {
         name,
         ingress,
@@ -757,11 +857,11 @@ fn parse_service(raw: Value) -> Result<Service, PortError> {
             .filter(|revision| !revision.is_empty())
             .map(|revision| short_revision(&revision).to_owned()),
         traffic,
-        image: wire
-            .template
-            .and_then(|template| template.containers.into_iter().next())
+        image: app
             .and_then(|container| container.image)
             .filter(|image| !image.is_empty()),
+        sidecars: roles.sidecars,
+        unexpected_containers: roles.unexpected,
         scaling: wire.scaling.map(scaling_from_wire).unwrap_or_default(),
     })
 }
@@ -888,19 +988,8 @@ fn traffic_status_from_wire(
 // Domain → wire
 // ---------------------------------------------------------------------------------------------
 
-fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
-    labels::validate(&template.labels)?;
-    if template.max_instances < template.min_instances {
-        return Err(PortError::InvalidArgument {
-            message: format!(
-                "max_instances {} is below min_instances {}",
-                template.max_instances, template.min_instances
-            ),
-        });
-    }
-    let env = template
-        .env
-        .iter()
+pub(crate) fn env_to_wire(env: &[EnvVar]) -> Vec<Value> {
+    env.iter()
         .map(|var| match &var.value {
             EnvValue::Literal(value) => json!({ "name": var.name, "value": value }),
             EnvValue::Secret { secret, version } => json!({
@@ -922,19 +1011,126 @@ fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
                 }},
             }),
         })
-        .collect::<Vec<_>>();
-    let container = json!({
-        "image": template.image,
-        "ports": [{ "containerPort": template.port }],
-        "resources": {
-            "limits": { "cpu": template.cpu.to_string(), "memory": template.memory },
+        .collect()
+}
+
+/// Cloud Run's documented default startup probe of the ingress container (TCP on its port,
+/// 240 s timeout and period, one failure), written out for the app once a sidecar takes the
+/// requests: a non-ingress container gets no probe by default.
+fn app_startup_probe(port: u16) -> Value {
+    json!({
+        "tcpSocket": { "port": port },
+        "timeoutSeconds": 240,
+        "periodSeconds": 240,
+        "failureThreshold": 1,
+    })
+}
+
+fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
+    labels::validate(&template.labels)?;
+    if template.max_instances < template.min_instances {
+        return Err(PortError::InvalidArgument {
+            message: format!(
+                "max_instances {} is below min_instances {}",
+                template.max_instances, template.min_instances
+            ),
+        });
+    }
+    template.check_sidecars()?;
+    let resources = |cpu: String, memory: &str| {
+        json!({
+            "limits": { "cpu": cpu, "memory": memory },
             // Once `resources` is set, Cloud Run v2 no longer defaults to request-based CPU
             // allocation: without an explicit `cpuIdle: true` the revision would be billed for
-            // CPU all the time it runs, which breaks the zero-cost model.
+            // CPU all the time it runs, which breaks the zero-cost model. Every container.
             "cpuIdle": true,
-        },
-        "env": env,
-    });
+        })
+    };
+    let containers = if template.sidecars.is_empty() {
+        json!([{
+            "image": template.image,
+            "ports": [{ "containerPort": template.port }],
+            "resources": resources(template.cpu.to_string(), &template.memory),
+            "env": env_to_wire(&template.env),
+        }])
+    } else {
+        // The app stays `containers[0]` but no longer takes requests: no `ports`, its port
+        // given explicitly, and a startup probe the sidecars wait for (verified live).
+        let mut containers = vec![json!({
+            "name": APP_CONTAINER,
+            "image": template.image,
+            "resources": resources(template.cpu.to_string(), &template.memory),
+            "env": env_to_wire(&template.app_env()),
+            "startupProbe": app_startup_probe(template.port),
+        })];
+        for sidecar in &template.sidecars {
+            let mut container = Map::new();
+            container.insert("name".into(), json!(sidecar.name));
+            container.insert("image".into(), json!(sidecar.image));
+            if let Some(port) = sidecar.port {
+                container.insert("ports".into(), json!([{ "containerPort": port }]));
+            }
+            container.insert(
+                "resources".into(),
+                resources(sidecar.cpu.clone(), &sidecar.memory),
+            );
+            container.insert("env".into(), json!(env_to_wire(&sidecar.env)));
+            if sidecar.depends_on_app {
+                container.insert("dependsOn".into(), json!([APP_CONTAINER]));
+            }
+            if let Some(volume) = &sidecar.secret_volume {
+                container.insert(
+                    "volumeMounts".into(),
+                    json!([{ "name": volume_name(sidecar), "mountPath": volume.mount_dir }]),
+                );
+            }
+            containers.push(Value::Object(container));
+        }
+        Value::Array(containers)
+    };
+    let mut containers = containers;
+    if !template.cloudsql_instances.is_empty()
+        && let Some(app) = containers.get_mut(0).and_then(Value::as_object_mut)
+    {
+        // Only the app talks to the database: the connector's sockets go into its container.
+        app.insert(
+            "volumeMounts".into(),
+            json!([{ "name": CLOUDSQL_VOLUME, "mountPath": CLOUDSQL_MOUNT }]),
+        );
+    }
+    let mut volumes: Vec<Value> = template
+        .sidecars
+        .iter()
+        .filter_map(|sidecar| {
+            let volume = sidecar.secret_volume.as_ref()?;
+            Some(json!({
+                "name": volume_name(sidecar),
+                "secret": {
+                    "secret": format!(
+                        "projects/{}/secrets/{}",
+                        volume.secret.project, volume.secret.secret
+                    ),
+                    "items": [{ "path": volume.file, "version": volume.version }],
+                },
+            }))
+        })
+        .collect();
+    if !template.cloudsql_instances.is_empty() {
+        for connection in &template.cloudsql_instances {
+            if connection.split(':').count() != 3 || connection.split(':').any(str::is_empty) {
+                return Err(PortError::InvalidArgument {
+                    message: format!(
+                        "`{connection}` is not a Cloud SQL connection name \
+                         (<project>:<region>:<instance>)"
+                    ),
+                });
+            }
+        }
+        volumes.push(json!({
+            "name": CLOUDSQL_VOLUME,
+            "cloudSqlInstance": { "instances": template.cloudsql_instances },
+        }));
+    }
     let mut wire = Map::new();
     if let Some(revision) = &template.revision {
         wire.insert("revision".into(), json!(revision));
@@ -964,7 +1160,10 @@ fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
             "maxInstanceCount": template.max_instances,
         }),
     );
-    wire.insert("containers".into(), json!([container]));
+    wire.insert("containers".into(), containers);
+    if !volumes.is_empty() {
+        wire.insert("volumes".into(), Value::Array(volumes));
+    }
     if let Some(vpc) = &template.vpc_egress {
         // Direct VPC egress: one interface in the subnet, only private ranges go through it
         // (everything else leaves as before), so no Cloud NAT is ever needed. No network tags:
@@ -982,6 +1181,11 @@ fn template_to_wire(template: &RevisionTemplate) -> Result<Value, PortError> {
         );
     }
     Ok(Value::Object(wire))
+}
+
+/// Revision volume of a sidecar's secret file (volume names are per revision).
+fn volume_name(sidecar: &Sidecar) -> String {
+    format!("{}-secret", sidecar.name)
 }
 
 fn traffic_to_wire(traffic: &[TrafficTarget]) -> Result<Value, PortError> {
@@ -1127,6 +1331,8 @@ mod tests {
             ],
             labels: [("zcd-commit".to_owned(), "abc123".to_owned())].into(),
             vpc_egress: None,
+            cloudsql_instances: Vec::new(),
+            sidecars: Vec::new(),
         }
     }
 
@@ -1146,6 +1352,56 @@ mod tests {
         assert!(wire.get("ingress").is_none());
         assert!(wire.get("maxInstanceRequestConcurrency").is_none());
         assert!(wire.get("timeout").is_none());
+        assert!(wire.get("volumes").is_none());
+        assert!(container.get("volumeMounts").is_none());
+    }
+
+    #[test]
+    fn the_cloud_sql_connector_mounts_into_the_app_container_only() {
+        let mut sql = template();
+        sql.cloudsql_instances = vec!["zcd-shop-9b8c7d:europe-west1:zcd-shop".into()];
+        let wire = template_to_wire(&sql).expect("valid template");
+        assert_eq!(
+            wire["volumes"],
+            json!([{
+                "name": "cloudsql",
+                "cloudSqlInstance": { "instances": ["zcd-shop-9b8c7d:europe-west1:zcd-shop"] },
+            }])
+        );
+        assert_eq!(
+            wire["containers"][0]["volumeMounts"],
+            json!([{ "name": "cloudsql", "mountPath": "/cloudsql" }])
+        );
+        sql.cloudsql_instances = vec!["zcd-shop".into()];
+        assert!(matches!(
+            template_to_wire(&sql),
+            Err(PortError::InvalidArgument { .. })
+        ));
+    }
+
+    #[test]
+    fn the_summary_keeps_the_connector_and_the_vpc_egress_the_adapter_wrote() {
+        let mut written = template();
+        written.cloudsql_instances = vec!["zcd-shop-9b8c7d:europe-west1:zcd-shop".into()];
+        written.vpc_egress = Some(VpcEgress {
+            network: "zcd-net".into(),
+            subnetwork: "zcd-subnet".into(),
+        });
+        let wire = template_to_wire(&written).expect("valid template");
+        let name = ServiceName {
+            project: ProjectId::parse("zcd-shop-9b8c7d").expect("project"),
+            region: "europe-west1".into(),
+            service: "shop".into(),
+        };
+        let summary = parse_template_summary(&name, json!({ "template": wire })).expect("summary");
+        assert_eq!(summary.cloudsql_instances, written.cloudsql_instances);
+        assert_eq!(summary.vpc_egress, written.vpc_egress);
+        let plain = parse_template_summary(
+            &name,
+            json!({ "template": template_to_wire(&template()).expect("valid") }),
+        )
+        .expect("summary");
+        assert!(plain.cloudsql_instances.is_empty() && plain.vpc_egress.is_none());
     }
 
     #[test]

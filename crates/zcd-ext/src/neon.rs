@@ -13,12 +13,18 @@
 //!   owner is the role) and `GET projects/{id}/connection_uri?branch_id=&database_name=
 //!   &role_name=&pooled=false`. The connection string goes straight into a [`SecretValue`]: a
 //!   failed decode of that answer reports no detail of it.
+//! * [`NeonApi::spending_limit`]: `GET projects/{id}` for its `org_id`, then `GET
+//!   organizations/{org_id}/billing/spending_limit`. Neon serves that only on the paid plans
+//!   (Launch, Scale) and answers 422 on the others, so 200 is [`NeonPlan::Paid`] and 422 is
+//!   [`NeonPlan::Free`]. The threshold itself is ignored: it only sends e-mails, and the plan
+//!   is changed in the Neon console, not through the API.
 //!
 //! Assumed (Neon API reference, not exercised live): the shapes `{projects[], pagination{cursor}}`,
 //! `{branches[]}`, `{databases[{name, owner_name}]}` and `{uri}`, the `limit` maximum of 400, the
 //! branch flag `default` (older answers call it `primary`), that a key of a personal account
-//! lists its own projects without `org_id`, and that `connection_uri` hands out the role's
-//! current password without resetting it.
+//! lists its own projects without `org_id`, that `connection_uri` hands out the role's
+//! current password without resetting it, and that every project answers its `org_id` (a
+//! project without one is reported as unsupported rather than guessed free or paid).
 
 use std::fmt;
 use std::time::Duration;
@@ -28,7 +34,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use zcd_core::ports::{NeonApi, NeonBranch, NeonProject, PortError, SecretValue};
+use zcd_core::ports::{NeonApi, NeonBranch, NeonPlan, NeonProject, PortError, SecretValue};
 use zcd_gcp::http::{Failure, is_retryable, parse_retry_after, without_token};
 use zcd_gcp::{NetworkPolicy, RetryPolicy};
 
@@ -176,6 +182,18 @@ impl NeonRest {
 
     /// One GET with retries: the body of a 2xx answer; a non-2xx answer is a typed error.
     async fn get_bytes(&self, url: Url, what: &str) -> Result<Vec<u8>, PortError> {
+        // Without a tolerated status every answer is a body or an error.
+        Ok(self.fetch(url, what, None).await?.unwrap_or_default())
+    }
+
+    /// One GET with retries: the body of a 2xx answer, `None` for the `tolerated` status, a
+    /// typed error for any other non-2xx answer.
+    async fn fetch(
+        &self,
+        url: Url,
+        what: &str,
+        tolerated: Option<StatusCode>,
+    ) -> Result<Option<Vec<u8>>, PortError> {
         // Offline refusal first: no header is built, no DNS lookup, no socket.
         self.network.check(&url)?;
         let auth = self.key.header()?;
@@ -193,6 +211,9 @@ impl NeonRest {
                     let retry_after = parse_retry_after(response.headers());
                     let transient = is_retryable(&Method::GET, Failure::Status(status));
                     if !transient || attempt >= max_attempts {
+                        if tolerated == Some(status) {
+                            return Ok(None);
+                        }
                         if !status.is_success() {
                             return Err(refused(status, what));
                         }
@@ -207,7 +228,9 @@ impl NeonRest {
                                 })?;
                         // An answer that echoes the key is redacted before a decode error or
                         // a name from it can quote the key.
-                        return Ok(without_token(&bytes, self.key.0.as_bytes()).into_owned());
+                        return Ok(Some(
+                            without_token(&bytes, self.key.0.as_bytes()).into_owned(),
+                        ));
                     }
                     retry_after
                 }
@@ -329,6 +352,17 @@ struct DatabasesPage {
 struct WireDatabase {
     name: String,
     owner_name: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectAnswer {
+    project: WireProjectOrg,
+}
+
+#[derive(Deserialize)]
+struct WireProjectOrg {
+    #[serde(default)]
+    org_id: Option<String>,
 }
 
 /// `Debug` is not derived: the value holds a password.
@@ -462,6 +496,44 @@ impl NeonApi for NeonRest {
         let what = format!("the connection string of Neon project {project}, branch {branch}");
         let bytes = self.get_bytes(url, &what).await?;
         uri_of(bytes, &what)
+    }
+
+    async fn spending_limit(&self, project_id: &str) -> Result<NeonPlan, PortError> {
+        let project = project_segment(project_id)?;
+        let url = self.url(&format!("projects/{project}"))?;
+        let answer: ProjectAnswer = self.get(url, &format!("Neon project {project}")).await?;
+        let org = answer
+            .project
+            .org_id
+            .filter(|org| !org.is_empty())
+            .ok_or_else(|| PortError::Unsupported {
+                message: format!(
+                    "Neon project {project} belongs to no organization, so zcd cannot read its \
+                     plan; check it in the Neon console"
+                ),
+            })?;
+        let org = id_segment("organization", &org)?;
+        let url = self.url(&format!("organizations/{org}/billing/spending_limit"))?;
+        let what = format!("the spending limit of Neon organization {org}");
+        match self
+            .fetch(url, &what, Some(StatusCode::UNPROCESSABLE_ENTITY))
+            .await?
+        {
+            // A paid plan answers `{"spending_limit_cents": <n or null>}`; anything else
+            // (a proxy page) is not taken as proof of a paid plan.
+            Some(bytes) => {
+                let answer: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                if answer.get("spending_limit_cents").is_some() {
+                    Ok(NeonPlan::Paid)
+                } else {
+                    Err(PortError::Unsupported {
+                        message: format!("cannot decode Neon's answer for {what}"),
+                    })
+                }
+            }
+            None => Ok(NeonPlan::Free),
+        }
     }
 }
 

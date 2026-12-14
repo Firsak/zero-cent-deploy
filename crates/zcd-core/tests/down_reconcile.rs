@@ -244,6 +244,8 @@ struct World {
     firestore: zcd_testkit::FakeFirestore,
     compute: zcd_testkit::FakeCompute,
     service_usage: zcd_testkit::FakeServiceUsage,
+    cloudsql: zcd_testkit::FakeCloudSql,
+    objects: zcd_testkit::FakeStateStore,
     pause: RecordingPause,
     repo: MemoryRepo,
 }
@@ -264,6 +266,8 @@ impl World {
             firestore: &self.firestore,
             compute: &self.compute,
             service_usage: &self.service_usage,
+            cloudsql: &self.cloudsql,
+            objects: &self.objects,
             pause: &self.pause,
             repo: Some(&self.repo),
         }
@@ -290,6 +294,8 @@ impl World {
             scaling: Default::default(),
             traffic: Vec::new(),
             image: Some(image.into()),
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         });
         for member in ci {
             block_on(self.run.add_iam_binding(
@@ -427,6 +433,7 @@ fn world() -> World {
             labels: Labels::new(),
             retention: None,
             default_event_based_hold: false,
+            project_number: None,
         },
     );
     let world = World {
@@ -443,6 +450,8 @@ fn world() -> World {
         firestore: zcd_testkit::FakeFirestore::new(),
         compute: zcd_testkit::FakeCompute::new(),
         service_usage: zcd_testkit::FakeServiceUsage::new(),
+        cloudsql: zcd_testkit::FakeCloudSql::new(),
+        objects: zcd_testkit::FakeStateStore::new(),
         pause: RecordingPause::new(),
         repo: MemoryRepo::new("/work/blog")
             .with_file(
@@ -640,6 +649,9 @@ fn summary(change: &DownChange) -> String {
         }
         DownChange::DeleteSubnet { subnet, .. } => format!("subnet {subnet}"),
         DownChange::DeleteNetwork { network } => format!("network {network}"),
+        DownChange::ExportCloudSql { instance } => format!("export {instance}"),
+        DownChange::UnprotectCloudSql { instance } => format!("unprotect {instance}"),
+        DownChange::DeleteCloudSql { instance } => format!("sql {instance}"),
     }
 }
 
@@ -1891,6 +1903,8 @@ impl World {
                 "{US}-docker.pkg.dev/{PROJECT}/zcd-system/killswitch@sha256:{}",
                 "4f".repeat(32)
             )),
+            sidecars: Vec::new(),
+            unexpected_containers: Vec::new(),
         });
         for account_id in [schedule::SA_DISPATCH, schedule::SA_SCHEDULER] {
             let name = schedule::account(&project(), account_id);
@@ -2590,6 +2604,78 @@ fn down_with_delete_data_deletes_the_database_after_the_services() {
 
     block_on(apply_down(world.ports(), &store, &id, None, at(T0 + 30))).expect("verified");
     assert_eq!(world.firestore.database(&project(), "(default)"), None);
+}
+
+/// `--delete-data` in the middle of a move between projects (`zcd graduate`) would delete data
+/// the move may still need: refused while a service of the app is in maintenance mode or marked
+/// as moved, or while a move of the app is recorded with steps done and not cleaned up. A move
+/// taken back (nothing done any more) or cleaned up does not stop it.
+#[test]
+fn delete_data_is_refused_in_the_middle_of_a_move() {
+    use zcd_core::reconcile::graduate::progress::{
+        Progress, StepId, progress_location, stage_done_id,
+    };
+    use zcd_core::reconcile::graduate::{BillingMode, Direction, Stage};
+    let wipe = DownRequest {
+        delete_data: true,
+        ..request()
+    };
+    for label in ["zcd-maintenance", "zcd-graduated-to"] {
+        let world = world();
+        with_firestore(&world, false);
+        let blog = block_on(RunApi::list_services(&world.run, &project()))
+            .expect("services")
+            .into_iter()
+            .find(|service| service.name.service == "blog")
+            .expect("blog");
+        let mut labels = blog.labels.clone();
+        labels.insert(label.into(), "on".into());
+        block_on(RunApi::set_labels(&world.run, &blog.name, &labels)).expect("label");
+        let store = MemoryPlanStore::new();
+        let err = block_on(plan_down(world.ports(), &wipe, &store, at(T0))).expect_err(label);
+        assert!(err.to_string().contains("middle of a move"), "{err}");
+        assert!(store.is_empty());
+        // Without --delete-data the app can still go.
+        assert!(block_on(plan_down(world.ports(), &request(), &store, at(T0))).is_ok());
+    }
+    let progress = |steps: &[StepId]| {
+        let mut progress = Progress::start(
+            "blog",
+            Direction::Down,
+            ProjectId::parse("zcd-blog-1a2b3c").expect("project"),
+            project(),
+            BillingMode::Own,
+            zcd_core::ks_state::Timestamp::parse("2026-12-13T09:00:00Z").expect("time"),
+        );
+        for step in steps {
+            progress.mark_done(step.clone());
+        }
+        progress
+    };
+    for (steps, refused) in [
+        (vec![stage_done_id(Stage::Create)], true),
+        (Vec::new(), false),
+        (
+            vec![stage_done_id(Stage::Create), stage_done_id(Stage::Cleanup)],
+            false,
+        ),
+    ] {
+        let world = world();
+        with_firestore(&world, false);
+        world.objects.put(
+            &progress_location(ProjectNumber(NUMBER)),
+            &serde_json::to_vec(&progress(&steps)).expect("json"),
+        );
+        let store = MemoryPlanStore::new();
+        let planned = block_on(plan_down(world.ports(), &wipe, &store, at(T0)));
+        assert_eq!(planned.is_err(), refused, "{steps:?}: {planned:?}");
+        // A downgrade under way is taken back by `zcd downgrade --abort`, not graduate's.
+        if let Err(err) = planned {
+            let text = err.to_string();
+            assert!(text.contains("`zcd downgrade blog --abort`"), "{text}");
+            assert!(!text.contains("zcd graduate"), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -3646,6 +3732,8 @@ fn an_app_without_postgres_reads_little_of_compute_engine() {
     let world = World {
         service_usage: zcd_testkit::FakeServiceUsage::new()
             .with_enabled(&project(), &[zcd_core::reconcile::postgres::COMPUTE_API]),
+        cloudsql: zcd_testkit::FakeCloudSql::new(),
+        objects: zcd_testkit::FakeStateStore::new(),
         ..self::world()
     };
     let (spec, _, _) =
@@ -3768,4 +3856,134 @@ fn delete_data_is_refused_for_a_disk_without_zcds_labels_or_attached_elsewhere()
         "{err}"
     );
     assert!(shared.compute.mutations().is_empty());
+}
+
+/// A Cloud SQL instance of the app in its paid project (as `zcd graduate` creates it).
+fn sql_instance() -> zcd_core::ports::SqlInstance {
+    use zcd_core::ports::{SqlDiskKind, SqlInstance, SqlInstanceState};
+    let name = zcd_core::reconcile::graduate::create::sql_instance_name(&project(), "blog");
+    SqlInstance {
+        connection_name: format!("{}:{EU}:{}", project(), name.instance),
+        name,
+        state: SqlInstanceState::Runnable,
+        database_version: "POSTGRES_17".into(),
+        tier: "db-f1-micro".into(),
+        disk_kind: SqlDiskKind::Hdd,
+        disk_gb: 10,
+        disk_used_bytes: None,
+        service_account_email: "p1-abc@gcp-sa-cloud-sql.iam.gserviceaccount.com".into(),
+        deletion_protection: true,
+        backups: true,
+        storage_auto_resize: false,
+    }
+}
+
+/// `world()` as the app's paid project (label `zcd-graduate`).
+fn paid_world(cloudsql: zcd_testkit::FakeCloudSql) -> World {
+    use zcd_core::ports::ProjectsApi;
+    let world = World {
+        cloudsql,
+        ..world()
+    };
+    let mut labels = world.projects.project(&project()).expect("project").labels;
+    labels.insert("zcd-graduate".into(), "blog".into());
+    block_on(world.projects.set_labels(&project(), &labels, None)).expect("labels");
+    world.projects.clear_calls();
+    world
+}
+
+/// `zcd down` in an app's paid project while its Cloud SQL instance lives: refused before
+/// anything is planned, with the command that deletes it; nothing is written. With
+/// `--delete-data` the plan ends with the export, the protection off and the deletion.
+#[test]
+fn down_in_a_paid_project_refuses_a_live_cloud_sql_instance() {
+    let world =
+        paid_world(zcd_testkit::FakeCloudSql::new().with_instance(sql_instance(), &["app"]));
+    let store = MemoryPlanStore::new();
+    let err = block_on(plan_down(world.ports(), &request(), &store, at(T0))).expect_err("live");
+    let text = err.to_string();
+    assert!(matches!(err, DownError::CloudSqlLive { .. }), "{err:?}");
+    assert!(text.contains("zcd-blog is live"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "zcd down blog --project {} --delete-data=blog",
+            project()
+        )),
+        "{text}"
+    );
+    world.assert_read_only();
+    assert!(world.cloudsql.instance(&sql_instance().name).is_some());
+}
+
+/// With `--delete-data` the instance is exported into a bucket of the paid project first, then
+/// its deletion protection goes off and it is deleted: the export comes before anything that
+/// destroys data.
+#[test]
+fn down_with_delete_data_exports_the_cloud_sql_database_before_deleting_it() {
+    use zcd_testkit::CloudSqlCall;
+    let world =
+        paid_world(zcd_testkit::FakeCloudSql::new().with_instance(sql_instance(), &["app"]));
+    let store = MemoryPlanStore::new();
+    let deleting = DownRequest {
+        delete_data: true,
+        ..request()
+    };
+    let (spec, _, id) =
+        planned(block_on(plan_down(world.ports(), &deleting, &store, at(T0))).expect("plan"));
+    let tail: Vec<&DownChange> = spec.changes.iter().rev().take(3).rev().collect();
+    let instance = sql_instance().name.instance;
+    assert_eq!(
+        tail,
+        [
+            &DownChange::ExportCloudSql {
+                instance: instance.clone()
+            },
+            &DownChange::UnprotectCloudSql {
+                instance: instance.clone()
+            },
+            &DownChange::DeleteCloudSql {
+                instance: instance.clone()
+            },
+        ]
+    );
+    world.assert_read_only();
+    world.asset.settle(Vec::new());
+    block_on(apply_down(world.ports(), &store, &id, None, at(T0 + 30))).expect("applied");
+    assert!(world.cloudsql.instance(&sql_instance().name).is_none());
+    let calls = world.cloudsql.calls();
+    let export = calls
+        .iter()
+        .position(|call| {
+            matches!(call, CloudSqlCall::ExportDatabase { gs_uri, database, .. }
+            if database == "app" && gs_uri.starts_with("gs://zcd-sql-export-"))
+        })
+        .expect("exported");
+    let unprotect = calls
+        .iter()
+        .position(|call| matches!(call, CloudSqlCall::SetDeletionProtection { on: false, .. }))
+        .expect("unprotected");
+    let delete = calls
+        .iter()
+        .position(|call| matches!(call, CloudSqlCall::DeleteInstance(_)))
+        .expect("deleted");
+    assert!(export < unprotect && unprotect < delete, "{calls:?}");
+}
+
+/// Without the instance, or in a zero-cost project, `zcd down` plans as before; a zero-cost
+/// project never reads Cloud SQL.
+#[test]
+fn down_reads_cloud_sql_only_in_a_paid_project() {
+    let store = MemoryPlanStore::new();
+    let paid = paid_world(zcd_testkit::FakeCloudSql::new());
+    let (spec, _, _) =
+        planned(block_on(plan_down(paid.ports(), &request(), &store, at(T0))).expect("plan"));
+    assert_eq!(
+        spec.changes.iter().map(summary).collect::<Vec<_>>(),
+        expected_blog_plan()
+    );
+    assert_eq!(paid.cloudsql.calls().len(), 1);
+
+    let free = world();
+    planned(block_on(plan_down(free.ports(), &request(), &store, at(T0))).expect("plan"));
+    assert!(free.cloudsql.calls().is_empty());
 }

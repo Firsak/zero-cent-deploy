@@ -1,10 +1,10 @@
 //! In-memory [`NeonApi`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use zcd_core::ports::{NeonApi, NeonBranch, NeonProject, PortError, SecretValue};
+use zcd_core::ports::{NeonApi, NeonBranch, NeonPlan, NeonProject, PortError, SecretValue};
 
 use crate::record::{Recorder, lock, recording_api};
 
@@ -17,6 +17,7 @@ pub enum NeonCall {
         project_id: String,
         branch_id: Option<String>,
     },
+    SpendingLimit(String),
 }
 
 #[derive(Default)]
@@ -24,6 +25,8 @@ struct Account {
     projects: Vec<NeonProject>,
     branches: BTreeMap<String, Vec<NeonBranch>>,
     uris: BTreeMap<(String, String), SecretValue>,
+    /// Projects on a paid plan; every other known project is on the free plan.
+    paid: BTreeSet<String>,
 }
 
 /// In-memory Neon account.
@@ -49,6 +52,15 @@ impl FakeNeon {
             account.projects.push(project);
         }
         self
+    }
+
+    /// Puts a project on a paid plan (or back on the free one).
+    pub fn set_plan(&self, project_id: &str, plan: NeonPlan) {
+        let mut account = lock(&self.account);
+        match plan {
+            NeonPlan::Paid => account.paid.insert(project_id.to_owned()),
+            NeonPlan::Free => account.paid.remove(project_id),
+        };
     }
 
     /// Sets the connection URI of a branch.
@@ -106,5 +118,27 @@ impl NeonApi for FakeNeon {
             .ok_or_else(|| PortError::NotFound {
                 resource: format!("projects/{project_id}/branches/{branch}"),
             })
+    }
+
+    /// Neon answers 422 for the spending limit of a free-plan project; the adapter maps that
+    /// to [`NeonPlan::Free`], so the fake answers `Free` for every known project not set paid.
+    async fn spending_limit(&self, project_id: &str) -> Result<NeonPlan, PortError> {
+        self.recorder
+            .enter(NeonCall::SpendingLimit(project_id.to_owned()))?;
+        let account = lock(&self.account);
+        if !account
+            .projects
+            .iter()
+            .any(|project| project.id == project_id)
+        {
+            return Err(PortError::NotFound {
+                resource: format!("projects/{project_id}"),
+            });
+        }
+        Ok(if account.paid.contains(project_id) {
+            NeonPlan::Paid
+        } else {
+            NeonPlan::Free
+        })
     }
 }

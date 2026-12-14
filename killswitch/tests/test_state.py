@@ -4,19 +4,31 @@ history helpers."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+import random
+import re
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as hs
 from jsonschema import Draft202012Validator
 
 from zcd_killswitch import state as st
 
-from .golden import GOLDEN_DIR, SCENARIOS
+from .golden import (
+    BREAKAGES,
+    CORRUPT_PREFIX,
+    CORRUPT_SCENARIOS,
+    GOLDEN_DIR,
+    GRADUATE_CORPUS,
+    SCENARIOS,
+)
 
 SCHEMA_PATH = Path(__file__).parent.parent / "schema" / "state.schema.json"
 GOLDEN_NAMES = sorted(SCENARIOS)
+CORRUPT_NAMES = sorted(CORRUPT_SCENARIOS)
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +39,19 @@ def validator() -> Draft202012Validator:
 
 
 def test_every_golden_file_has_a_scenario() -> None:
-    assert sorted(p.stem for p in GOLDEN_DIR.glob("*.json")) == GOLDEN_NAMES
+    assert sorted(p.stem for p in GOLDEN_DIR.glob("*.json")) == sorted(GOLDEN_NAMES
+                                                                       + CORRUPT_NAMES)
+    assert all(n.startswith(CORRUPT_PREFIX) for n in CORRUPT_NAMES)
+    assert not any(n.startswith(CORRUPT_PREFIX) for n in GOLDEN_NAMES)
+
+
+@pytest.mark.parametrize("name", CORRUPT_NAMES)
+def test_corrupt_golden_is_refused_by_reader_and_schema(validator: Draft202012Validator,
+                                                         name: str) -> None:
+    raw = (GOLDEN_DIR / f"{name}.json").read_bytes()
+    assert list(validator.iter_errors(json.loads(raw)))
+    with pytest.raises(st.StateCorrupt, match="schema"):
+        st.loads(raw)
 
 
 @pytest.mark.parametrize("name", GOLDEN_NAMES)
@@ -243,3 +267,162 @@ def test_billing_month_starts_match_the_shared_fixture() -> None:
             assert st.format_ts(st.billing_interval_start(last_second)) == previous, month
             assert st.previous_interval_start(start) == previous, month
         previous = start
+
+
+# ---------------------------------------------------------------------------------------------
+# Schema 2 (graduated app)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_schema_follows_graduate_on_write() -> None:
+    state = st.loads((GOLDEN_DIR / "graduate_fresh.json").read_bytes())
+    assert state.schema == st.SCHEMA_GRADUATE and state.graduate is not None
+    assert state.graduate.on_ceiling == st.ON_CEILING_STOP
+    state.graduate = None  # `zcd downgrade` removes it: back to schema 1
+    assert json.loads(st.dumps(state))["schema"] == st.SCHEMA_VERSION
+    assert "graduate" not in json.loads(st.dumps(state))
+    assert st.dumps(state) == (GOLDEN_DIR / "fresh.json").read_bytes().replace(
+        b'"mode": "on"', b'"mode": "off"').replace(
+        b'"consented_at": "2026-11-07T10:00:00Z"', b'"consented_at": null').replace(
+        b'"consented_by": "owner@example.com"', b'"consented_by": null')
+
+
+def test_dumps_refuses_a_state_the_reader_rejects() -> None:
+    state = st.loads((GOLDEN_DIR / "graduate_fresh.json").read_bytes())
+    assert state.graduate is not None and state.graduate.on_ceiling == st.ON_CEILING_STOP
+    state.hard_stop.mode = "on"  # the hard stop goes with `unlink` only
+    with pytest.raises(st.StateCorrupt, match="does not match graduate.on_ceiling"):
+        st.dumps(state)
+    state.hard_stop.mode = "off"
+    state.trip_level = 50  # no intent recorded
+    with pytest.raises(st.StateCorrupt, match="without an intent"):
+        st.dumps(state)
+
+
+def test_graduate_null_in_schema_1_is_absent() -> None:
+    doc = json.loads((GOLDEN_DIR / "fresh.json").read_text())
+    doc["graduate"] = None
+    state = st.from_dict(doc)
+    assert state.graduate is None and state.schema == 1
+
+
+def test_fresh_state_with_graduate_is_schema_2() -> None:
+    graduate = st.loads((GOLDEN_DIR / "graduate_fresh.json").read_bytes()).graduate
+    state = st.fresh_state("zcd-home-4f2a1c", graduate=graduate)
+    assert st.dumps(state) == (GOLDEN_DIR / "graduate_fresh.json").read_bytes()
+
+
+def test_hard_stop_on_exactly_with_unlink(validator: Draft202012Validator) -> None:
+    base = json.loads((GOLDEN_DIR / "graduate_fresh.json").read_text())
+    for on_ceiling in st.ON_CEILING_VALUES:
+        for mode in ("on", "off"):
+            doc = json.loads(json.dumps(base))
+            doc["graduate"]["on_ceiling"] = on_ceiling
+            doc["hard_stop"]["mode"] = mode
+            consistent = (mode == "on") == (on_ceiling == st.ON_CEILING_UNLINK)
+            assert (not list(validator.iter_errors(doc))) is consistent, (on_ceiling, mode)
+            if consistent:
+                graduate = st.from_dict(doc).graduate
+                assert graduate is not None and graduate.on_ceiling == on_ceiling
+            else:
+                with pytest.raises(st.StateCorrupt, match="hard_stop"):
+                    st.from_dict(doc)
+
+
+def _float_schema(doc: dict) -> bool:
+    """`"schema": 2.0`: JSON Schema compares numbers by value, so only the readers refuse it."""
+    return isinstance(doc.get("schema"), float)
+
+
+def _corpus() -> list[dict]:
+    return [json.loads(line) for line in GRADUATE_CORPUS.read_text().splitlines()]
+
+
+def test_corpus_has_valid_and_broken_states() -> None:
+    lines = _corpus()
+    assert sum(line["ok"] for line in lines) == sum(not line["ok"] for line in lines) > 50
+
+
+def test_reader_and_schema_agree_on_the_graduate_corpus(
+        validator: Draft202012Validator) -> None:
+    """The Rust test reads the same file: all three readers accept and refuse the same
+    objects, and the accepted ones are written back byte for byte."""
+    for line in _corpus():
+        data = line["text"].encode()
+        doc = json.loads(data)
+        if not _float_schema(doc):
+            assert (not list(validator.iter_errors(doc))) is line["ok"], line["text"]
+        if line["ok"]:
+            assert st.dumps(st.loads(data)) == data
+        else:
+            with pytest.raises(st.StateCorrupt):
+                st.loads(data)
+
+
+_money = hs.builds(lambda n, scale: st.money_str(Decimal(n) / Decimal(10) ** scale),
+                   hs.integers(1, 10**12), hs.integers(0, 9))
+_ts = hs.datetimes(min_value=datetime(2020, 1, 1), max_value=datetime(2040, 1, 1)).map(
+    lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ"))
+_graduate = hs.builds(
+    st.GraduateState,
+    app=hs.text(min_size=1, max_size=30).filter(lambda s: "\x00" not in s),
+    ceiling=_money.map(Decimal),
+    currency=hs.text("ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=3, max_size=3),
+    fixed_monthly=hs.one_of(hs.just(Decimal(0)), _money.map(Decimal)),
+    on_ceiling=hs.sampled_from(st.ON_CEILING_VALUES),
+    budget_id=hs.text(min_size=1, max_size=40),
+    prices_sha256=hs.text("0123456789abcdef", min_size=64, max_size=64),
+    ceiling_alert=hs.one_of(hs.none(), hs.builds(st.CeilingAlert, interval=_ts,
+                                                 cost=_money.map(Decimal), at=_ts)),
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(graduate=_graduate, base=hs.sampled_from(GOLDEN_NAMES), breakage=hs.integers(0, 10**6))
+def test_any_graduate_state_round_trips_and_breakages_are_refused(
+        graduate: st.GraduateState, base: str, breakage: int) -> None:
+    schema = Draft202012Validator(json.loads(SCHEMA_PATH.read_text()))
+    state = st.loads((GOLDEN_DIR / f"{base}.json").read_bytes())
+    state.graduate = graduate
+    state.hard_stop.mode = "on" if graduate.on_ceiling == st.ON_CEILING_UNLINK else "off"
+    data = st.dumps(state)
+    assert st.loads(data) == state and st.dumps(st.loads(data)) == data
+    doc = json.loads(data)
+    assert doc["schema"] == st.SCHEMA_GRADUATE
+    assert not list(schema.iter_errors(doc))
+    BREAKAGES[breakage % len(BREAKAGES)](doc, random.Random(breakage))
+    assert _float_schema(doc) or list(schema.iter_errors(doc))
+    with pytest.raises(st.StateCorrupt):
+        st.from_dict(doc)
+
+
+def test_graduate_field_errors() -> None:
+    base = json.loads((GOLDEN_DIR / "graduate_alert.json").read_text())
+    for change, match in [
+        (lambda g: g.update(ceiling="0"), "ceiling"),
+        (lambda g: g.update(fixed_monthly="-1"), "fixed_monthly"),
+        (lambda g: g.update(currency="eu"), "currency"),
+        (lambda g: g.update(on_ceiling="pause"), "on_ceiling"),
+        (lambda g: g.update(prices_sha256=None), "prices_sha256"),
+        (lambda g: g.update(app=""), "app"),
+        (lambda g: g["ceiling_alert"].update(at=None), "ceiling_alert"),
+    ]:
+        doc = json.loads(json.dumps(base))
+        change(doc["graduate"])
+        with pytest.raises(st.StateCorrupt, match=match):
+            st.from_dict(doc)
+
+
+RUST_LABELS = (Path(__file__).parent.parent.parent / "crates" / "zcd-core" / "src" / "reconcile"
+               / "graduate" / "labels.rs")
+
+
+def test_graduate_labels_match_the_rust_constants() -> None:
+    """Same names on both sides (the Rust test checks the other direction)."""
+    rust = dict(re.findall(r'pub const (LABEL_\w+|MAINTENANCE_ON): &str = "([^"]+)";',
+                           RUST_LABELS.read_text()))
+    assert len(rust) == 11
+    for name, value in rust.items():
+        assert getattr(st, name) == value, name
+    assert set(st.GRADUATE_MIRROR_LABELS) == {v for k, v in rust.items()
+                                              if k.startswith("LABEL_GRAD_")}

@@ -162,6 +162,9 @@ pub struct ReviveRequest {
     /// `--restore-earlier-episodes`: also restore the services and VMs an earlier degraded
     /// episode closed that the state does not record (by default they stay closed).
     pub restore_earlier: bool,
+    /// `--lift-spend-cap`: an app's paid project only. While Google enforces its Cloud Run
+    /// spend cap, set it to wait for the next billing month.
+    pub lift_spend_cap: bool,
 }
 
 /// Parses a money amount typed by a user (`3`, `2.5`, `2.50`) into the canonical form.
@@ -514,6 +517,18 @@ pub enum ReviveChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         degraded: Option<String>,
     },
+    /// The same on the labels of an app's paid project, where a guard in the old project
+    /// mirrors the level.
+    MirrorProjectLevel {
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        degraded: Option<String>,
+    },
+    /// `--lift-spend-cap`: Google enforces the Cloud Run spend cap of the paid project
+    /// (`budget`); set it to wait for the next billing month.
+    LiftSpendCap {
+        budget: String,
+    },
     OpenService {
         service: String,
         ingress: PriorIngress,
@@ -602,6 +617,13 @@ pub struct ReviveSpec {
     /// Trip level when the plan was made; `None` while the state could not be read.
     pub trip_level: Option<TripLevel>,
     pub changes: Vec<ReviveChange>,
+    /// `--lift-spend-cap`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lift_spend_cap: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ReviveSpec {
@@ -697,6 +719,24 @@ impl ReviveSpec {
                     .map_or_else(String::new, |since| format!(
                         "; remove {LABEL_KS_DEGRADED} (now {since})"
                     ))
+            ),
+            ReviveChange::MirrorProjectLevel { from, degraded } => format!(
+                "set label {LABEL_KS_LEVEL}=0 on project {} (now {}): CI reads it{}",
+                self.project,
+                from.as_deref().unwrap_or("missing"),
+                degraded
+                    .as_deref()
+                    .map_or_else(String::new, |since| format!(
+                        "; remove {LABEL_KS_DEGRADED} (now {since})"
+                    ))
+            ),
+            ReviveChange::LiftSpendCap { budget } => format!(
+                "lift Google's spend cap of {project} (budget {budget}, now ENFORCED): set it to \
+                 AWAITING_NEXT_PERIOD. Until the 1st of next month Cloud Run in {project} runs \
+                 without Google's ceiling; zcd's kill switch stays and still closes the project \
+                 at the ceiling. Google took about 12 minutes to serve again when this was tried \
+                 live",
+                project = self.project
             ),
             ReviveChange::OpenService { service, ingress } => format!(
                 "open service {service}: ingress INGRESS_TRAFFIC_INTERNAL_ONLY → {}",
@@ -842,6 +882,42 @@ pub enum ReviveError {
         /// Services and sites the episode closed that the state does not record.
         unrecorded: Vec<String>,
     },
+    #[error(
+        "refusing --raise-budget: {0} is an app's paid project; its kill switch closes it at the \
+         ceiling of `[graduate]` in zcd.toml, not at the budget. Raise `ceiling` there, run `zcd \
+         graduate --stage create` to apply it, then `zcd revive`"
+    )]
+    RaiseBudgetGraduated(ProjectId),
+    #[error(
+        "refusing to revive {project}: this billing month's spend still reaches its ceiling \
+         ({spend}), so the kill switch would close it again on its next budget message. \
+         Raise `ceiling` in `[graduate]` of zcd.toml, run `zcd graduate --stage create` to apply \
+         it, then `zcd revive`; or wait for the next billing month, when `zcd revive` re-arms as \
+         usual"
+    )]
+    CeilingReached {
+        project: ProjectId,
+        /// `<cost> spent + <fixed cost left> … = <projected>, ceiling <P>`.
+        spend: String,
+    },
+    #[error(
+        "refusing to revive {project}: it is an app's paid project (label zcd-graduate), but its \
+         kill-switch state has no ceiling settings (they were lost, for example with a state \
+         rebuilt without them), so after a revive nothing would stop it at its ceiling. Run \
+         `zcd graduate --stage create` first: it writes the ceiling settings again; then \
+         `zcd revive`"
+    )]
+    CeilingSettingsLost { project: ProjectId },
+    #[error(
+        "refusing to revive {project}: the kill switch tripped in billing month {month}, but its \
+         spend history has no record of that month, so the spend it saw is unknown and the \
+         ceiling cannot be checked. The kill switch records the spend on its next budget \
+         message (about every 20 minutes) once it can write its state bucket again; then run \
+         `zcd revive` again"
+    )]
+    CeilingSpendUnknown { project: ProjectId, month: String },
+    #[error("refusing --lift-spend-cap: {0}")]
+    SpendCapRefused(String),
     #[error(
         "an earlier `zcd revive` stopped before restoring everything (restore_pending is set); run \
          `zcd revive --resume` to finish it"
@@ -1044,6 +1120,195 @@ pub fn check_raise(amount: Amount, current_cost: Amount) -> Result<(), ReviveErr
     Ok(())
 }
 
+/// An app's paid project (`graduate` in the state), revived in the billing month of its state:
+/// refused while the ceiling threshold is still reached by the spend of the month (the highest
+/// real record of the history or the spend an earlier ack of the month recorded, whichever is
+/// higher; records of `zcd killswitch test` messages do not count), the fixed monthly cost still
+/// to come and 14 hours of the spend rate the kill switch last recorded for the month. Without a
+/// recorded rate it counts 0 and returns a warning. Also refused: a paid project (`paid`, label
+/// `zcd-graduate`) whose state lost `graduate`, and a trip of this month whose spend the history
+/// does not tell ([`history::trip_spend_unrecorded`]). In a new billing month the revive re-arms
+/// as usual. Later in the same month the fixed cost still to come only shrinks, so a revive
+/// allowed when planned stays allowed when applied with the same history.
+pub(crate) fn check_ceiling(
+    project: &ProjectId,
+    state: &KsState,
+    current_history: Option<&[u8]>,
+    paid: bool,
+    now: SystemTime,
+) -> Result<Option<String>, ReviveError> {
+    use crate::reconcile::graduate::ceiling::{ceiling_level, format_money, projected_spend};
+    if paid && state.graduate.is_none() {
+        return Err(ReviveError::CeilingSettingsLost {
+            project: project.clone(),
+        });
+    }
+    let (Some(graduate), Some(interval)) = (&state.graduate, &state.last_interval_seen) else {
+        return Ok(None);
+    };
+    if history::instant(interval) != history::instant(&history::interval_start(now)) {
+        return Ok(None);
+    }
+    if history::trip_spend_unrecorded(state, current_history) {
+        return Err(ReviveError::CeilingSpendUnknown {
+            project: project.clone(),
+            month: history::billing_month(interval),
+        });
+    }
+    let recorded = current_history.and_then(|bytes| history::max_cost(bytes, interval));
+    let acked = history::prior_ack(state).and_then(|ack| {
+        ack.cost_at_ack
+            .iter()
+            .find(|(at, _)| history::instant(at) == history::instant(interval))
+            .map(|(_, cost)| *cost)
+    });
+    let cost = recorded
+        .into_iter()
+        .chain(acked)
+        .max()
+        .unwrap_or(Amount::ZERO);
+    let money = |amount: Amount| format_money(amount, &graduate.currency);
+    let recorded_rate = current_history.and_then(|bytes| history::latest_rate(bytes, interval));
+    let rate = recorded_rate.unwrap_or(Amount::ZERO);
+    let at = Timestamp::from_system_time(now);
+    let fixed = graduate.fixed_monthly;
+    let level = ceiling_level(cost, fixed, interval, &at, rate, graduate.ceiling);
+    if level == TripLevel::L0 {
+        return Ok(recorded_rate.is_none().then(|| {
+            format!(
+                "the kill switch recorded no spend rate for {project} this billing month: the \
+                 ceiling check counts none ({} spent + {} of the fixed monthly cost still to \
+                 come, ceiling {}); fast traffic may close it again on its next budget message",
+                money(cost),
+                projected_spend(Amount::ZERO, fixed, interval, &at, Amount::ZERO)
+                    .map_or_else(|| "out of range".to_owned(), money),
+                money(graduate.ceiling)
+            )
+        }));
+    }
+    let projected = projected_spend(cost, fixed, interval, &at, rate);
+    let out_of_range = || "out of range".to_owned();
+    let rate_text = match recorded_rate {
+        Some(rate) => format!(" + 14 h of the recorded spend rate {} an hour", money(rate)),
+        None => String::new(),
+    };
+    Err(ReviveError::CeilingReached {
+        project: project.clone(),
+        spend: format!(
+            "{} spent + {} of the fixed monthly cost still to come{rate_text} = {}, ceiling {}",
+            money(cost),
+            projected_spend(Amount::ZERO, fixed, interval, &at, Amount::ZERO)
+                .map_or_else(out_of_range, money),
+            projected.map_or_else(out_of_range, money),
+            money(graduate.ceiling)
+        ),
+    })
+}
+
+/// The spend-cap budget of a paid project on `account` (by its display name) and its spend cap;
+/// `None` when there is no such budget (`on_ceiling = "alert"` sets none).
+pub(crate) async fn spend_cap_of(
+    budgets: &dyn BudgetsApi,
+    project: &ProjectId,
+    account: &str,
+) -> Result<Option<(Budget, Option<crate::ports::SpendCap>)>, PortError> {
+    let wanted = crate::reconcile::graduate::create::spend_cap_display_name(project);
+    let Some(budget) = budgets
+        .list_budgets(&BillingAccountId(account.to_owned()))
+        .await?
+        .into_iter()
+        .find(|budget| budget.display_name == wanted)
+    else {
+        return Ok(None);
+    };
+    let cap = budgets.spend_cap(&budget.name).await?;
+    Ok(Some((budget, cap)))
+}
+
+/// The text of a spend-cap state Google reports.
+fn spend_cap_text(cap: Option<&crate::ports::SpendCap>) -> String {
+    use crate::ports::SpendCapOutput;
+    match cap.map(|cap| &cap.output) {
+        None => "no spend cap".to_owned(),
+        Some(SpendCapOutput::Configured) => "CONFIGURED".to_owned(),
+        Some(SpendCapOutput::Enforced) => "ENFORCED".to_owned(),
+        Some(SpendCapOutput::AwaitingNextPeriod) => "AWAITING_NEXT_PERIOD".to_owned(),
+        Some(SpendCapOutput::Other(state)) => state.clone(),
+    }
+}
+
+/// `--lift-spend-cap` observation: the spend-cap budget and its state, or why it cannot be
+/// lifted.
+async fn observe_spend_cap(
+    ports: RevivePorts<'_>,
+    obs: &mut Observed,
+    project: &ProjectId,
+) -> Result<(), ReviveError> {
+    if !obs.paid {
+        return Err(ReviveError::SpendCapRefused(format!(
+            "{project} is not an app's paid project (no label zcd-graduate): zcd sets no spend \
+             cap there"
+        )));
+    }
+    let Some(account) = obs.billing.clone() else {
+        return Err(ReviveError::SpendCapRefused(format!(
+            "billing of {project} is unlinked, and the Budget API needs it linked. Run `zcd \
+             revive --project {project}` first, then `zcd revive --project {project} \
+             --lift-spend-cap`"
+        )));
+    };
+    let found = spend_cap_of(ports.budgets, project, &account)
+        .await
+        .map_err(read("the spend cap"))?;
+    obs.spend_cap = found
+        .as_ref()
+        .map(|(budget, cap)| (budget.name.0.clone(), spend_cap_text(cap.as_ref())));
+    Ok(())
+}
+
+/// The plan note about Google's spend cap of a paid project when `--lift-spend-cap` is not given:
+/// a warning while it is enforced, a note when it cannot be read.
+async fn spend_cap_note(
+    ports: RevivePorts<'_>,
+    obs: &Observed,
+    project: &ProjectId,
+) -> Option<String> {
+    let account = obs.billing.as_deref().filter(|_| obs.paid)?;
+    match spend_cap_of(ports.budgets, project, account).await {
+        Ok(Some((_, Some(cap)))) if cap.output == crate::ports::SpendCapOutput::Enforced => {
+            Some(format!(
+                "warning: Google enforces the spend cap of {project}: every Cloud Run service \
+                 there answers 503 until the next billing month, also after this revive. `zcd \
+                 revive --project {project} --lift-spend-cap` lifts it until then (zcd's kill \
+                 switch stays)"
+            ))
+        }
+        Ok(_) => None,
+        Err(err) => Some(format!(
+            "could not read Google's spend cap of {project} ({err}); `zcd audit` shows whether \
+             it is enforced"
+        )),
+    }
+}
+
+/// The step of `--lift-spend-cap`, or why it is refused: Google must enforce the cap now.
+fn lift_change(obs: &Observed, project: &ProjectId) -> Result<ReviveChange, ReviveError> {
+    match &obs.spend_cap {
+        None => Err(ReviveError::SpendCapRefused(format!(
+            "there is no budget named `{}` on the billing account of {project} (`on_ceiling = \
+             \"alert\"` sets no spend cap)",
+            crate::reconcile::graduate::create::spend_cap_display_name(project)
+        ))),
+        Some((budget, state)) if state == "ENFORCED" => Ok(ReviveChange::LiftSpendCap {
+            budget: budget.clone(),
+        }),
+        Some((budget, state)) => Err(ReviveError::SpendCapRefused(format!(
+            "Google does not enforce the spend cap of {project} now (budget {budget}: {state}); \
+             there is nothing to lift"
+        ))),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Observation (what the plan digest covers)
 // ---------------------------------------------------------------------------------------------
@@ -1096,6 +1361,20 @@ struct Observed {
     #[serde(skip_serializing_if = "Option::is_none")]
     ks_degraded: Option<String>,
     ks_exists: bool,
+    /// An app's paid project (label `zcd-graduate`): its guard may mirror the level on the
+    /// project's own labels (below). Left out of the digest when false.
+    #[serde(skip_serializing_if = "is_false")]
+    paid: bool,
+    /// `zcd-ks-level` on the labels of a paid project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_level: Option<String>,
+    /// `zcd-ks-degraded` on the labels of a paid project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_degraded: Option<String>,
+    /// `--lift-spend-cap` only: the spend-cap budget of the paid project and the state Google
+    /// reports for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spend_cap: Option<(String, String)>,
     sites: BTreeMap<String, SiteObs>,
     /// VM key → status (only read when the restore list has VMs).
     vms: BTreeMap<String, String>,
@@ -1110,6 +1389,24 @@ struct Observed {
 impl Observed {
     fn snapshot(&self) -> Result<StateSnapshot, StateError> {
         StateSnapshot::of(self)
+    }
+
+    /// The current degraded episode: `zcd-ks-degraded` of a paid project's own labels, else of
+    /// the kill-switch service.
+    fn episode(&self) -> Option<&String> {
+        self.project_degraded.as_ref().or(self.ks_degraded.as_ref())
+    }
+
+    /// The labels of a paid project need `zcd-ks-level=0` (and `zcd-ks-degraded` removed): it
+    /// carries a trip or a degraded mark, or neither place carries a level at all (a guard in
+    /// the old project mirrors there). On a fresh revive also a `0` is written again.
+    fn project_mirror_needed(&self, fresh: bool) -> bool {
+        self.paid
+            && (self.project_degraded.is_some()
+                || match self.project_level.as_deref() {
+                    Some(level) => fresh || level != "0",
+                    None => !self.ks_exists || self.ks_level.is_none(),
+                })
     }
 
     fn history(&self, interval: &Timestamp) -> Option<&[u8]> {
@@ -1215,6 +1512,7 @@ async fn observe(ports: RevivePorts<'_>, project: &ProjectId) -> Result<Observed
         })?
         .ok_or_else(|| ReviveError::ProjectMissing(project.clone()))?;
     let number = found.number;
+    let paid = crate::ks_guard::is_paid_project(&found.labels);
     // Leaves the quota project on `project` when billing is linked, else unset.
     let info = billing_info_own_quota(ports.billing, ports.quota, project)
         .await
@@ -1222,6 +1520,13 @@ async fn observe(ports: RevivePorts<'_>, project: &ProjectId) -> Result<Observed
     let mut obs = Observed {
         number: number.0,
         billing: info.account.filter(|_| info.enabled).map(|a| a.0),
+        paid,
+        project_level: paid
+            .then(|| found.labels.get(LABEL_KS_LEVEL).cloned())
+            .flatten(),
+        project_degraded: paid
+            .then(|| found.labels.get(LABEL_KS_DEGRADED).cloned())
+            .flatten(),
         ..Observed::default()
     };
     if obs.billing.is_none() {
@@ -1451,6 +1756,11 @@ impl CurrentState for ReviveState<'_> {
             other => StateError::Encode(other.to_string()),
         };
         let mut obs = observe(self.ports, &spec.project).await.map_err(to_state)?;
+        if spec.lift_spend_cap {
+            observe_spend_cap(self.ports, &mut obs, &spec.project)
+                .await
+                .map_err(to_state)?;
+        }
         if let Some(account) = obs.billing.clone()
             && needs_budgets(spec.raise_budget.is_some(), spec.resume, &obs)
         {
@@ -1598,6 +1908,15 @@ pub async fn plan_revive(
     check_request(request)?;
     let project = &request.project;
     let mut obs = observe(ports, project).await?;
+    if request.raise_budget.is_some()
+        && (obs.paid || obs.parsed.as_ref().is_some_and(|s| s.graduate.is_some()))
+    {
+        return Err(ReviveError::RaiseBudgetGraduated(project.clone()));
+    }
+    if request.lift_spend_cap {
+        observe_spend_cap(ports, &mut obs, project).await?;
+    }
+    let episode = obs.episode().cloned();
     let recorded = obs.parsed.as_ref().and_then(recorded_account);
     let link = resolve_link(request, &obs, recorded)?;
     let mut notes = Vec::new();
@@ -1615,6 +1934,7 @@ pub async fn plan_revive(
         link_billing: link.clone(),
         trip_level: None,
         changes: Vec::new(),
+        lift_spend_cap: request.lift_spend_cap,
     };
     if obs.state == StateObs::Deferred {
         changes.push(ReviveChange::ReadStateAfterLink);
@@ -1636,7 +1956,7 @@ pub async fn plan_revive(
         };
         // Closed on labels only: the state must record all of it before anything is restored
         // (the restore-label removal at the end would delete the only record).
-        if let Some(episode) = &obs.ks_degraded {
+        if let Some(episode) = &episode {
             let recorded: BTreeSet<String> = planned_items(&state)
                 .into_iter()
                 .map(|item| match item {
@@ -1669,7 +1989,7 @@ pub async fn plan_revive(
                 earlier_episode_items(
                     ports,
                     project,
-                    obs.ks_degraded.as_deref(),
+                    episode.as_deref(),
                     &BTreeSet::new(),
                     request.restore_earlier,
                 )
@@ -1677,7 +1997,7 @@ pub async fn plan_revive(
             } else {
                 Vec::new()
             };
-            if earlier.is_empty() || !request.restore_earlier {
+            if (earlier.is_empty() || !request.restore_earlier) && !request.lift_spend_cap {
                 return Ok(RevivePlan::Nothing {
                     project: project.clone(),
                     left_closed: earlier.iter().map(|item| spec.describe(item)).collect(),
@@ -1685,6 +2005,9 @@ pub async fn plan_revive(
             }
             spec.trip_level = Some(state.trip_level);
             changes.extend(earlier);
+            if request.lift_spend_cap {
+                changes.push(lift_change(&obs, project)?);
+            }
             spec.changes = changes;
             let snapshot = obs.snapshot().map_err(PlanError::State)?;
             let stored = store_plan(
@@ -1707,6 +2030,19 @@ pub async fn plan_revive(
             notes.push(warning);
         }
         if fresh {
+            // A paid project closed at its ceiling stays closed while the month's spend reaches it.
+            if let Some(warning) = check_ceiling(
+                project,
+                &state,
+                state
+                    .last_interval_seen
+                    .as_ref()
+                    .and_then(|interval| obs.history(interval)),
+                obs.paid,
+                now,
+            )? {
+                notes.push(warning);
+            }
             // The zcd budget before any raise: the floor of cost_at_ack is computed from it.
             if let Some(account) = obs.billing.clone()
                 && needs_budgets(request.raise_budget.is_some(), request.resume, &obs)
@@ -1788,16 +2124,28 @@ pub async fn plan_revive(
                  the restore list below is what the kill switch recorded."
             ));
         } else if !obs.ks_exists {
-            notes.push(format!(
-                "warning: the kill-switch service {KILLSWITCH_SERVICE} does not exist, so the \
-                 {LABEL_KS_LEVEL} mirror cannot be reset; CI keeps refusing deploys until `zcd \
-                 init` recreates it"
-            ));
+            // A paid project whose guard runs in the old project has no kill-switch service.
+            if !obs.paid {
+                notes.push(format!(
+                    "warning: the kill-switch service {KILLSWITCH_SERVICE} does not exist, so \
+                     the {LABEL_KS_LEVEL} mirror cannot be reset; CI keeps refusing deploys until \
+                     `zcd init` recreates it"
+                ));
+            }
         } else if fresh || obs.ks_level.as_deref() != Some("0") || obs.ks_degraded.is_some() {
             changes.push(ReviveChange::MirrorLevel {
                 from: obs.ks_level.clone(),
                 degraded: obs.ks_degraded.clone(),
             });
+        }
+        if obs.project_mirror_needed(fresh) {
+            changes.push(ReviveChange::MirrorProjectLevel {
+                from: obs.project_level.clone(),
+                degraded: obs.project_degraded.clone(),
+            });
+        }
+        if request.lift_spend_cap {
+            changes.push(lift_change(&obs, project)?);
         }
         if obs.billing.is_some() {
             for item in &planned_items(&state) {
@@ -1833,7 +2181,7 @@ pub async fn plan_revive(
                 earlier_episode_items(
                     ports,
                     project,
-                    obs.ks_degraded.as_deref(),
+                    episode.as_deref(),
                     &recorded,
                     request.restore_earlier,
                 )
@@ -1866,6 +2214,9 @@ pub async fn plan_revive(
         if !serving.is_empty() {
             changes.push(ReviveChange::RepublishSites { sites: serving });
         }
+    }
+    if !request.lift_spend_cap {
+        notes.extend(spend_cap_note(ports, &obs, project).await);
     }
     spec.changes = changes;
     let snapshot = obs.snapshot().map_err(PlanError::State)?;

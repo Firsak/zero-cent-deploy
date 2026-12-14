@@ -511,7 +511,7 @@ def series(value: dict[str, object]) -> dict[str, object]:
     return {"timeSeries": [{"points": [{"value": value}, {"value": value}]}]}
 
 
-def test_monitoring_adapter_reads_five_reduced_series() -> None:
+def test_monitoring_adapter_reads_five_series_and_firestore_only_when_asked() -> None:
     session = FakeSession()
     path = f"/v3/projects/{PROJECT}/timeSeries"
     answers = {
@@ -519,7 +519,10 @@ def test_monitoring_adapter_reads_five_reduced_series() -> None:
         "network/sent_bytes_count": resp(200, {}),
         "cpu/allocation_time": resp(200, series({"doubleValue": 1.5})),
         "memory/allocation_time": resp(200, series({"doubleValue": 0.25})),
-        "request_count": resp(200, series({"int64Value": "7"})),
+        "run.googleapis.com/request_count": resp(200, series({"int64Value": "7"})),
+        "document/read_ops_count": resp(200, series({"int64Value": "40"})),
+        "document/write_ops_count": resp(200, series({"int64Value": "3"})),
+        "document/delete_ops_count": resp(200, {}),
     }
 
     def answer(call: object) -> object:
@@ -535,6 +538,10 @@ def test_monitoring_adapter_reads_five_reduced_series() -> None:
     sample = adapter.traffic(start, end, timeout=30.0)
     assert sample == TrafficSample(2000, 0, Decimal("3.0"), Decimal("0.5"), 14)
     assert len(session.calls) == 5
+    assert not any("firestore" in c.params["filter"] for c in session.calls)
+    graduated = adapter.traffic(start, end, timeout=30.0, firestore=True)
+    assert graduated == TrafficSample(2000, 0, Decimal("3.0"), Decimal("0.5"), 14, 80, 6, 0)
+    assert len(session.calls) == 13
     for call in session.calls:
         assert call.host == "monitoring.googleapis.com"
         assert call.params["interval.startTime"] == "2026-11-20T09:00:00Z"
@@ -545,6 +552,8 @@ def test_monitoring_adapter_reads_five_reduced_series() -> None:
         assert call.timeout == (3.0, 10.0)  # two tries fit the 30 s
     filters = sorted(c.params["filter"] for c in session.calls)
     assert any('metric.labels.kind = "internet"' in f for f in filters)
+    assert sum("firestore.googleapis.com/document/" in f and "_ops_count" in f
+               for f in filters) == 3
 
 
 def test_monitoring_adapter_failures_fail_the_whole_reading() -> None:

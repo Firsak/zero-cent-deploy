@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": {
+    "name": "projects/zcd-home-4f2a1c/databases/(default)/operations/ASA3NjQ1MjM0OTg",
+    "metadata": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.ExportDocumentsMetadata",
+      "operationState": "SUCCESSFUL",
+      "collectionIds": ["comments", "posts"],
+      "outputUriPrefix": "gs://zcd-grad-home/firestore/2026-12-13"
+    },
+    "done": true,
+    "response": {
+      "@type": "type.googleapis.com/google.firestore.admin.v1.ExportDocumentsResponse",
+      "outputUriPrefix": "gs://zcd-grad-home/firestore/2026-12-13"
+    }
+  }
+}

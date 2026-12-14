@@ -5,11 +5,15 @@
 //! * `billingAccounts`: the accounts the caller can see, with `open` and `currencyCode`;
 //! * `billingAccounts/{a}/projects`: projects linked to an account; `doctor` counts them against
 //!   the default link quota of 5. It needs `billing.resourceAssociations.list` on the
-//!   account (Billing Account Viewer), so callers expect [`PortError::PermissionDenied`].
+//!   account (Billing Account Viewer), so callers expect [`PortError::PermissionDenied`];
+//! * `billingAccounts/{a}:testIamPermissions`: the subset of the asked permissions the caller
+//!   holds on the account. A POST that only reads, so it is retried like a GET; permissions the
+//!   answer names but nobody asked for are dropped.
 //!
 //! Unlinking is the Python kill switch's job and has no method here. Like every adapter, the
 //! calls go through [`GcpClient`], which sends the zcd project as `x-goog-user-project`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -94,6 +98,36 @@ impl BillingApi for BillingRest {
             .await?;
         Ok(count)
     }
+
+    async fn test_account_permissions(
+        &self,
+        account: &BillingAccountId,
+        permissions: &[&str],
+    ) -> Result<BTreeSet<String>, PortError> {
+        if permissions.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let url = self.url(&format!(
+            "{ACCOUNT_PREFIX}{}:testIamPermissions",
+            account_segment(account)?
+        ))?;
+        let answer: WirePermissions = self
+            .client
+            .post_read(url, &json!({ "permissions": permissions }))
+            .await?;
+        Ok(answer
+            .permissions
+            .into_iter()
+            .filter(|held| permissions.contains(&held.as_str()))
+            .collect())
+    }
+}
+
+/// `TestIamPermissionsResponse`; Google leaves `permissions` out when none is held.
+#[derive(Deserialize)]
+struct WirePermissions {
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 /// `ProjectBillingInfo`.

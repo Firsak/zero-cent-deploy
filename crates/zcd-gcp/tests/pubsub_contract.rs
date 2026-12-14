@@ -455,3 +455,47 @@ async fn publish_is_retried_on_429_but_never_on_5xx() {
     ));
     assert_eq!(h.requests().await.len(), 3);
 }
+
+#[tokio::test]
+async fn a_topic_is_deleted_and_a_missing_one_is_not_found() {
+    let h = Harness::start().await;
+    Mock::given(method("DELETE"))
+        .and(path(TOPIC_PATH))
+        .respond_with(json(200, json!({})))
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(TOPIC_PATH))
+        .respond_with(replay_synthetic("error_404.json"))
+        .mount(&h.server)
+        .await;
+    pubsub(&h).delete_topic(&topic()).await.expect("deleted");
+    let err = pubsub(&h).delete_topic(&topic()).await.expect_err("gone");
+    assert!(matches!(err, PortError::NotFound { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_subscription_is_deleted_and_a_missing_one_is_not_found() {
+    let h = Harness::start().await;
+    Mock::given(method("DELETE"))
+        .and(path(SUB_PATH))
+        .respond_with(json(200, json!({})))
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(SUB_PATH))
+        .respond_with(replay_synthetic("error_404.json"))
+        .mount(&h.server)
+        .await;
+    pubsub(&h)
+        .delete_subscription(&subscription())
+        .await
+        .expect("deleted");
+    let err = pubsub(&h)
+        .delete_subscription(&subscription())
+        .await
+        .expect_err("gone");
+    assert!(matches!(err, PortError::NotFound { .. }), "{err:?}");
+}

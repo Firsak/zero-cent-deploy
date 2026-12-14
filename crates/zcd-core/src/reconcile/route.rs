@@ -35,7 +35,8 @@
 //! (`<site>.web.app`), else the project's site that has `[route].domain` bound, else the
 //! project's default site (ID = project ID, created by `addFirebase`), else a new site with that
 //! ID. Without a port that lists a site's custom domains, a second domain in one project needs
-//! `--site`.
+//! `--site`. A third role, the app's own site `<project>-<app>` ([`app_site_id`]), is named
+//! explicitly by `zcd downgrade` for an app with its own domain in a shared project.
 //!
 //! **Preview** (`--preview`). The rule `[route].path` goes to the app's preview service
 //! `<app>-preview` (same path as production, so the app's nginx prefix rewrite stays as it is)
@@ -53,7 +54,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::ks_guard::{EXIT_TRIPPED, InvalidReason, Verdict, check_mirror_ahead, judge};
+use crate::ks_guard::{
+    EXIT_TRIPPED, InvalidReason, MirrorSource, Verdict, check_mirror_ahead, judge,
+};
 use crate::ks_state::{KsState, SiteIntent, state_object};
 use crate::plan::{
     ApplyError, CurrentState, PlanBody, PlanError, PlanId, PlanStore, StateError, StateSnapshot,
@@ -104,6 +107,25 @@ pub fn preview_site_id(project: &ProjectId) -> Result<SiteId, RouteError> {
     if id.len() > MAX_SITE_ID_CHARS {
         return Err(RouteError::PreviewSiteIdTooLong {
             site: id,
+            project: project.clone(),
+        });
+    }
+    Ok(SiteId(id))
+}
+
+/// The own site of `app` in a shared project: `<project>-<app>`, a third site role next to the
+/// default site (production of every app) and the preview site. `zcd downgrade` routes an app
+/// with its own domain there: the default site serves the other apps, and keeps the permanent
+/// redirect of the app's old path for good, so the domain cannot go back to it. Callers pass the
+/// result as the explicit site of a route or domain request; apply creates it when it is
+/// missing.
+pub fn app_site_id(project: &ProjectId, app: &str) -> Result<SiteId, RouteError> {
+    let id = format!("{project}-{app}");
+    let preview = preview_site_id(project).ok();
+    if id.len() > MAX_SITE_ID_CHARS || preview.is_some_and(|site| site.0 == id) {
+        return Err(RouteError::AppSiteIdInvalid {
+            site: id,
+            app: app.to_owned(),
             project: project.clone(),
         });
     }
@@ -384,6 +406,16 @@ pub enum RouteError {
     )]
     PreviewSiteIdTooLong { site: String, project: ProjectId },
     #[error(
+        "the own site of app {app} in project {project} would be {site}, which is not a site ID \
+         Firebase allows (at most {MAX_SITE_ID_CHARS} characters, and not the preview site): \
+         rename the app or route it yourself with `zcd route --site`"
+    )]
+    AppSiteIdInvalid {
+        site: String,
+        app: String,
+        project: ProjectId,
+    },
+    #[error(
         "the preview would go to site {site}, the project's default site ({how}), which serves \
          production: the preview needs a site of its own. Set [preview].domain to another \
          domain, or pass --site"
@@ -488,7 +520,7 @@ fn read(what: impl Into<String>) -> impl FnOnce(PortError) -> RouteError {
 /// corrupt or unreadable object is [`Verdict::Invalid`]) and also returns the parsed state.
 pub async fn guarded_state(
     objects: &dyn StateStore,
-    run: &dyn RunApi,
+    mirror: MirrorSource<'_>,
     project: &ProjectId,
     number: ProjectNumber,
 ) -> (Verdict, Option<KsState>) {
@@ -497,7 +529,7 @@ pub async fn guarded_state(
         Ok(Some(object)) => match KsState::parse(&object.bytes) {
             Ok(state) => match judge(&state) {
                 // The mirror may be ahead of the state (closed while it refused writes).
-                Verdict::Clear => (check_mirror_ahead(run, project).await, Some(state)),
+                Verdict::Clear => (check_mirror_ahead(mirror, project).await, Some(state)),
                 verdict => (verdict, Some(state)),
             },
             Err(err) => (
@@ -1141,8 +1173,9 @@ async fn preflight(
             });
         }
     }
+    let mirror = MirrorSource::of(&project.labels, ports.run, ports.projects);
     let (verdict, state) =
-        guarded_state(ports.objects, ports.run, &request.project, project.number).await;
+        guarded_state(ports.objects, mirror, &request.project, project.number).await;
     match (verdict, state) {
         (Verdict::Clear, Some(state)) => Ok((project, state)),
         (verdict, _) => Err(RouteError::Guard(verdict)),
@@ -1196,6 +1229,8 @@ pub async fn plan_route(
             url,
         } => {
             refuse_live_files(ports, &obs).await?;
+            let mut notes = notes;
+            notes.extend(crate::audit::ceiling_alert_note(&state, now));
             let snapshot = obs.snapshot().map_err(PlanError::State)?;
             let stored = store_plan(
                 &request.project,
@@ -1297,7 +1332,14 @@ pub async fn apply_route(
         _ => return Err(RouteError::PlanMismatch { id: id.clone() }),
     };
     refuse_live_files(ports, &obs).await?;
-    let result = execute(ports, spec, &obs, config, url).await;
+    let result = execute(ports, spec, &obs, config, url)
+        .await
+        .map(|mut applied| {
+            applied
+                .warnings
+                .extend(crate::audit::ceiling_alert_note(&state, now));
+            applied
+        });
     store.remove(id).map_err(ApplyError::Store)?;
     result
 }
@@ -1353,7 +1395,7 @@ async fn execute(
     let live = hosting.current_release(&site).await?;
     let (verdict, _) = guarded_state(
         ports.objects,
-        ports.run,
+        MirrorSource::of(&obs.project.labels, ports.run, ports.projects),
         &obs.project.id,
         obs.project.number,
     )
@@ -1386,7 +1428,7 @@ async fn execute(
     // Verify after the release.
     match guarded_state(
         ports.objects,
-        ports.run,
+        MirrorSource::of(&obs.project.labels, ports.run, ports.projects),
         &obs.project.id,
         obs.project.number,
     )

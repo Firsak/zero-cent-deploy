@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": {
+    "kind": "sql#operation",
+    "name": "8a6c2f0e-1b3d-4e5f-9a7b-000000000002",
+    "status": "DONE",
+    "operationType": "DELETE_DATABASE",
+    "targetId": "zcd-shop",
+    "targetProject": "zcd-home-4f2a1c",
+    "error": {
+      "kind": "sql#operationErrors",
+      "errors": [
+        {
+          "kind": "sql#operationError",
+          "code": "ERROR_RDBMS",
+          "message": "database \"app\" is being accessed by other users"
+        }
+      ]
+    }
+  }
+}

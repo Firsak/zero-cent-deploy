@@ -98,7 +98,7 @@ impl FirestoreRest {
 
 /// A database ID as one path segment: `(default)`, or 4–63 characters of `[a-z0-9-]` starting
 /// with a letter (Google's rule for named databases).
-fn database_id(database: &str) -> Result<&str, PortError> {
+pub(crate) fn database_id(database: &str) -> Result<&str, PortError> {
     let named = (4..=63).contains(&database.len())
         && database
             .bytes()

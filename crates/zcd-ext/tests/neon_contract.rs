@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
-use zcd_core::ports::{NeonApi, NeonBranch, NeonProject, PortError};
+use zcd_core::ports::{NeonApi, NeonBranch, NeonPlan, NeonProject, PortError};
 use zcd_ext::{NeonKey, NeonRest};
 use zcd_gcp::{NetworkPolicy, RetryPolicy};
 
@@ -384,4 +384,99 @@ async fn offline_refuses_the_connection_string_before_any_request() {
             .await,
         Err(PortError::Offline { .. })
     ));
+}
+
+/// `GET projects/{id}` answering the project of `org_id`.
+async fn mount_project_org(server: &MockServer, org_id: Option<&str>) {
+    let mut body = project("quiet-river-12345678", "shop-db");
+    if let Some(org_id) = org_id {
+        body["org_id"] = json!(org_id);
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v2/projects/quiet-river-12345678"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"project": body})))
+        .mount(server)
+        .await;
+}
+
+const SPENDING_LIMIT: &str =
+    "/api/v2/organizations/org-cool-darkness-12345678/billing/spending_limit";
+
+#[tokio::test]
+async fn a_spending_limit_answer_means_a_paid_plan() {
+    let server = MockServer::start().await;
+    mount_project_org(&server, Some("org-cool-darkness-12345678")).await;
+    Mock::given(method("GET"))
+        .and(path(SPENDING_LIMIT))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"spending_limit_cents": null})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        neon(&server).spending_limit("quiet-river-12345678").await,
+        Ok(NeonPlan::Paid)
+    );
+    assert_key_only_in_auth_header(&requests(&server).await);
+}
+
+#[tokio::test]
+async fn a_422_for_the_spending_limit_means_the_free_plan() {
+    let server = MockServer::start().await;
+    mount_project_org(&server, Some("org-cool-darkness-12345678")).await;
+    Mock::given(method("GET"))
+        .and(path(SPENDING_LIMIT))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "code": "",
+            "message": "spending limits are available on Launch and Scale plans only"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        neon(&server).spending_limit("quiet-river-12345678").await,
+        Ok(NeonPlan::Free)
+    );
+}
+
+#[tokio::test]
+async fn the_plan_is_not_guessed_without_an_organization_or_a_readable_answer() {
+    let server = MockServer::start().await;
+    mount_project_org(&server, None).await;
+    let err = neon(&server)
+        .spending_limit("quiet-river-12345678")
+        .await
+        .expect_err("no organization");
+    assert!(matches!(err, PortError::Unsupported { .. }), "{err:?}");
+
+    let server = MockServer::start().await;
+    mount_project_org(&server, Some("org-cool-darkness-12345678")).await;
+    Mock::given(method("GET"))
+        .and(path(SPENDING_LIMIT))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy</html>"))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        neon(&server).spending_limit("quiet-river-12345678").await,
+        Err(PortError::Unsupported { .. })
+    ));
+
+    let server = MockServer::start().await;
+    mount_project_org(&server, Some("org-cool-darkness-12345678")).await;
+    Mock::given(method("GET"))
+        .and(path(SPENDING_LIMIT))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        neon(&server).spending_limit("quiet-river-12345678").await,
+        Err(PortError::PermissionDenied { .. })
+    ));
+    assert!(
+        neon(&server)
+            .spending_limit("../x")
+            .await
+            .is_err_and(|err| matches!(err, PortError::InvalidArgument { .. }))
+    );
 }

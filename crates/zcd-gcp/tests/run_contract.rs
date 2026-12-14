@@ -1,5 +1,7 @@
 //! `RunRest` against recorded Cloud Run v2 responses: parsing, update masks, the
-//! "template patches never carry ingress" rule and label read-modify-write.
+//! "template patches never carry ingress" rule and label read-modify-write; the containers of a
+//! revision (the single-container form byte for byte, the maintenance filter as a sidecar) and the
+//! service-level minimum of a paid app.
 
 mod common;
 
@@ -7,8 +9,10 @@ use serde_json::{Value, json};
 use wiremock::Mock;
 use wiremock::matchers::{body_json, method, path, query_param, query_param_is_missing};
 use zcd_core::ports::{
-    EnvValue, EnvVar, Ingress, Labels, NewService, Principal, RevisionTemplate, RunApi,
-    ServiceScaling, TrafficRevision, TrafficStatus, TrafficTarget,
+    EnvValue, EnvVar, FILTER_CONTAINER, FILTER_CPU, FILTER_MEMORY, Ingress, Labels, NewService,
+    PortError, Principal, ProjectId, RevisionTemplate, RunApi, SecretName, SecretVolume,
+    ServiceName, ServiceScaling, ServiceScalingWrite, Sidecar, TrafficRevision, TrafficStatus,
+    TrafficTarget, VpcEgress,
 };
 use zcd_gcp::labels::{LabelPatch, merge_service_labels};
 
@@ -39,6 +43,8 @@ fn template() -> RevisionTemplate {
         }],
         labels: labels(&[("zcd-image-mb", "48"), ("zcd-trigger", "push")]),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     }
 }
 
@@ -206,7 +212,12 @@ async fn template_patch_never_carries_ingress() {
         },
     ];
     let service = run(&h)
-        .update_template(&service_name(), &template(), &traffic)
+        .update_template(
+            &service_name(),
+            &template(),
+            &traffic,
+            ServiceScalingWrite::Reset,
+        )
         .await
         .expect("deploy");
     // The LRO response is the recorded service; ingress comes from the server, not from us.
@@ -245,7 +256,7 @@ async fn direct_vpc_egress_is_sent_only_for_private_ranges_and_only_when_asked()
         subnetwork: "zcd-net-us-central1".into(),
     });
     run(&h)
-        .update_template(&service_name(), &with_vpc, &[])
+        .update_template(&service_name(), &with_vpc, &[], ServiceScalingWrite::Reset)
         .await
         .expect("deploy");
     let body = patch_body(&h).await;
@@ -261,7 +272,12 @@ async fn direct_vpc_egress_is_sent_only_for_private_ranges_and_only_when_asked()
     let h = Harness::start().await;
     mount_done_patch(&h, "template,scaling").await;
     run(&h)
-        .update_template(&service_name(), &template(), &[])
+        .update_template(
+            &service_name(),
+            &template(),
+            &[],
+            ServiceScalingWrite::Reset,
+        )
         .await
         .expect("deploy");
     let body = patch_body(&h).await;
@@ -273,7 +289,12 @@ async fn template_patch_without_traffic_keeps_the_current_split() {
     let h = Harness::start().await;
     mount_done_patch(&h, "template,scaling").await;
     run(&h)
-        .update_template(&service_name(), &template(), &[])
+        .update_template(
+            &service_name(),
+            &template(),
+            &[],
+            ServiceScalingWrite::Reset,
+        )
         .await
         .expect("deploy");
     let body = patch_body(&h).await;
@@ -299,7 +320,12 @@ async fn template_patch_keeps_the_service_level_maximum() {
         .await;
     mount_done_patch(&h, "template,scaling").await;
     run(&h)
-        .update_template(&service_name(), &template(), &[])
+        .update_template(
+            &service_name(),
+            &template(),
+            &[],
+            ServiceScalingWrite::Reset,
+        )
         .await
         .expect("deploy");
     let body = patch_body(&h).await;
@@ -522,6 +548,8 @@ async fn kill_switch_service_is_internal_single_instance_and_single_request() {
         }],
         labels: Labels::new(),
         vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: Vec::new(),
     };
     let name = zcd_core::ports::ServiceName {
         project: project(),
@@ -565,7 +593,7 @@ async fn invalid_labels_are_refused_before_any_request() {
     let mut bad = template();
     bad.labels.insert("zcd-cost-eur".into(), "1.05".into());
     let err = run(&h)
-        .update_template(&service_name(), &bad, &[])
+        .update_template(&service_name(), &bad, &[], ServiceScalingWrite::Reset)
         .await
         .expect_err("dots are not allowed");
     assert!(matches!(
@@ -748,4 +776,510 @@ async fn iam_members_reads_only_unconditional_bindings_of_the_role() {
         "read only"
     );
     assert_auth_headers(&requests);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Containers: the single-container form stays byte for byte, the maintenance filter is a sidecar
+// ---------------------------------------------------------------------------------------------
+
+/// A template with every optional field set, as the single-container form had it before
+/// sidecars existed.
+fn full_template() -> RevisionTemplate {
+    let project = ProjectId::parse("zcd-spike-1a2b3c").expect("project");
+    RevisionTemplate {
+        concurrency: Some(1),
+        request_timeout: Some(std::time::Duration::from_secs(600)),
+        env: vec![
+            EnvVar {
+                name: "ZCD_SPIKE".into(),
+                value: EnvValue::Literal("1".into()),
+            },
+            EnvVar {
+                name: "DB".into(),
+                value: EnvValue::Secret {
+                    secret: SecretName {
+                        project,
+                        secret: "s".into(),
+                    },
+                    version: "3".into(),
+                },
+            },
+            EnvVar {
+                name: "N".into(),
+                value: EnvValue::SecretByProjectNumber {
+                    project_number: "123".into(),
+                    secret: "t".into(),
+                    version: "latest".into(),
+                },
+            },
+        ],
+        labels: labels(&[("zcd-image-mb", "48")]),
+        vpc_egress: Some(VpcEgress {
+            network: "n".into(),
+            subnetwork: "sn".into(),
+        }),
+        ..template()
+    }
+}
+
+/// Without sidecars the request bodies are exactly the bytes zcd sent before sidecars existed
+/// (captured from the previous adapter): one unnamed container with the app's port.
+#[tokio::test]
+async fn single_container_bodies_are_byte_identical_to_the_previous_form() {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(SERVICE_PATH))
+        .respond_with(json(200, recorded_body("run_services_get.json")))
+        .mount(&h.server)
+        .await;
+    mount_done_patch(&h, "template,scaling,traffic").await;
+    Mock::given(method("POST"))
+        .respond_with(json(200, done_run_operation()))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    let traffic = [TrafficTarget {
+        revision: TrafficRevision::Named("a".into()),
+        percent: 100,
+        tag: Some("zcd-cand".into()),
+    }];
+    run(&h)
+        .update_template(
+            &service_name(),
+            &full_template(),
+            &traffic,
+            ServiceScalingWrite::Reset,
+        )
+        .await
+        .expect("deploy");
+    let created = RevisionTemplate {
+        revision: None,
+        concurrency: None,
+        request_timeout: None,
+        vpc_egress: None,
+        ..full_template()
+    };
+    run(&h)
+        .create_service(
+            &service_name(),
+            &NewService {
+                template: created,
+                ingress: Ingress::All,
+                labels: Labels::new(),
+            },
+        )
+        .await
+        .expect("created");
+    let bodies: Vec<String> = h
+        .requests()
+        .await
+        .iter()
+        .filter(|request| request.method.as_str() != "GET")
+        .map(|request| String::from_utf8(request.body.clone()).expect("UTF-8"))
+        .collect();
+    assert_eq!(bodies, [PATCH_BODY, POST_BODY]);
+    h.server.verify().await;
+}
+
+const PATCH_BODY: &str = concat!(
+    r#"{"scaling":{"maxInstanceCount":20,"minInstanceCount":0,"scalingMode":"AUTOMATIC""#,
+    r#"},"template":{"containers":[{"env":[{"name":"ZCD_SPIKE","value":"1"},{"name":"DB"#,
+    r#"","valueSource":{"secretKeyRef":{"secret":"projects/zcd-spike-1a2b3c/secrets/s","#,
+    r#""version":"3"}}},{"name":"N","valueSource":{"secretKeyRef":{"secret":"projects/1"#,
+    r#"23/secrets/t","version":"latest"}}}],"image":"us-central1-docker.pkg.dev/zcd-spi"#,
+    r#"ke-1a2b3c/zcd-spike/probe:v2","ports":[{"containerPort":8080}],"resources":{"cpu"#,
+    r#"Idle":true,"limits":{"cpu":"1","memory":"256Mi"}}}],"labels":{"zcd-image-mb":"48"#,
+    r#""},"maxInstanceRequestConcurrency":1,"revision":"zcd-s4-us-00004-new","scaling":"#,
+    r#"{"maxInstanceCount":2,"minInstanceCount":0},"serviceAccount":"zcd-run@zcd-spike-"#,
+    r#"1a2b3c.iam.gserviceaccount.com","timeout":"600s","vpcAccess":{"egress":"PRIVATE_"#,
+    r#"RANGES_ONLY","networkInterfaces":[{"network":"n","subnetwork":"sn"}]}},"traffic""#,
+    r#":[{"percent":100,"revision":"a","tag":"zcd-cand","type":"TRAFFIC_TARGET_ALLOCATI"#,
+    r#"ON_TYPE_REVISION"}]}"#,
+);
+
+const POST_BODY: &str = concat!(
+    r#"{"ingress":"INGRESS_TRAFFIC_ALL","labels":{},"template":{"containers":[{"env":[{"#,
+    r#""name":"ZCD_SPIKE","value":"1"},{"name":"DB","valueSource":{"secretKeyRef":{"sec"#,
+    r#"ret":"projects/zcd-spike-1a2b3c/secrets/s","version":"3"}}},{"name":"N","valueSo"#,
+    r#"urce":{"secretKeyRef":{"secret":"projects/123/secrets/t","version":"latest"}}}],"#,
+    r#""image":"us-central1-docker.pkg.dev/zcd-spike-1a2b3c/zcd-spike/probe:v2","ports""#,
+    r#":[{"containerPort":8080}],"resources":{"cpuIdle":true,"limits":{"cpu":"1","memor"#,
+    r#"y":"256Mi"}}}],"labels":{"zcd-image-mb":"48"},"scaling":{"maxInstanceCount":2,"m"#,
+    r#"inInstanceCount":0},"serviceAccount":"zcd-run@zcd-spike-1a2b3c.iam.gserviceaccou"#,
+    r#"nt.com"}}"#,
+);
+
+const BLOG_PATH: &str = "/v2/projects/zcd-home-4f2a1c/locations/europe-west1/services/blog";
+
+fn blog() -> ServiceName {
+    ServiceName {
+        project: home(),
+        region: "europe-west1".into(),
+        service: "blog".into(),
+    }
+}
+
+/// The revision of `run_services_get_maintenance.json`: the app behind the maintenance filter.
+fn maintenance_template() -> RevisionTemplate {
+    RevisionTemplate {
+        revision: Some("blog-00005-mnt".into()),
+        image: format!(
+            "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-apps/blog@sha256:{}",
+            "c".repeat(64)
+        ),
+        port: 8080,
+        memory: "512Mi".into(),
+        cpu: 1,
+        min_instances: 0,
+        max_instances: 2,
+        concurrency: None,
+        request_timeout: None,
+        service_account: "zcd-run@zcd-home-4f2a1c.iam.gserviceaccount.com".into(),
+        env: vec![
+            EnvVar {
+                name: "ZCD_MAINTENANCE".into(),
+                value: EnvValue::Literal("1".into()),
+            },
+            EnvVar {
+                name: "API_KEY".into(),
+                value: EnvValue::Secret {
+                    secret: SecretName {
+                        project: home(),
+                        secret: "zcd-blog-API_KEY".into(),
+                    },
+                    version: "3".into(),
+                },
+            },
+        ],
+        labels: labels(&[("zcd-commit", "abc1234")]),
+        vpc_egress: None,
+        cloudsql_instances: Vec::new(),
+        sidecars: vec![filter_sidecar()],
+    }
+}
+
+fn filter_sidecar() -> Sidecar {
+    Sidecar {
+        name: FILTER_CONTAINER.into(),
+        image: format!(
+            "europe-west1-docker.pkg.dev/zcd-home-4f2a1c/zcd-system/maintenance@sha256:{}",
+            "d".repeat(64)
+        ),
+        port: Some(8081),
+        cpu: FILTER_CPU.into(),
+        memory: FILTER_MEMORY.into(),
+        env: vec![
+            EnvVar {
+                name: "ZCD_FILTER_PORT".into(),
+                value: EnvValue::Literal("8081".into()),
+            },
+            EnvVar {
+                name: "ZCD_APP_PORT".into(),
+                value: EnvValue::Literal("8080".into()),
+            },
+        ],
+        depends_on_app: true,
+        secret_volume: Some(SecretVolume {
+            secret: SecretName {
+                project: home(),
+                secret: "zcd-maint-page".into(),
+            },
+            version: "1".into(),
+            mount_dir: "/zcd/page".into(),
+            file: "page.html".into(),
+        }),
+    }
+}
+
+/// Sends `template` to the blog service and returns the PATCH body.
+async fn blog_patch_body(template: &RevisionTemplate, scaling: ServiceScalingWrite) -> Value {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOG_PATH))
+        .respond_with(replay_synthetic("run_services_get_maintenance.json"))
+        .mount(&h.server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(BLOG_PATH))
+        .and(query_param("updateMask", "template,scaling"))
+        .respond_with(json(200, done_run_operation()))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    run(&h)
+        .update_template(&blog(), template, &[], scaling)
+        .await
+        .expect("deploy");
+    h.server.verify().await;
+    patch_body(&h).await
+}
+
+/// The live form of the filter: the app first without ports, with an explicit `PORT` and a TCP
+/// startup probe; the filter takes the requests, starts after the app and is request-billed
+/// like it. The fixture holds exactly this form, so every reader (and the kill switch's own
+/// tests) sees what zcd writes.
+#[tokio::test]
+async fn the_maintenance_filter_is_written_as_a_request_billed_sidecar_after_the_app() {
+    let body = blog_patch_body(&maintenance_template(), ServiceScalingWrite::Reset).await;
+    let template = &body["template"];
+    let fixture = synthetic_body("run_services_get_maintenance.json");
+    assert_eq!(template["containers"], fixture["template"]["containers"]);
+    assert_eq!(template["volumes"], fixture["template"]["volumes"]);
+    let app = &template["containers"][0];
+    assert_eq!(app["name"], "app");
+    assert!(app.get("ports").is_none(), "{app}");
+    assert_eq!(
+        app["env"].as_array().expect("env").last(),
+        Some(&json!({"name": "PORT", "value": "8080"}))
+    );
+    assert_eq!(app["startupProbe"]["tcpSocket"]["port"], 8080);
+    assert_eq!(app["resources"]["cpuIdle"], true);
+    let filter = &template["containers"][1];
+    assert_eq!(filter["name"], FILTER_CONTAINER);
+    assert_eq!(filter["ports"], json!([{"containerPort": 8081}]));
+    assert_eq!(filter["dependsOn"], json!(["app"]));
+    assert_eq!(filter["resources"]["cpuIdle"], true);
+    assert_eq!(
+        filter["resources"]["limits"],
+        json!({"cpu": "0.1", "memory": "128Mi"})
+    );
+    assert_eq!(template["containers"].as_array().map(Vec::len), Some(2));
+    assert!(!contains_key(&body, "ingress"), "{body}");
+
+    // Without a page of its own the filter has no volume at all.
+    let mut plain = maintenance_template();
+    plain.sidecars[0].secret_volume = None;
+    let body = blog_patch_body(&plain, ServiceScalingWrite::Reset).await;
+    assert!(body["template"].get("volumes").is_none(), "{body}");
+    assert!(
+        body["template"]["containers"][1]
+            .get("volumeMounts")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn sidecar_mistakes_are_refused_before_any_request() {
+    let mut cases = Vec::new();
+    let mut two_ingress = maintenance_template();
+    two_ingress.sidecars.push(Sidecar {
+        name: "other".into(),
+        ..filter_sidecar()
+    });
+    cases.push(two_ingress);
+    let mut no_ingress = maintenance_template();
+    no_ingress.sidecars[0].port = None;
+    cases.push(no_ingress);
+    let mut same_port = maintenance_template();
+    same_port.sidecars[0].port = Some(8080);
+    cases.push(same_port);
+    let mut named_app = maintenance_template();
+    named_app.sidecars[0].name = "app".into();
+    cases.push(named_app);
+    let mut own_port = maintenance_template();
+    own_port.env.push(EnvVar {
+        name: "PORT".into(),
+        value: EnvValue::Literal("8080".into()),
+    });
+    cases.push(own_port);
+    // Readers know only the maintenance filter as a sidecar: any other name is refused.
+    let mut renamed = maintenance_template();
+    renamed.sidecars[0].name = "proxy".into();
+    cases.push(renamed);
+    // Cloud Run reserves PORT: a sidecar cannot set it.
+    let mut sidecar_port = maintenance_template();
+    sidecar_port.sidecars[0].env.push(EnvVar {
+        name: "PORT".into(),
+        value: EnvValue::Literal("8081".into()),
+    });
+    cases.push(sidecar_port);
+    let mut latest = maintenance_template();
+    if let Some(volume) = &mut latest.sidecars[0].secret_volume {
+        volume.version = "latest".into();
+    }
+    cases.push(latest);
+    let mut relative = maintenance_template();
+    if let Some(volume) = &mut relative.sidecars[0].secret_volume {
+        volume.mount_dir = "zcd/page".into();
+    }
+    cases.push(relative);
+    for bad in cases {
+        let h = Harness::start().await;
+        let err = run(&h)
+            .update_template(&blog(), &bad, &[], ServiceScalingWrite::Reset)
+            .await
+            .expect_err("refused");
+        assert!(matches!(err, PortError::InvalidArgument { .. }), "{err:?}");
+        assert!(h.requests().await.is_empty());
+    }
+}
+
+/// A paid app keeps its minimum at the service level; the service-level maximum Google set
+/// goes back with it, and a minimum above it is refused before the PATCH.
+#[tokio::test]
+async fn kept_instances_set_the_service_level_minimum_and_keep_the_maximum() {
+    let body = blog_patch_body(
+        &maintenance_template(),
+        ServiceScalingWrite::Keep { min: 1 },
+    )
+    .await;
+    assert_eq!(
+        body["scaling"],
+        json!({"scalingMode": "AUTOMATIC", "minInstanceCount": 1, "maxInstanceCount": 20})
+    );
+    // The template itself still keeps none.
+    assert_eq!(body["template"]["scaling"]["minInstanceCount"], 0);
+
+    // Above the revision maximum: refused before any request.
+    let h = Harness::start().await;
+    let err = run(&h)
+        .update_template(
+            &blog(),
+            &maintenance_template(),
+            &[],
+            ServiceScalingWrite::Keep { min: 3 },
+        )
+        .await
+        .expect_err("above the revision maximum");
+    assert!(
+        matches!(&err, PortError::InvalidArgument { message } if message.contains("revision maximum 2")),
+        "{err:?}"
+    );
+    assert!(h.requests().await.is_empty());
+
+    // Within the revision maximum but above the service-level one: refused after the read.
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOG_PATH))
+        .respond_with(replay_synthetic("run_services_get_maintenance.json"))
+        .mount(&h.server)
+        .await;
+    let wide = RevisionTemplate {
+        max_instances: 30,
+        ..maintenance_template()
+    };
+    let err = run(&h)
+        .update_template(&blog(), &wide, &[], ServiceScalingWrite::Keep { min: 21 })
+        .await
+        .expect_err("above the maximum");
+    assert!(
+        matches!(&err, PortError::InvalidArgument { message } if message.contains("service-level maximum 20")),
+        "{err:?}"
+    );
+    let methods: Vec<_> = h
+        .requests()
+        .await
+        .iter()
+        .map(|r| r.method.to_string())
+        .collect();
+    assert_eq!(methods, ["GET"]);
+}
+
+/// Reads find the app by name: its image, not the filter's; the filter as a sidecar.
+#[tokio::test]
+async fn a_service_behind_the_filter_reads_the_app_and_names_the_sidecar() {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOG_PATH))
+        .respond_with(replay_synthetic("run_services_get_maintenance.json"))
+        .mount(&h.server)
+        .await;
+    let api = run(&h);
+    let service = api
+        .get_service(&blog())
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(service.image, Some(maintenance_template().image));
+    assert_eq!(service.sidecars, [FILTER_CONTAINER]);
+    assert!(service.unexpected_containers.is_empty());
+    let summary = api
+        .template_summary(&blog())
+        .await
+        .expect("read")
+        .expect("exists");
+    assert_eq!(summary.image, Some(maintenance_template().image));
+    assert_eq!(summary.memory.as_deref(), Some("512Mi"));
+    assert_eq!(summary.cpu.as_deref(), Some("1"));
+    assert_eq!(summary.cpu_idle, Some(true));
+    assert_eq!(summary.env, maintenance_template().app_env());
+    assert_eq!(summary.sidecars, [FILTER_CONTAINER]);
+    assert!(summary.unexpected_containers.is_empty());
+}
+
+/// A container zcd did not write is reported, by name or by position when unnamed; a sidecar
+/// that keeps CPU allocated makes the whole template CPU always allocated.
+#[tokio::test]
+async fn unknown_containers_are_reported_and_cpu_is_folded_over_every_container() {
+    let fixture = synthetic_body("run_services_get_maintenance.json");
+    let mut extra = fixture.clone();
+    let containers = extra["template"]["containers"]
+        .as_array_mut()
+        .expect("containers");
+    containers.push(json!({"name": "proxy", "image": "nginx"}));
+    containers.push(json!({"image": "busybox"}));
+    let mut always_on = fixture.clone();
+    always_on["template"]["containers"][1]["resources"]
+        .as_object_mut()
+        .expect("resources")
+        .remove("cpuIdle");
+    // The filter first: the ingress container need not be first (verified live).
+    let mut reordered = fixture.clone();
+    reordered["template"]["containers"]
+        .as_array_mut()
+        .expect("containers")
+        .reverse();
+    for (body, unexpected, cpu_idle) in [
+        (extra, vec!["proxy", "#3"], Some(true)),
+        (always_on, vec![], Some(false)),
+        (reordered, vec![], Some(true)),
+    ] {
+        let h = Harness::start().await;
+        Mock::given(method("GET"))
+            .and(path(BLOG_PATH))
+            .respond_with(json(200, body))
+            .mount(&h.server)
+            .await;
+        let api = run(&h);
+        let service = api
+            .get_service(&blog())
+            .await
+            .expect("get")
+            .expect("exists");
+        assert_eq!(service.image, Some(maintenance_template().image));
+        assert_eq!(service.unexpected_containers, unexpected);
+        let summary = api
+            .template_summary(&blog())
+            .await
+            .expect("read")
+            .expect("exists");
+        assert_eq!(summary.cpu_idle, cpu_idle);
+        assert_eq!(summary.unexpected_containers, unexpected);
+        assert_eq!(summary.image, Some(maintenance_template().image));
+    }
+}
+
+/// The single unnamed container of a service zcd deployed before sidecars existed is the app.
+#[tokio::test]
+async fn an_unnamed_single_container_is_the_app() {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(SERVICE_PATH))
+        .respond_with(replay("run_services_get.json"))
+        .mount(&h.server)
+        .await;
+    let api = run(&h);
+    let service = api
+        .get_service(&service_name())
+        .await
+        .expect("get")
+        .expect("exists");
+    assert!(service.sidecars.is_empty() && service.unexpected_containers.is_empty());
+    let summary = api
+        .template_summary(&service_name())
+        .await
+        .expect("read")
+        .expect("exists");
+    assert!(summary.sidecars.is_empty() && summary.unexpected_containers.is_empty());
+    assert_eq!(summary.cpu_idle, Some(true));
 }

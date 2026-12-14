@@ -4,7 +4,10 @@
 
 use async_trait::async_trait;
 
-use super::{Generation, IamPolicy, Labels, ObjectName, PortError, ProjectId, WritePrecondition};
+use super::{
+    Generation, IamPolicy, Labels, ObjectName, PortError, ProjectId, ProjectNumber,
+    WritePrecondition,
+};
 
 /// A bucket to create. zcd buckets are always Standard class with uniform bucket-level access
 /// and public access prevention enforced; the location is `us-central1` for the free tier.
@@ -36,6 +39,8 @@ pub struct Bucket {
     /// `defaultEventBasedHold`: every new object gets an event-based hold, so it cannot be
     /// replaced until someone releases it.
     pub default_event_based_hold: bool,
+    /// `projectNumber`: the project the bucket belongs to (`None` when the answer names none).
+    pub project_number: Option<ProjectNumber>,
 }
 
 /// A bucket's `retentionPolicy`.
@@ -95,4 +100,11 @@ pub trait BucketsApi: Send + Sync {
         content_type: &str,
         precondition: Option<WritePrecondition>,
     ) -> Result<Generation, PortError>;
+    /// Deletes every object of the bucket, then the bucket (the export bucket of a move).
+    /// [`PortError::NotFound`] when there is no such bucket.
+    async fn delete_bucket(&self, name: &str) -> Result<(), PortError> {
+        Err(PortError::Unsupported {
+            message: format!("deleting the bucket gs://{name} is not supported"),
+        })
+    }
 }

@@ -43,12 +43,15 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::audit::is_system;
+use crate::ks_guard::merge_mirrors;
+use crate::ks_state::Amount;
 use crate::ks_state::{KsState, LABEL_KS_DEGRADED, Timestamp, state_bucket, state_object};
 use crate::manifest::LABEL_PROJECT;
 use crate::ports::{
-    ComputeApi, FirestoreApi, HostingApi, HostingConfig, Ingress, NeonApi, ObjectName, PortError,
-    Project, ProjectId, ProjectNumber, ProjectState, ProjectsApi, ReleaseKind, RevisionName,
-    RewriteTarget, RunApi, SecretsApi, Service, Site, StateStore, UrlPattern,
+    BillingApi, BudgetsApi, ComputeApi, FirestoreApi, HostingApi, HostingConfig, Ingress, Labels,
+    NeonApi, ObjectName, PortError, Project, ProjectId, ProjectNumber, ProjectState, ProjectsApi,
+    ReleaseKind, RevisionName, RewriteTarget, RunApi, SecretsApi, Service, Site, SpendCapOutput,
+    StateStore, UrlPattern,
 };
 use crate::preview::preview_service_name;
 use crate::reconcile::app_account::app_runtime_account_id;
@@ -56,11 +59,18 @@ use crate::reconcile::deploy::metrics::{
     LABEL_BUILD_S, LABEL_COLD_MS, LABEL_COMMIT, LABEL_IMAGE_MB, LABEL_TRIGGER,
 };
 use crate::reconcile::firestore::{DEFAULT_DATABASE, app_account_of_member, data_role_members};
+use crate::reconcile::graduate::ceiling::{format_money, month_forecast, round_up_minor};
+use crate::reconcile::graduate::labels::LABEL_GRADUATE;
+use crate::reconcile::graduate::progress::{
+    self as graduate_progress, Pointer, PointerStage, Progress,
+};
+use crate::reconcile::graduate::{Direction, Stage};
 use crate::reconcile::init::{LABEL_APP, LABEL_HOST, LABEL_REGION, QuotaScope};
 use crate::reconcile::neon::{
     ANNOTATION_NEON_BRANCH, ANNOTATION_NEON_PROJECT, database_secret_app,
 };
 use crate::reconcile::revive::history::{self, SpendPoint, TripwireMark};
+use crate::reconcile::revive::spend_cap_of;
 use crate::routes::route_path_of;
 
 /// Version of the [`Inventory`] document. A new version is a breaking change.
@@ -84,6 +94,16 @@ pub struct InventoryPorts<'a> {
     pub secrets: Option<&'a dyn SecretsApi>,
     /// Cleared for the project search, switched to each project before its reads.
     pub quota: &'a dyn QuotaScope,
+    /// Billing and budgets, for the spend cap of a paid project; `None` reads neither
+    /// ([`SpendCapView::NotRead`]).
+    pub budgets: Option<BudgetReads<'a>>,
+}
+
+/// The billing link and the budgets of a project.
+#[derive(Clone, Copy)]
+pub struct BudgetReads<'a> {
+    pub billing: &'a dyn BillingApi,
+    pub budgets: &'a dyn BudgetsApi,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -137,12 +157,19 @@ pub struct ProjectRow {
     pub cost: CostView,
     /// Every read of this project succeeded (no warning names it).
     pub complete: bool,
+    /// An app's paid project (label `zcd-graduate`): its ceiling, spend cap and move; `null`
+    /// for any other project.
+    pub graduate: Option<GraduateRow>,
+    /// Apps that moved from this project to a paid project of their own, by the pointers in its
+    /// state bucket, sorted by app.
+    pub moved_apps: Vec<MovedAppRow>,
     /// The kill-switch state when `kill_switch` is `ok` (the dashboard shows its hard stop and
     /// re-arm). Not part of the JSON.
     #[serde(skip)]
     pub state: Option<KsState>,
-    /// `zcd-ks-degraded` of the kill-switch service: the kill switch closed the project while its
-    /// state object refused every write (the dashboard says so). Not part of the JSON.
+    /// `zcd-ks-degraded` of the kill-switch service (of a paid project: its own label first): the
+    /// kill switch closed the project while its state object refused every write (the dashboard
+    /// says so). Not part of the JSON.
     #[serde(skip)]
     pub kill_switch_degraded: Option<String>,
     /// The real spend records of this billing month, oldest first (the dashboard's chart). Not
@@ -153,6 +180,88 @@ pub struct ProjectRow {
     /// part of the JSON.
     #[serde(skip)]
     pub tripwire_marks: Vec<TripwireMark>,
+}
+
+/// An app's paid project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GraduateRow {
+    /// The app (label `zcd-graduate`).
+    pub app: String,
+    /// The monthly ceiling P in `currency` (kill-switch state); `null` without a readable state
+    /// with graduate settings.
+    pub ceiling: Option<String>,
+    /// ISO 4217 code of the billing account.
+    pub currency: Option<String>,
+    /// `alert`, `stop` or `unlink`.
+    pub on_ceiling: Option<String>,
+    /// Fixed monthly costs a stop does not remove (database, stored data).
+    pub fixed_monthly: Option<String>,
+    /// Where the month is heading if it goes on as it went so far: `cost_this_month`, the
+    /// variable spend so far spread over the rest of the month, and the fixed costs still to
+    /// come. `null` without a ceiling or a recorded spend.
+    pub forecast: Option<String>,
+    pub spend_cap: SpendCapView,
+    /// The kill-switch mirror `zcd-ks-level`: the higher of the project's label and its own
+    /// kill-switch service's (0, 50, 100); `null` when neither has a valid one.
+    pub mirror_level: Option<u8>,
+    /// The move (progress object in the state bucket); `null` when none is recorded or it
+    /// cannot be read (see `warnings`).
+    pub move_progress: Option<MoveRow>,
+    /// With `on_ceiling = alert`: the spend reached the ceiling this billing month.
+    pub ceiling_alert: Option<CeilingAlertRow>,
+}
+
+/// Google's spend cap of a paid project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpendCapView {
+    /// The cap is set and not reached.
+    Configured,
+    /// The cap is reached: every Cloud Run service of the project answers 503.
+    Enforced,
+    /// Lifted until the next billing month.
+    AwaitingNextPeriod,
+    /// A state zcd does not know.
+    Other,
+    /// No spend-cap budget (`on_ceiling = alert` sets none).
+    None,
+    /// Not read: no billing access was given.
+    NotRead,
+    /// The budgets could not be read (see `warnings`).
+    Unreadable,
+}
+
+/// A move between a zero-cost and a paid project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MoveRow {
+    /// `up` (`zcd graduate`) or `down` (`zcd downgrade`).
+    pub direction: String,
+    pub from_project: String,
+    pub to_project: String,
+    /// The stage under way: `create`, `ci`, `data`, `switch`, `cleanup`, or `done` once cleanup
+    /// finished.
+    pub stage: String,
+    /// Maintenance mode (the app is read-only) is on.
+    pub maintenance: bool,
+    /// Since when maintenance mode is on.
+    pub maintenance_since: Option<String>,
+}
+
+/// The spend that reached the ceiling of a paid project in alert mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CeilingAlertRow {
+    pub cost: String,
+    /// When the kill switch recorded it.
+    pub at: String,
+}
+
+/// An app that moved out of a zero-cost project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MovedAppRow {
+    pub app: String,
+    pub to_project: String,
+    /// How far the move got: `create` … `cleanup`, or `done`.
+    pub stage: String,
 }
 
 /// What zcd found of the kill-switch state object.
@@ -399,8 +508,8 @@ struct Part {
     data_accounts: Vec<(String, String)>,
     /// The Neon projects were listed (a link to a project missing from that list is a warning).
     neon_listed: bool,
-    /// `zcd-ks-degraded` of a project's kill-switch service: (project, value).
-    degraded: Vec<(String, String)>,
+    /// Labels of a project's kill-switch service: (project, labels).
+    killswitch_labels: Vec<(String, Labels)>,
     warnings: Vec<Warning>,
     reads_ok: usize,
 }
@@ -442,7 +551,7 @@ impl Part {
         self.links.extend(other.links);
         self.data_accounts.extend(other.data_accounts);
         self.neon_listed |= other.neon_listed;
-        self.degraded.extend(other.degraded);
+        self.killswitch_labels.extend(other.killswitch_labels);
         self.warnings.extend(other.warnings);
         self.reads_ok += other.reads_ok;
     }
@@ -459,6 +568,8 @@ struct Target {
 #[derive(Clone)]
 pub struct Found {
     interval: Timestamp,
+    /// When the inventory was asked for (the forecast of a paid project).
+    at: Timestamp,
     targets: Vec<Target>,
     part: Part,
 }
@@ -489,11 +600,12 @@ pub async fn collect(
     let found = find(ports, requested, now).await;
     let Found {
         interval,
+        at,
         targets,
         mut part,
     } = found;
     for target in targets {
-        part.merge(read_project(ports, target, &interval).await);
+        part.merge(read_project(ports, target, &interval, &at).await);
     }
     ports.quota.bootstrap();
     if let Some(neon) = ports.neon {
@@ -514,6 +626,7 @@ pub async fn find(
     let targets = find_projects(ports, requested, &mut part).await;
     Found {
         interval: history::interval_start(now),
+        at: Timestamp::from_system_time(now),
         targets,
         part,
     }
@@ -530,16 +643,18 @@ pub async fn read_found<'a>(
 ) -> Inventory {
     let Found {
         interval,
+        at,
         targets,
         mut part,
     } = found;
     let interval_ref = &interval;
+    let at_ref = &at;
     let projects = join_all(targets.into_iter().map(|target| async move {
         if target.meta.is_none() {
             return unreadable_project(&target.id);
         }
         match ports_of(&target.id) {
-            Ok(ports) => read_project(ports, target, interval_ref).await,
+            Ok(ports) => read_project(ports, target, interval_ref, at_ref).await,
             Err(message) => {
                 let mut part = unreadable_project(&target.id);
                 part.warn(Some(&target.id), format!("project {}", target.id), message);
@@ -668,6 +783,8 @@ fn unreadable_project(id: &ProjectId) -> Part {
             cost_this_month: None,
             cost: CostView::Unreadable,
             complete: false,
+            graduate: None,
+            moved_apps: Vec::new(),
             state: None,
             kill_switch_degraded: None,
             spend: Vec::new(),
@@ -679,13 +796,19 @@ fn unreadable_project(id: &ProjectId) -> Part {
 
 /// Every read of one project at once, then its row. A project without metadata gets only its
 /// row.
-async fn read_project(ports: InventoryPorts<'_>, target: Target, interval: &Timestamp) -> Part {
+async fn read_project(
+    ports: InventoryPorts<'_>,
+    target: Target,
+    interval: &Timestamp,
+    at: &Timestamp,
+) -> Part {
     let id = &target.id;
     let Some(meta) = target.meta else {
         return unreadable_project(id);
     };
     ports.quota.use_project(id);
-    let (services, sites, firestore, vms, links, state, cost) = futures_util::join!(
+    let paid_app = meta.labels.get(LABEL_GRADUATE).cloned();
+    let (services, sites, firestore, vms, links, state, cost, paid_reads, moved) = futures_util::join!(
         read_services(ports, id),
         read_sites(ports, id),
         read_firestore(ports, id),
@@ -693,6 +816,8 @@ async fn read_project(ports: InventoryPorts<'_>, target: Target, interval: &Time
         read_links(ports, id),
         read_state(ports, id, meta.number),
         read_cost(ports, id, meta.number, interval),
+        read_paid(ports, id, meta.number, paid_app.is_some()),
+        read_moved(ports, id, meta.number, paid_app.is_none()),
     );
     let mut part = Part::default();
     let mut firestore = firestore;
@@ -704,13 +829,43 @@ async fn read_project(ports: InventoryPorts<'_>, target: Target, interval: &Time
     part.merge(state_part);
     let (cost_part, cost_this_month, cost, (spend, tripwire_marks)) = cost;
     part.merge(cost_part);
+    let (paid_part, progress, spend_cap) = paid_reads;
+    part.merge(paid_part);
+    let (moved_part, moved_apps) = moved;
+    part.merge(moved_part);
     let label = |key: &str| meta.labels.get(key).cloned();
     let complete = part.warnings.is_empty();
-    let kill_switch_degraded = part
-        .degraded
+    // A paid project's guard mirrors on the project's labels, or on a kill-switch service of
+    // its own: both are read, the higher level wins ([`merge_mirrors`]).
+    let own_labels = part
+        .killswitch_labels
         .iter()
         .find(|(project, _)| project == id.as_str())
-        .map(|(_, since)| since.clone());
+        .map(|(_, labels)| labels);
+    let mirror = if crate::ks_guard::is_paid_project(&meta.labels) {
+        Some(merge_mirrors(&meta.labels, own_labels))
+    } else {
+        own_labels.cloned()
+    };
+    let kill_switch_degraded = mirror
+        .as_ref()
+        .and_then(|labels| labels.get(LABEL_KS_DEGRADED).cloned());
+    let graduate = paid_app.map(|app| GraduateRow {
+        mirror_level: mirror
+            .as_ref()
+            .and_then(|labels| labels.get(crate::ks_state::LABEL_KS_LEVEL))
+            .and_then(|value| crate::ks_state::TripLevel::from_label(value))
+            .map(crate::ks_state::TripLevel::as_u8),
+        ..graduate_row(
+            app,
+            state.as_ref(),
+            cost_this_month.as_deref(),
+            interval,
+            at,
+            progress.as_ref(),
+            spend_cap,
+        )
+    });
     part.projects.push(ProjectRow {
         project: id.to_string(),
         host: label(LABEL_HOST),
@@ -721,12 +876,180 @@ async fn read_project(ports: InventoryPorts<'_>, target: Target, interval: &Time
         cost_this_month,
         cost,
         complete,
+        graduate,
+        moved_apps,
         state,
         kill_switch_degraded,
         spend,
         tripwire_marks,
     });
     part
+}
+
+/// The row of a paid project from what was read (the mirror level is filled in by the caller).
+fn graduate_row(
+    app: String,
+    state: Option<&KsState>,
+    cost: Option<&str>,
+    interval: &Timestamp,
+    at: &Timestamp,
+    progress: Option<&Progress>,
+    spend_cap: SpendCapView,
+) -> GraduateRow {
+    let settings = state.and_then(|state| state.graduate.as_ref());
+    let money = |amount: Amount| {
+        settings.map_or_else(
+            || amount.to_string(),
+            |settings| format_money(amount, &settings.currency),
+        )
+    };
+    let forecast = settings.and_then(|settings| {
+        let cost: Amount = cost?.parse().ok()?;
+        month_forecast(cost, settings.fixed_monthly, interval, at)
+            .and_then(|forecast| round_up_minor(forecast, &settings.currency))
+            .map(money)
+    });
+    let ceiling_alert = settings
+        .and_then(|settings| settings.ceiling_alert.as_ref())
+        .filter(|alert| history::billing_month(&alert.interval) == history::billing_month(interval))
+        .map(|alert| CeilingAlertRow {
+            cost: money(alert.cost),
+            at: alert.at.as_str().to_owned(),
+        });
+    GraduateRow {
+        app,
+        ceiling: settings.map(|settings| money(settings.ceiling)),
+        currency: settings.map(|settings| settings.currency.clone()),
+        on_ceiling: settings.map(|settings| settings.on_ceiling.label().to_owned()),
+        fixed_monthly: settings.map(|settings| money(settings.fixed_monthly)),
+        forecast,
+        spend_cap,
+        mirror_level: None,
+        move_progress: progress.map(|progress| MoveRow {
+            direction: match progress.direction {
+                Direction::Up => "up",
+                Direction::Down => "down",
+            }
+            .to_owned(),
+            from_project: progress.from_project.to_string(),
+            to_project: progress.to_project.to_string(),
+            stage: if progress.stage_finished(Stage::Cleanup) {
+                "done".to_owned()
+            } else {
+                progress.stage.as_str().to_owned()
+            },
+            maintenance: progress.maintenance.on,
+            maintenance_since: progress
+                .maintenance
+                .since
+                .as_ref()
+                .filter(|_| progress.maintenance.on)
+                .map(|since| since.as_str().to_owned()),
+        }),
+        ceiling_alert,
+    }
+}
+
+/// A paid project's progress object and spend cap (nothing for another project).
+async fn read_paid(
+    ports: InventoryPorts<'_>,
+    id: &ProjectId,
+    number: ProjectNumber,
+    paid: bool,
+) -> (Part, Option<Progress>, SpendCapView) {
+    let mut part = Part::default();
+    if !paid {
+        return (part, None, SpendCapView::NotRead);
+    }
+    let progress_at = graduate_progress::progress_location(number);
+    let progress = async {
+        match ports.objects.read(&progress_at).await {
+            Ok(Some(stored)) => {
+                graduate_progress::parse_progress(&progress_at, &stored.bytes).map(Some)
+            }
+            Ok(None) => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    let spend_cap = async {
+        let Some(reads) = ports.budgets else {
+            return Ok(None);
+        };
+        let account = match reads.billing.billing_info(id).await?.account {
+            Some(account) => account,
+            None => return Ok(Some(None)),
+        };
+        spend_cap_of(reads.budgets, id, &account.0)
+            .await
+            .map(|found| Some(found.map(|(_, cap)| cap)))
+    };
+    let (progress, spend_cap) = join(progress, spend_cap).await;
+    let progress = part.take(Some(id), "move progress", progress).flatten();
+    let spend_cap = match part.take(Some(id), "spend cap", spend_cap) {
+        None => SpendCapView::Unreadable,
+        Some(None) => SpendCapView::NotRead,
+        Some(Some(None) | Some(Some(None))) => SpendCapView::None,
+        Some(Some(Some(Some(cap)))) => match cap.output {
+            SpendCapOutput::Configured => SpendCapView::Configured,
+            SpendCapOutput::Enforced => SpendCapView::Enforced,
+            SpendCapOutput::AwaitingNextPeriod => SpendCapView::AwaitingNextPeriod,
+            SpendCapOutput::Other(_) => SpendCapView::Other,
+        },
+    };
+    (part, progress, spend_cap)
+}
+
+/// The pointers of the apps that moved out of a zero-cost project (`graduate/<app>.json`).
+async fn read_moved(
+    ports: InventoryPorts<'_>,
+    id: &ProjectId,
+    number: ProjectNumber,
+    zero_cost: bool,
+) -> (Part, Vec<MovedAppRow>) {
+    let mut part = Part::default();
+    if !zero_cost {
+        return (part, Vec::new());
+    }
+    let bucket = state_bucket(number);
+    let listed = ports.objects.list(&bucket, "graduate/").await;
+    let Some(names) = part.take(Some(id), "moved apps", listed) else {
+        return (part, Vec::new());
+    };
+    let pointers = names.into_iter().filter_map(|name| {
+        let app = name
+            .object
+            .strip_prefix("graduate/")?
+            .strip_suffix(".json")?
+            .to_owned();
+        (!app.contains('/') && !app.is_empty()).then_some((app, name))
+    });
+    let reads = join_all(pointers.map(|(app, name)| async move {
+        let read = ports.objects.read(&name).await;
+        (app, name, read)
+    }))
+    .await;
+    let mut rows = Vec::new();
+    for (app, name, read) in reads {
+        let source = format!("pointer gs://{}/{}", name.bucket, name.object);
+        let Some(Some(stored)) = part.take(Some(id), source.clone(), read) else {
+            continue;
+        };
+        match serde_json::from_slice::<Pointer>(&stored.bytes) {
+            // The app came back with a downgrade: it is not moved any more.
+            Ok(pointer) if pointer.stage == PointerStage::Back => {}
+            Ok(pointer) => rows.push(MovedAppRow {
+                app,
+                to_project: pointer.to_project.to_string(),
+                stage: serde_json::to_value(pointer.stage)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            }),
+            Err(err) => part.warn(Some(id), source, format!("does not parse: {err}")),
+        }
+    }
+    rows.sort_by(|a, b| a.app.cmp(&b.app));
+    (part, rows)
 }
 
 /// What a service is for (see the module docs).
@@ -755,12 +1078,11 @@ async fn read_services(ports: InventoryPorts<'_>, id: &ProjectId) -> Part {
         return part;
     };
     let own = crate::ks_guard::killswitch_service(id);
-    part.degraded.extend(
+    part.killswitch_labels.extend(
         services
             .iter()
             .filter(|service| service.name == own)
-            .filter_map(|service| service.labels.get(LABEL_KS_DEGRADED))
-            .map(|since| (id.to_string(), since.clone())),
+            .map(|service| (id.to_string(), service.labels.clone())),
     );
     let rows = join_all(
         services

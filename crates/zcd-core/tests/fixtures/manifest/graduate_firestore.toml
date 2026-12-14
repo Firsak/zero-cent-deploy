@@ -1,0 +1,10 @@
+# api-firestore manifest graduating with its Firestore collections, alert only.
+schema = 1
+name = "notes"
+recipe = "api-firestore"
+project = "zcd-home-4f2a1c"
+
+[graduate]
+ceiling = 1500
+on_ceiling = "alert"
+firestore_collections = ["notes", "users"]

@@ -14,6 +14,9 @@
 //!   missing, so objects without them stay valid both ways.
 //! * Money is a decimal string ([`Amount`], fixed point, never `f64`); interval keys are the raw
 //!   `costIntervalStart` strings ([`Timestamp`]).
+//! * Schema 1 is the state of a zero-cost project; schema 2 the state of the paid project of a
+//!   graduated app: schema 1 plus [`GraduateState`]. Both are read; schema 1 with `graduate` or
+//!   schema 2 without it is corrupt. The written `schema` follows `graduate`.
 //!
 //! zcd writes this object in `zcd init` (create-only, [`KsState::fresh`]), in `zcd revive` and in
 //! `zcd doctor --repair-state`, always with `ifGenerationMatch`.
@@ -28,8 +31,11 @@ use serde_json::{Map, Value};
 
 use crate::ports::{Money, ObjectName, ProjectNumber, ServiceScaling};
 
-/// Format version of the state object (`schema`). Any other value is "corrupt".
+/// Format version of the state object (`schema`) of a zero-cost project.
 pub const STATE_SCHEMA: u32 = 1;
+/// Format version of the state of a graduated app's paid project: [`STATE_SCHEMA`] plus
+/// [`KsState::graduate`]. Any version other than these two is "corrupt".
+pub const STATE_SCHEMA_GRADUATE: u32 = 2;
 /// Object name of the state inside the state bucket.
 pub const STATE_OBJECT: &str = "killswitch/state.json";
 /// Mirror label on the kill-switch service: the trip level CI reads.
@@ -108,10 +114,11 @@ pub fn state_object(number: ProjectNumber) -> ObjectName {
 /// [`crate::ks_guard::EXIT_STATE_INVALID`] until `zcd doctor --repair-state`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KsStateError {
-    /// Not JSON, or JSON that does not match schema 1.
+    /// Not JSON, or JSON that does not match schema 1 or 2.
     #[error("kill-switch state is corrupt: {0}")]
     Corrupt(String),
-    /// Encoding failed (cannot happen for values built through this module's types).
+    /// Encoding refused: the state breaks a rule [`KsState::validate`] checks (see
+    /// [`KsState::to_canonical_bytes`]), or serde failed (cannot happen for this module's types).
     #[error("cannot encode the kill-switch state: {0}")]
     Encode(String),
 }
@@ -779,11 +786,129 @@ impl Tripwire {
     }
 }
 
-/// The whole state object (schema 1).
+/// What the kill switch of a graduated app does when the spend reaches the ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnCeiling {
+    /// Closes nothing; records [`GraduateState::ceiling_alert`] and alerts.
+    Alert,
+    /// Reversible stop (the default).
+    Stop,
+    /// Reversible stop, billing unlink at 100 %: the hard stop is on.
+    Unlink,
+}
+
+impl OnCeiling {
+    /// The `zcd-grad-on-ceiling` mirror value (also the state value).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::Stop => "stop",
+            Self::Unlink => "unlink",
+        }
+    }
+
+    /// The value for `alert`, `stop` or `unlink`; `None` otherwise.
+    pub fn from_label(value: &str) -> Option<Self> {
+        match value {
+            "alert" => Some(Self::Alert),
+            "stop" => Some(Self::Stop),
+            "unlink" => Some(Self::Unlink),
+            _ => None,
+        }
+    }
+
+    /// The hard-stop mode that goes with it: on exactly for [`OnCeiling::Unlink`].
+    pub fn hard_stop(self) -> HardStopMode {
+        if self == Self::Unlink {
+            HardStopMode::On
+        } else {
+            HardStopMode::Off
+        }
+    }
+}
+
+/// `on_ceiling = alert`: the last budget message that reached the ceiling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CeilingAlert {
+    /// Its `costIntervalStart`.
+    pub interval: Timestamp,
+    /// Its `costAmount`.
+    pub cost: Amount,
+    /// When the kill switch recorded it.
+    pub at: Timestamp,
+}
+
+/// Ceiling settings of a graduated app (schema 2), written by `zcd graduate` in its paid
+/// project. The project labels `zcd-grad-*` mirror them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraduateState {
+    /// The app the project was made for.
+    pub app: String,
+    /// Monthly ceiling in [`Self::currency`], > 0. The kill switch takes the ceiling from here,
+    /// not from the budget amount of a message.
+    pub ceiling: Amount,
+    /// ISO 4217 code of the billing account, upper case.
+    pub currency: String,
+    /// Fixed monthly cost a stop does not remove (database, stored data), >= 0.
+    pub fixed_monthly: Amount,
+    /// The hard stop is on exactly with [`OnCeiling::Unlink`]; [`HardStop`] is the authority.
+    pub on_ceiling: OnCeiling,
+    /// ID of the guard budget (the `budgetId` attribute of its messages).
+    pub budget_id: String,
+    /// Lower-case hex sha256 of the prices object the ceiling was planned with
+    /// ([`crate::reconcile::graduate::prices::GraduatePrices::prices_sha256`]).
+    pub prices_sha256: String,
+    /// Only with [`OnCeiling::Alert`]: the last message that reached the ceiling.
+    #[serde(deserialize_with = "present")]
+    pub ceiling_alert: Option<CeilingAlert>,
+}
+
+impl GraduateState {
+    /// The rules serde types alone do not express.
+    fn validate(&self) -> Result<(), KsStateError> {
+        if self.app.is_empty() || self.budget_id.is_empty() {
+            return Err(corrupt("graduate: app and budget_id must not be empty"));
+        }
+        if !self.ceiling.is_positive() {
+            return Err(corrupt("graduate.ceiling must be positive"));
+        }
+        if self.fixed_monthly < Amount::ZERO {
+            return Err(corrupt("graduate.fixed_monthly must not be negative"));
+        }
+        if !valid_currency(&self.currency) {
+            return Err(corrupt(format!(
+                "graduate.currency `{}` is not an upper-case ISO 4217 code",
+                self.currency
+            )));
+        }
+        if !valid_sha256_hex(&self.prices_sha256) {
+            return Err(corrupt(
+                "graduate.prices_sha256: expected 64 lower-case hex digits",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Three ASCII upper-case letters (ISO 4217 form; the code itself is not looked up).
+pub(crate) fn valid_currency(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// 64 lower-case hex digits.
+pub(crate) fn valid_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The whole state object (schema 1, or 2 with [`KsState::graduate`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KsState {
-    /// Always [`STATE_SCHEMA`].
+    /// [`STATE_SCHEMA`], or [`STATE_SCHEMA_GRADUATE`] with [`Self::graduate`]. The written value
+    /// always follows `graduate` ([`Self::to_canonical_bytes`]).
     pub schema: u32,
     /// `true` if the kill switch rebuilt the object from mirrors; deploys refuse with exit 21
     /// until `zcd doctor --repair-state`.
@@ -809,6 +934,9 @@ pub struct KsState {
     /// Written only when set; missing (or `null`) means the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tripwire: Option<Tripwire>,
+    /// Schema 2 only: the paid project of a graduated app. Missing (or `null`) in schema 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graduate: Option<GraduateState>,
 }
 
 impl KsState {
@@ -848,14 +976,40 @@ impl KsState {
             last_interval_seen: None,
             hard_stop,
             tripwire: None,
+            graduate: None,
+        }
+    }
+
+    /// The object `zcd graduate` creates in the paid project (schema 2). The hard-stop mode
+    /// must go with `graduate.on_ceiling` ([`OnCeiling::hard_stop`]), or [`Self::validate`]
+    /// refuses it.
+    pub fn fresh_graduate(hard_stop: HardStop, graduate: GraduateState) -> Self {
+        let mut state = Self::fresh(hard_stop);
+        state.set_graduate(Some(graduate));
+        state
+    }
+
+    /// Sets or removes the graduate settings and the schema version that goes with them
+    /// (`zcd downgrade` removes them: schema 1 again).
+    pub fn set_graduate(&mut self, graduate: Option<GraduateState>) {
+        self.schema = Self::schema_for(graduate.is_some());
+        self.graduate = graduate;
+    }
+
+    /// The schema version of a state with or without graduate settings.
+    pub fn schema_for(graduated: bool) -> u32 {
+        if graduated {
+            STATE_SCHEMA_GRADUATE
+        } else {
+            STATE_SCHEMA
         }
     }
 
     /// Parses and validates a state object with the same rules as the Python reader
     /// (`zcd_killswitch.state.loads`): anything unexpected is [`KsStateError::Corrupt`].
     pub fn parse(bytes: &[u8]) -> Result<Self, KsStateError> {
-        let state: Self =
-            serde_json::from_slice(bytes).map_err(|err| corrupt(format!("not schema 1: {err}")))?;
+        let state: Self = serde_json::from_slice(bytes)
+            .map_err(|err| corrupt(format!("not schema 1 or 2: {err}")))?;
         state.validate()?;
         Ok(state)
     }
@@ -863,8 +1017,34 @@ impl KsState {
     /// Checks the rules serde types alone do not express (schema `minLength`, `const`, the
     /// `if/then` blocks).
     pub fn validate(&self) -> Result<(), KsStateError> {
-        if self.schema != STATE_SCHEMA {
-            return Err(corrupt(format!("unsupported schema {}", self.schema)));
+        self.validate_as(self.schema)
+    }
+
+    /// [`Self::validate`] for the state written with `schema`.
+    fn validate_as(&self, schema: u32) -> Result<(), KsStateError> {
+        if schema != STATE_SCHEMA && schema != STATE_SCHEMA_GRADUATE {
+            return Err(corrupt(format!("unsupported schema {schema}")));
+        }
+        if schema != Self::schema_for(self.graduate.is_some()) {
+            return Err(corrupt(format!(
+                "schema {schema} {} graduate",
+                if self.graduate.is_some() {
+                    "with"
+                } else {
+                    "without"
+                }
+            )));
+        }
+        if let Some(graduate) = &self.graduate {
+            graduate.validate()?;
+            if graduate.on_ceiling.hard_stop() != self.hard_stop.mode {
+                return Err(corrupt(format!(
+                    "hard_stop.mode {} does not match graduate.on_ceiling {} (on exactly with \
+                     unlink)",
+                    self.hard_stop.mode.label(),
+                    graduate.on_ceiling.label()
+                )));
+            }
         }
         non_empty_opt(self.trip_key.as_deref(), "trip_key")?;
         if let Some(intent) = &self.intent {
@@ -948,16 +1128,33 @@ impl KsState {
         Ok(())
     }
 
-    /// Canonical bytes, identical to the Python writer's output (see the module docs).
+    /// Canonical bytes, identical to the Python writer's output (see the module docs). The
+    /// written `schema` follows [`Self::graduate`], whatever [`Self::schema`] says. A state
+    /// that [`Self::parse`] would refuse is not encoded ([`KsStateError::Corrupt`]): no writer
+    /// can leave an object both readers reject.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, KsStateError> {
-        let value =
+        let schema = Self::schema_for(self.graduate.is_some());
+        self.validate_as(schema).map_err(|err| match err {
+            KsStateError::Corrupt(reason) => KsStateError::Encode(format!(
+                "refusing to write a state that readers reject: {reason}"
+            )),
+            other => other,
+        })?;
+        let mut value =
             serde_json::to_value(self).map_err(|err| KsStateError::Encode(err.to_string()))?;
-        let mut out = String::new();
-        write_pretty_sorted(&value, 0, &mut out)
-            .map_err(|err| KsStateError::Encode(err.to_string()))?;
-        out.push('\n');
-        Ok(out.into_bytes())
+        value["schema"] = schema.into();
+        canonical_value_bytes(&value).map_err(|err| KsStateError::Encode(err.to_string()))
     }
+}
+
+/// Canonical bytes of a JSON value (module docs): what Python writes with
+/// `json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"`. Shared with the prices
+/// object of a graduated app.
+pub(crate) fn canonical_value_bytes(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
+    let mut out = String::new();
+    write_pretty_sorted(value, 0, &mut out)?;
+    out.push('\n');
+    Ok(out.into_bytes())
 }
 
 fn non_empty_opt(value: Option<&str>, what: &str) -> Result<(), KsStateError> {
@@ -1371,6 +1568,116 @@ mod tests {
             text.contains("\"vms\": [\n      \"a\",\n      \"b\"\n    ]"),
             "{text}"
         );
+    }
+
+    fn graduate(on_ceiling: OnCeiling) -> GraduateState {
+        GraduateState {
+            app: "my-blog".into(),
+            ceiling: amount("10"),
+            currency: "EUR".into(),
+            fixed_monthly: amount("8"),
+            on_ceiling,
+            budget_id: "budget-1".into(),
+            prices_sha256: "ab".repeat(32),
+            ceiling_alert: None,
+        }
+    }
+
+    #[test]
+    fn schema_follows_graduate_and_hard_stop_goes_with_unlink() {
+        for on_ceiling in [OnCeiling::Alert, OnCeiling::Stop, OnCeiling::Unlink] {
+            let state =
+                KsState::fresh_graduate(hard_stop(on_ceiling.hard_stop()), graduate(on_ceiling));
+            assert_eq!(state.schema, STATE_SCHEMA_GRADUATE);
+            let bytes = state.to_canonical_bytes().expect("encodes");
+            assert_eq!(KsState::parse(&bytes).expect("parses"), state);
+            assert_eq!(OnCeiling::from_label(on_ceiling.label()), Some(on_ceiling));
+
+            let wrong = if on_ceiling == OnCeiling::Unlink {
+                HardStopMode::Off
+            } else {
+                HardStopMode::On
+            };
+            let mismatched = KsState::fresh_graduate(hard_stop(wrong), graduate(on_ceiling));
+            // The writer refuses it, and so does the reader of such an object.
+            let err = mismatched.to_canonical_bytes().expect_err("refused");
+            assert!(
+                matches!(&err, KsStateError::Encode(m) if m.contains("does not match graduate.on_ceiling")),
+                "{on_ceiling:?} with {wrong:?}: {err}"
+            );
+            let bytes = serde_json::to_vec(&mismatched).expect("json");
+            assert!(
+                KsState::parse(&bytes).is_err(),
+                "{on_ceiling:?} with {wrong:?}"
+            );
+        }
+        assert_eq!(OnCeiling::from_label("pause"), None);
+
+        // Removing graduate writes schema 1 again, whatever the field says.
+        let mut state =
+            KsState::fresh_graduate(hard_stop(HardStopMode::Off), graduate(OnCeiling::Stop));
+        state.graduate = None;
+        let bytes = state.to_canonical_bytes().expect("encodes");
+        assert_eq!(
+            bytes,
+            KsState::fresh(hard_stop(HardStopMode::Off))
+                .to_canonical_bytes()
+                .expect("encodes")
+        );
+        state.set_graduate(None);
+        assert_eq!(state.schema, STATE_SCHEMA);
+    }
+
+    #[test]
+    fn graduate_fields_are_checked_like_python() {
+        let good = KsState::fresh_graduate(hard_stop(HardStopMode::Off), graduate(OnCeiling::Stop));
+        let value: Value =
+            serde_json::from_slice(&good.to_canonical_bytes().expect("encodes")).expect("json");
+        assert!(!refused(&value));
+        let mut v1_null = fresh_value();
+        v1_null["graduate"] = Value::Null;
+        assert!(
+            !refused(&v1_null),
+            "schema 1 with graduate null reads as without"
+        );
+        let mutations: Vec<(&str, Value)> = vec![
+            ("ceiling", "0".into()),
+            ("ceiling", "-1".into()),
+            ("ceiling", 10.into()),
+            ("fixed_monthly", "-0.5".into()),
+            ("currency", "eur".into()),
+            ("currency", "EURO".into()),
+            ("on_ceiling", "halt".into()),
+            ("prices_sha256", "AB".repeat(32).into()),
+            ("prices_sha256", "a".repeat(63).into()),
+            ("app", "".into()),
+            ("budget_id", Value::Null),
+            ("extra", 1.into()),
+            (
+                "ceiling_alert",
+                serde_json::json!({"interval": "soon", "cost": "1", "at": "2026-11-20T10:00:00Z"}),
+            ),
+        ];
+        for (key, bad) in mutations {
+            let mut value = value.clone();
+            value["graduate"][key] = bad.clone();
+            assert!(refused(&value), "graduate.{key} = {bad}");
+        }
+        let mut missing = value.clone();
+        missing["graduate"]
+            .as_object_mut()
+            .expect("object")
+            .remove("ceiling_alert");
+        assert!(refused(&missing), "every field is present");
+        let mut v1_with = value.clone();
+        v1_with["schema"] = 1.into();
+        assert!(refused(&v1_with));
+        let mut v2_null = value.clone();
+        v2_null["graduate"] = Value::Null;
+        assert!(refused(&v2_null));
+        let mut v3 = value;
+        v3["schema"] = 3.into();
+        assert!(refused(&v3));
     }
 
     #[test]

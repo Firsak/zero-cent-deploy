@@ -223,6 +223,8 @@ impl PreviewSpec {
             env: self.env(),
             labels: Labels::new(),
             vpc_egress: None,
+            cloudsql_instances: Vec::new(),
+            sidecars: Vec::new(),
         }
     }
 

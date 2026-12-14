@@ -1,6 +1,7 @@
 //! `RunRest` revision reads (deploy candidate) and the `cpuIdle` field of the
 //! template summary (`audit`). Synthetic fixtures hand-built from the Cloud Run Admin v2
 //! REST reference (`Revision`, `conditions[]`): assumed shapes, no live revision recorded yet.
+//! The containers of a revision are told apart by name (app, maintenance filter, unknown).
 
 mod common;
 
@@ -235,5 +236,81 @@ async fn template_summary_reads_resources_without_cpu_idle_as_cpu_always_allocat
             .expect("read")
             .expect("exists");
         assert_eq!(summary.cpu_idle, want);
+    }
+}
+
+/// A revision behind the maintenance filter, the filter listed first (the ingress container
+/// need not be first, verified live): the app is found by name, the filter is a sidecar.
+#[tokio::test]
+async fn a_revision_behind_the_filter_reads_the_app_by_name() {
+    let h = Harness::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{BLOG}/revisions/blog-00005-mnt")))
+        .respond_with(replay_synthetic("run_revision_get_maintenance.json"))
+        .mount(&h.server)
+        .await;
+    let found = run(&h)
+        .get_revision(&revision("blog-00005-mnt"))
+        .await
+        .expect("read")
+        .expect("exists");
+    assert!(
+        found
+            .image
+            .as_deref()
+            .is_some_and(|image| image.contains("/zcd-apps/blog@sha256:"))
+    );
+    let names: Vec<&str> = found.env.iter().map(|var| var.name.as_str()).collect();
+    assert_eq!(names, ["ZCD_MAINTENANCE", "API_KEY", "PORT"]);
+    assert_eq!(found.sidecars, [zcd_core::ports::FILTER_CONTAINER]);
+    assert!(found.unexpected_containers.is_empty());
+}
+
+/// Old revisions name no container: the only one is the app. A second unknown container is
+/// reported (by position when unnamed); among several, the one named `app` is the app.
+#[tokio::test]
+async fn revision_containers_are_told_apart_by_name() {
+    let old = synthetic_body("run_revision_get_ready.json");
+    let mut extra = old.clone();
+    extra["containers"]
+        .as_array_mut()
+        .expect("containers")
+        .push(serde_json::json!({"image": "busybox"}));
+    let mut named = synthetic_body("run_revision_get_maintenance.json");
+    named["containers"]
+        .as_array_mut()
+        .expect("containers")
+        .insert(0, serde_json::json!({"name": "proxy", "image": "nginx"}));
+    for (body, app_image, unexpected) in [
+        (old, "/zcd-apps/blog@sha256:", Vec::<&str>::new()),
+        (extra, "/zcd-apps/blog@sha256:", vec!["#1"]),
+        (named, "/zcd-apps/blog@sha256:", vec!["proxy"]),
+    ] {
+        let h = Harness::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{BLOG}/revisions/blog-00002-cand")))
+            .respond_with(json(200, {
+                let mut body = body;
+                body["name"] = "projects/zcd-home-4f2a1c/locations/europe-west1/services/blog/\
+                                revisions/blog-00002-cand"
+                    .into();
+                body
+            }))
+            .mount(&h.server)
+            .await;
+        let found = run(&h)
+            .get_revision(&revision("blog-00002-cand"))
+            .await
+            .expect("read")
+            .expect("exists");
+        assert!(
+            found
+                .image
+                .as_deref()
+                .is_some_and(|image| image.contains(app_image)),
+            "{:?}",
+            found.image
+        );
+        assert_eq!(found.unexpected_containers, unexpected);
     }
 }

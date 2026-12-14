@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use zcd_core::ports::{
-    AssetApi, AssetRef, MonitoringApi, PortError, ProjectId, RunMeter, ServiceName,
+    AssetApi, AssetRef, FirestoreMeter, MonitoringApi, PortError, ProjectId, RunMeter, ServiceName,
 };
 
 use crate::record::{Recorder, lock, recording_api};
@@ -31,6 +31,11 @@ pub enum MonitoringCall {
         meter: RunMeter,
         window: Duration,
     },
+    FirestoreOps {
+        project: ProjectId,
+        meter: FirestoreMeter,
+        window: Duration,
+    },
 }
 
 /// In-memory Cloud Monitoring: request counts and Hosting egress set by the test, 0 for anything
@@ -42,6 +47,7 @@ pub struct FakeMonitoring {
     successes: Mutex<BTreeMap<ServiceName, u64>>,
     hosting_bytes: Mutex<BTreeMap<ProjectId, u64>>,
     usage: Mutex<BTreeMap<(ProjectId, RunMeter), u64>>,
+    firestore: Mutex<BTreeMap<(ProjectId, FirestoreMeter), u64>>,
     recorder: Recorder<MonitoringCall>,
 }
 
@@ -71,6 +77,11 @@ impl FakeMonitoring {
     /// Sets a free-tier meter of the project's Cloud Run services for any window.
     pub fn set_run_usage(&self, project: &ProjectId, meter: RunMeter, value: u64) {
         lock(&self.usage).insert((project.clone(), meter), value);
+    }
+
+    /// Sets the Firestore operations of one kind in the project for any window.
+    pub fn set_firestore_ops(&self, project: &ProjectId, meter: FirestoreMeter, value: u64) {
+        lock(&self.firestore).insert((project.clone(), meter), value);
     }
 }
 
@@ -125,6 +136,23 @@ impl MonitoringApi for FakeMonitoring {
             window,
         })?;
         Ok(lock(&self.usage)
+            .get(&(project.clone(), meter))
+            .copied()
+            .unwrap_or(0))
+    }
+
+    async fn firestore_ops(
+        &self,
+        project: &ProjectId,
+        meter: FirestoreMeter,
+        window: Duration,
+    ) -> Result<u64, PortError> {
+        self.recorder.enter(MonitoringCall::FirestoreOps {
+            project: project.clone(),
+            meter,
+            window,
+        })?;
+        Ok(lock(&self.firestore)
             .get(&(project.clone(), meter))
             .copied()
             .unwrap_or(0))
