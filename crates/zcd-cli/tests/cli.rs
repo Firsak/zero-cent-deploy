@@ -436,7 +436,9 @@ fn graduate_and_downgrade_parse_their_flags_and_refuse_what_they_cannot_do() {
         .output()
         .expect("run zcd graduate --help");
     assert!(out.status.success(), "exit status: {:?}", out.status);
-    insta::assert_snapshot!("zcd_graduate_help", String::from_utf8_lossy(&out.stdout));
+    // clap prints the binary's file name, which is `zcd.exe` on Windows.
+    let help = String::from_utf8_lossy(&out.stdout).replace("Usage: zcd.exe ", "Usage: zcd ");
+    insta::assert_snapshot!("zcd_graduate_help", help);
     let out = zcd()
         .args(["downgrade", "--help"])
         .output()
