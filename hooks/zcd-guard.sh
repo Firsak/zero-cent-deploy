@@ -101,76 +101,133 @@ has() { # ERE, on the normalized command
     printf '%s\n' "$norm" | grep -Eq -e "$1"
 }
 
-# A word that the shell expands (glob characters * ? [ ], or braces) and that can expand to a
-# program named zcd, in any case: zc?, z[c]d, ~/.local/bin/z*, {z,}cd, z{c..c}d. A word of only
-# * and ? is left out (ls *). Exit 0 = such a word, 1 = none; anything else (awk could not read a
-# pattern) counts as such a word.
+# Prints the first word that the shell expands (glob characters * ? [ ], or braces) and that can
+# expand to a program named zcd, in any case: zc?, z[c]d, ~/.local/bin/z*, {z,}cd, z{c..c}d. A
+# word that ends in a name of only * and ? is left out (ls *, src/*). Exit 0 = such a word,
+# 3 = none, anything else = awk failed (busybox awk exits 1 on its own errors).
+# The word is followed letter by letter through "zcd" and is never made into a pattern for awk:
+# a command line holds any text (`cells = []`, `[^]`, `foo{,.bak}`), awks disagree on which of it
+# is a valid pattern, and an error would have to count as a match. The text of a heredoc is read
+# like the rest, since `sh <<E` runs it.
 globbed() {
-    printf '%s\n' "$norm" | awk '
-        function lit(ch) {
-            if (ch == "*") return ".*"
-            if (ch == "?") return "."
-            if (index(".^$+|()[]{}\\/", ch)) return "\\" ch
-            return ch
+    printf '%s\n' "$norm" | LC_ALL=C awk '
+        # Can the range lo-hi hold the letter t? In any case, and a range that runs backwards
+        # counts: some locales sort aAbB.
+        function between(lo, hi, t) {
+            return lo > hi || (lo <= t && t <= hi) || (lo <= toupper(t) && toupper(t) <= hi) ||
+                (tolower(lo) <= t && t <= tolower(hi))
         }
-        { text = text " " tolower($0) }
-        END {
-            n = split(text, words, /[ \t\n;&|()`<>=:]+/)
+        function join(set, more,    i) {
+            for (i = 1; i <= length(more); i++) {
+                if (!index(set, substr(more, i, 1))) set = set substr(more, i, 1)
+            }
+            return set
+        }
+        # One pass over the word. Every variable below is a set of digits: how many letters of
+        # "zcd" may be matched (0-3) at that place. The quotes are gone from the word, so nobody
+        # can tell which bracket or brace is plain text: any later ] may end a set, and any later
+        # comma or } may belong to any { before it (`braced`: there is one).
+        #   at    here
+        #   open  where a { was: each alternative starts there
+        #   ends  after an alternative: a } goes on from there
+        #   sets  after the one letter that an open [ stands for
+        #   hits  those of `sets` whose letter a member of the set can match: a ] goes on there
+        function names_zcd(w,    n, i, j, ch, prev, prev2, p, t, lo, hi, at, to, open, ends, sets, hits, braced, vars) {
+            # An ending that Windows runs: zc?.exe
+            if (match(tolower(w), /\.(exe|cmd|bat|com|ps1)\.?$/)) w = substr(w, 1, RSTART - 1)
+            if (w !~ /[?*[{]/ || w ~ /(^|[\/:=])[?*]*$/) return 0
+            at = "0"
+            n = length(w)
             for (i = 1; i <= n; i++) {
-                w = words[i]
-                if (w !~ /[?*[{]/) continue
-                sub(/.*\//, "", w)
-                if (w == "" || w ~ /^[?*]+$/) continue
-                re = ""
-                for (j = 1; j <= length(w); j++) {
-                    ch = substr(w, j, 1)
-                    rest = substr(w, j + 1)
-                    k = (ch == "[") ? index(rest, "]") : (ch == "{") ? index(rest, "}") : 0
-                    if (k == 0) {
-                        re = re ((ch == "[" || ch == "{") ? "\\" ch : lit(ch))
-                        continue
-                    }
-                    inner = substr(rest, 1, k - 1)
-                    j += k
-                    if (ch == "[") {
-                        sub(/^!/, "^", inner)
-                        re = re "[" inner "]"
-                    } else if (inner ~ /^[a-z]\.\.[a-z]$/) {
-                        lo = substr(inner, 1, 1); hi = substr(inner, 4, 1)
-                        re = re ((lo < hi) ? "[" lo "-" hi "]" : "[" hi "-" lo "]")
-                    } else if (inner ~ /\.\./) {
-                        re = re ".*"
-                    } else {
-                        m = split(inner, alts, ",")
-                        group = ""
-                        for (a = 1; a <= m; a++) {
-                            one = ""
-                            for (b = 1; b <= length(alts[a]); b++) one = one lit(substr(alts[a], b, 1))
-                            group = group ((a > 1) ? "|" : "") one
+                ch = substr(w, i, 1)
+                to = (ch == "]") ? hits : ""
+
+                # A member of the open sets. A negated set counts as a match once it has a
+                # member (dash reads ^ as a plain one), and so does a class that has letters.
+                for (j = 1; j <= length(sets); j++) {
+                    p = substr(sets, j, 1)
+                    t = substr("zcd", p, 1)
+                    if (tolower(ch) == t || (prev2 == "[" && (prev == "!" || prev == "^")) ||
+                        (ch == "-" && between(prev, substr(w, i + 1, 1), t)) ||
+                        (prev == "[" && index(":=.", ch) &&
+                            substr(w, i, 8) !~ /^:(space|blank|digit|punct|cntrl):\]/)) hits = join(hits, p)
+                }
+
+                if (ch == "{") {
+                    braced = 1
+                    open = join(open, at)
+                    to = at
+                    # {a..e}, also with a step or backwards.
+                    if (substr(w, i + 1, 5) ~ /^[^,{}]\.\.[^,{}][.}]/) {
+                        lo = substr(w, i + 1, 1)
+                        hi = substr(w, i + 4, 1)
+                        if (lo > hi) { t = lo; lo = hi; hi = t }
+                        for (j = 1; j <= length(at); j++) {
+                            p = substr(at, j, 1) + 1
+                            if (p <= 3 && between(lo, hi, substr("zcd", p, 1))) ends = join(ends, p)
                         }
-                        re = re "(" group ")"
+                    }
+                    # {$a..$b} and {a..e$x} can give any text (zsh), once a .. follows.
+                    if (substr(w, i + 1) ~ /^[^,{}]*\$/) vars = 1
+                } else if (ch == "}" && braced) {
+                    to = join(at, ends)
+                } else if (ch == "," && braced) {
+                    ends = join(ends, at)
+                    to = open
+                } else if (index("/:=", ch)) {
+                    # A name starts after it: ~/bin/zc?, X=zc?
+                    to = "0"
+                } else {
+                    if (vars && ch == "." && prev == ".") ends = "0123"
+                    for (j = 1; j <= length(at); j++) {
+                        p = substr(at, j, 1) + 1
+                        if (ch == "*") to = join(to, substr("0123", p))
+                        else if (p <= 3 && ch == "[") sets = join(sets, p)
+                        else if (p <= 3 && (ch == "?" || tolower(ch) == substr("zcd", p, 1))) to = join(to, p)
                     }
                 }
-                if ("zcd" ~ ("^(" re ")$")) exit 0
+                at = to
+                prev2 = prev
+                prev = ch
             }
-            exit 1
+            return index(at, "3")
+        }
+        { text = text " " $0 }
+        END {
+            n = split(text, words, /[ \t\n;&|()`<>]+/)
+            for (i = 1; i <= n; i++) {
+                if (names_zcd(words[i])) {
+                    # Plain ASCII, so that the cut at 60 leaves valid UTF-8.
+                    gsub(/[^ -~]/, "?", words[i])
+                    print substr(words[i], 1, 60)
+                    exit 0
+                }
+            }
+            exit 3
         }' 2>/dev/null
-    [ "$?" -ne 1 ]
 }
 
 # 2. Does the command mention a zcd executable at all? A word boundary before it is the start,
 #    a space or one of / ; & | ( ` : = { , < >, and after it the end, a space or one of
-#    ; & | ) ` } , < >, in any case. A command line that builds words at run time ($ with a
+#    ; & | ( ) ` } , < >, in any case. A command line that builds words at run time ($ with a
 #    name, $( ${ $' $", `, eval, xargs, \u escapes) is asked whenever "zcd" appears anywhere in
 #    it, in any case (ZCD=zc; ${ZCD}d ...), and so is a glob or brace word that can expand to
 #    zcd: the plugin cannot tell what such a line runs.
+#    The limit: this is text matching, not a shell. Unless "zcd" shows up elsewhere in the line,
+#    these are not seen: a name with letters from a variable or a substitution (X=zc; ${X}d,
+#    $(echo zc)d); a glob next to one (zc?$X); a quoted space or separator inside a set or braces
+#    (z["c;"]d, {z,"a b"}cd); a zsh group (z(c|x)d); a word split by a changed IFS.
 built=0
+globs=0
+glob_word=""
 # shellcheck disable=SC2016 # $ and the backticks are literal characters of the pattern
 if printf '%s\n' "$cmd" | grep -Eq -e '\$[A-Za-z0-9_{(@*"'"'"']|`|\\u|(^|[^A-Za-z0-9_-])(eval|xargs)([^A-Za-z0-9_-]|$)' &&
     printf '%s\n' "$norm" | grep -iq -e 'zcd'; then
     built=1
-elif globbed; then
-    built=1
+else
+    # Fail closed: a word that can expand to zcd, or awk failed.
+    glob_word="$(globbed)"
+    [ "$?" -eq 3 ] || globs=1
 fi
 # A command line that may read a preview password file zcd saved is asked as well, zcd or not:
 # its output would put the password into the transcript. Any reader counts (cat, less, head,
@@ -180,9 +237,9 @@ password_file=0
 if has '\.config/zcd|XDG_CONFIG_HOME[}]?/zcd|zcd/[*?[{]|\.password'; then
     password_file=1
 fi
-if [ "$built" -eq 0 ] && [ "$password_file" -eq 0 ]; then
+if [ "$built" -eq 0 ] && [ "$globs" -eq 0 ] && [ "$password_file" -eq 0 ]; then
     # shellcheck disable=SC2016 # the backticks are literal characters of the pattern
-    printf '%s\n' "$norm" | grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd([[:space:];&|)`},<>]|$)' || exit 0
+    printf '%s\n' "$norm" | grep -iEq -e '(^|[[:space:]/;&|(`:={,<>])zcd([[:space:];&|()`},<>]|$)' || exit 0
 fi
 
 # 3. What runs a change right away. Everything else zcd does either only reads or only prints a
@@ -207,7 +264,12 @@ if [ "$unreadable" -eq 1 ]; then
     add "the plugin could not read the command from the hook input, so it cannot tell what this zcd command changes."
 fi
 if [ "$built" -eq 1 ]; then
-    add "this command line builds its zcd command at run time (substitution, variables, eval, xargs, escapes or a glob), so the plugin cannot tell what it changes."
+    add "this command line builds its zcd command at run time (substitution, variables, eval, xargs or escapes), so the plugin cannot tell what it changes."
+fi
+if [ "$globs" -eq 1 ] && [ -n "$glob_word" ]; then
+    add "the word \`$glob_word\` can expand to \`zcd\` (a glob or braces), so the plugin cannot tell what this command line runs."
+elif [ "$globs" -eq 1 ]; then
+    add "the plugin could not check this command line for words that can expand to \`zcd\` (awk failed), so it cannot tell whether it runs zcd."
 fi
 
 # `zcd plan show <id>` of the plugin's binary, stopped after $show_timeout seconds. The shim runs
@@ -364,7 +426,7 @@ only_reads() {
 }
 
 if [ -z "$parts" ] && [ "$apply_unsummarized" -eq 0 ]; then
-    if [ "$built" -eq 0 ] && [ "$password_file" -eq 0 ] && only_reads; then
+    if [ "$built" -eq 0 ] && [ "$globs" -eq 0 ] && [ "$password_file" -eq 0 ] && only_reads; then
         printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"zero-cent-deploy: this zcd command only reads"}}\n'
     fi
     exit 0

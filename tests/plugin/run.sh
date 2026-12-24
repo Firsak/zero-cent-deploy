@@ -891,6 +891,63 @@ ask|z[c]d apply 0123abcd
 ask|z*d apply 0123abcd
 ask|{z,}cd apply 0123abcd
 ask|z{c..c}d down blog --confirm=blog
+# Sets and braces in every form a shell reads: a ] that comes first is a member, classes, a
+# negated set, nested braces, a set inside braces.
+ask|[]z]cd apply 0123abcd
+ask|[!]a]cd apply 0123abcd
+ask|[^]a]cd apply 0123abcd
+ask|z[a-e]d apply 0123abcd
+ask|z[!C]d apply 0123abcd
+ask|z[c:]d apply 0123abcd
+ask|z[[:lower:]]d apply 0123abcd
+ask|[[:alpha:]]cd apply 0123abcd
+ask|z[![:upper:]]d apply 0123abcd
+ask|z[[=c=]]d apply 0123abcd
+ask|zc[[.d.]] apply 0123abcd
+ask|zc[[:d:] apply 0123abcd
+ask|z[^c]d apply 0123abcd
+ask|X=./z[c:]d; $X apply 0123abcd
+# Quoted brackets and braces are plain text to the shell, and the hook cannot see the quotes.
+ask|env {\"-u{\",z}cd apply 0123abcd
+ask|env {\"-u}\",z}cd apply 0123abcd
+ask|{z,\"{\"}cd apply 0123abcd
+ask|[!\"]\"x]cd apply 0123abcd
+ask|./z[a\"]\"c]d apply 0123abcd
+ask|./z[\"!\"c]d apply 0123abcd
+ask|./z[\\!c]d apply 0123abcd
+# A path inside the braces, an ending Windows runs, a zsh qualifier.
+ask|~/{bin/z,x}cd apply 0123abcd
+ask|{~/bin/zc?,x} apply 0123abcd
+ask|{~/bin/,}zcd apply 0123abcd
+ask|~/b{in/,x}zcd apply 0123abcd
+ask|~/b{in/z,x}cd apply 0123abcd
+ask|./b{in/z[c]d,x} apply 0123abcd
+ask|x=; ./z{c..e$x}d apply 0123abcd
+ask|~/bin/zc?.exe apply 0123abcd
+ask|~/bin/zcd(N) apply 0123abcd
+ask|{,z}cd apply 0123abcd
+ask|z{x,{y,c}}d apply 0123abcd
+ask|{z[c]d,x} apply 0123abcd
+ask|z{e..a}d apply 0123abcd
+ask|z{a..e..2}d apply 0123abcd
+ask|{$a..$b}cd apply 0123abcd
+ask|X=zc?; $X apply 0123abcd
+ask|sh <<E\nzc? apply 0123abcd\nE
+# Text that is no pattern, or a pattern that cannot give zcd: other programs' code is full of it.
+pass|cells = []
+pass|echo \"cells = []\"
+pass|python3 - <<'E'\ncells = []\nd = {}\nfor x in cells[1:]: d[x] = [x]\nE
+pass|jq '.[] | .items[]' f.json
+pass|ls a[]b
+pass|[]]cd ls
+pass|echo [ [! [^ [!] [^] { {} {a [a a] a}
+pass|for i in {1..3}; do echo $i; done
+pass|echo {01..10..2} {-3..3}
+pass|cp foo{,.bak} && mv a.{txt,md} b/
+pass|echo '{{name}} {{.Names}}'
+pass|echo a[z-a]b z[ab]d z{a,b}d z{x..z}d z[[:digit:]]d z{1..3}d
+pass|sed 's/[[:space:]]*$//' f; ls *.exe build/*
+pass|echo '*}' '<div {...props} />' '{$x}' '{${x}}'; git log ${a}..${b}
 ask|z\\\ncd down blog --confirm=blog
 ask|ZCD apply 0123abcd
 ask|zcd apply 0123abcd
@@ -1218,6 +1275,30 @@ expect "a literal Neon key: revoke it" contains "$reason" "Revoke that key in th
 run_hook "$(bash_call "NEON_API_KEY=\\\"\$KEY\\\" zcd ls")"
 expect "a key in a variable is asked as a run-time command" contains "$reason" "builds its zcd command"
 expect "a key in a variable is not called literal" not_contains "$reason" "holds a Neon API key"
+
+# The question about a glob names the word, so a person sees what it is about.
+run_hook "$(bash_call "cd /opt && ./bin/zc? apply 0123abcd")"
+expect "a glob reason names the word" contains "$reason" "the word \`./bin/zc?\` can expand to \`zcd\`"
+expect "a glob is not called a run-time command" not_contains "$reason" "builds its zcd command"
+for word in 'z[[:lower:]]d' '[]z]cd' 'z{x,{y,c}}d' '{z,}cd'; do
+    run_hook "$(bash_call "$word apply 0123abcd")"
+    expect "$word is a match, not a failed check" contains "$reason" "the word \`$word\` can expand to \`zcd\`"
+done
+run_hook "$(bash_call "[zé]cd apply 0123abcd")"
+expect "a glob with a letter outside ASCII is asked" contains "$reason" "can expand to \`zcd\`"
+# awk that fails on the check for globs: asked, and the reason says so.
+mkdir -p "$work/badawk"
+real_awk="$(command -v awk)"
+cat >"$work/badawk/awk" <<EOF
+#!/bin/sh
+case "\$*" in *names_zcd*) exit "\$BADAWK" ;; esac
+exec "$real_awk" "\$@"
+EOF
+chmod +x "$work/badawk/awk"
+for code in 1 2 127; do
+    run_hook "$(bash_call "echo ok")" "PATH=$work/badawk:$PATH" "BADAWK=$code"
+    expect "a glob check that failed with $code is asked" contains "$reason" "(awk failed)"
+done
 run_hook "$(bash_call "zcd down blog --confirm=blog")"
 expect "down --confirm keeps the Neon database" contains "$reason" "never the Neon database itself"
 expect "down --confirm keeps the Firestore data" contains "$reason" "the Firestore data stays unless --delete-data"
