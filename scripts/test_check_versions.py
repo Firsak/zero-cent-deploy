@@ -24,8 +24,8 @@ spec.loader.exec_module(check_versions)
 def write_tree(root: Path, cargo="1.2.3-rc.1", lock=None, plugin=None, market=None, shim=None):
     """A minimal repository: two workspace crates, the lock, the plugin manifests and the shim."""
     lock = cargo if lock is None else lock
-    plugin = cargo if plugin is None else plugin
     shim = cargo if shim is None else shim
+    plugin = shim if plugin is None else plugin
     (root / "crates/a").mkdir(parents=True)
     (root / "crates/b").mkdir(parents=True)
     (root / ".claude-plugin").mkdir()
@@ -83,6 +83,10 @@ class CheckVersions(unittest.TestCase):
     def test_plugin_json_mismatch_fails(self):
         self.assertFails(run(self.tree(plugin="1.2.3-rc.2")), "plugin.json", "1.2.3-rc.2")
 
+    def test_plugin_version_raised_before_the_pin_fails(self):
+        root = self.tree(plugin="1.2.3-rc.1", shim="1.2.2")
+        self.assertFails(run(root), "plugin.json", "1.2.3-rc.1", "pins 1.2.2")
+
     def test_marketplace_entry_mismatch_fails(self):
         self.assertFails(run(self.tree(market="1.2.2")), "marketplace.json")
 
@@ -98,8 +102,11 @@ class CheckVersions(unittest.TestCase):
         root = self.tree(shim="1.2.3-alpha.1")
         result = run(root)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("note: bin/zcd still pins 1.2.3-alpha.1", result.stdout)
+        self.assertIn("note: bin/zcd and plugin.json are still at 1.2.3-alpha.1", result.stdout)
         self.assertFails(run(root, "--exact"), "bin/zcd", "pin-shim")
+
+    def test_pre_release_pin_under_a_full_version_fails(self):
+        self.assertFails(run(self.tree(cargo="1.3.0", shim="1.3.0-rc.1")), "bin/zcd", "pre-release")
 
     def test_shim_ahead_fails(self):
         self.assertFails(run(self.tree(shim="1.2.3")), "bin/zcd", "newer than 1.2.3-rc.1")

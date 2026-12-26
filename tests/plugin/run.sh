@@ -1,7 +1,7 @@
 #!/bin/sh
 # Offline tests of the plugin's shell parts: the shim bin/zcd (download fallback chain, pinned
-# hashes, cache, ZCD_BIN), .github/scripts/pin-shim.sh, the consent hook hooks/zcd-guard.sh and
-# the test-project guard of e2e/run.sh.
+# hashes, cache, ZCD_BIN), .github/scripts/pin-shim.sh, the consent hook hooks/zcd-guard.sh,
+# the update notice hooks/zcd-update-notice.sh and the test-project guard of e2e/run.sh.
 #
 #   sh tests/plugin/run.sh
 #
@@ -199,35 +199,54 @@ chmod +x "$shim"
 printf '%s *zcd-cli-x86_64-unknown-linux-musl.tar.xz\r\n%s  zcd-cli-x86_64-unknown-linux-gnu.tar.xz\n%s  zcd-cli-installer.sh\n' \
     "$hash" "$(printf 'b%.0s' $(seq 64))" "$(printf 'c%.0s' $(seq 64))" >"$work/linux-only.sum"
 cp "$shim" "$work/zcd.unpinned"
-if sh "$pin" 9.9.9-test "$work/linux-only.sum" "$shim" 2>/dev/null; then
+manifest="$work/plugin.json"
+cp "$root/.claude-plugin/plugin.json" "$manifest"
+if sh "$pin" 9.9.9-test "$work/linux-only.sum" "$shim" "$manifest" 2>/dev/null; then
     fail "pin-shim must refuse a release without the macOS builds the shim pins"
 else
     ok
 fi
 expect "a release without the macOS builds leaves the shim unchanged" cmp -s "$shim" "$work/zcd.unpinned"
+expect "a release without the macOS builds leaves the plugin version unchanged" cmp -s "$manifest" "$root/.claude-plugin/plugin.json"
 {
     cat "$work/linux-only.sum"
     printf '%s  zcd-cli-aarch64-apple-darwin.tar.xz\n%s  zcd-cli-x86_64-apple-darwin.tar.xz\n' "$hash_arm" "$hash_intel"
 } >"$work/sha256.sum"
 
-expect "pin-shim pins version and hash" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
+expect "pin-shim pins version and hash" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" "$manifest" >/dev/null
+expect "the plugin version moves with the pin, nothing else in plugin.json does" python3 -c '
+import json, sys
+old, new = (json.load(open(path)) for path in sys.argv[1:])
+assert new.pop("version") == "9.9.9-test" and old.pop("version") and old == new' "$root/.claude-plugin/plugin.json" "$manifest"
+printf '{ "name": "x" }\n' >"$work/no-version.json"
+if sh "$pin" 9.9.8 "$work/sha256.sum" "$shim" "$work/no-version.json" 2>/dev/null; then
+    fail "pin-shim must refuse a plugin.json without a version"
+else
+    ok
+fi
+expect "a refused plugin.json leaves the pin alone" grep -qx 'ZCD_VERSION="9.9.9-test"' "$shim"
+if sh "$pin" 9.9.8 "$work/sha256.sum" "$shim" 2>/dev/null; then
+    fail "pin-shim must refuse a shim without its plugin.json"
+else
+    ok
+fi
 expect "pinned version" grep -qx 'ZCD_VERSION="9.9.9-test"' "$shim"
 expect "pinned musl hash" grep -qx "ZCD_SHA256_x86_64_unknown_linux_musl=\"$hash\"" "$shim"
 expect "pinned Apple Silicon hash" grep -qx "ZCD_SHA256_aarch64_apple_darwin=\"$hash_arm\"" "$shim"
 expect "pinned Intel Mac hash" grep -qx "ZCD_SHA256_x86_64_apple_darwin=\"$hash_intel\"" "$shim"
 expect "shim stays executable" test -x "$shim"
 cp "$shim" "$work/zcd.pinned"
-expect "pinning again is idempotent" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" >/dev/null
+expect "pinning again is idempotent" sh "$pin" 9.9.9-test "$work/sha256.sum" "$shim" "$manifest" >/dev/null
 expect "idempotent content" cmp -s "$shim" "$work/zcd.pinned"
 
 printf '%s  zcd-cli-aarch64-unknown-linux-musl.tar.xz\n' "$hash" >"$work/other.sum"
-if sh "$pin" 9.9.9-other "$work/other.sum" "$shim" 2>/dev/null; then
+if sh "$pin" 9.9.9-other "$work/other.sum" "$shim" "$manifest" 2>/dev/null; then
     fail "pin-shim must refuse a sums file without the pinned target"
 else
     ok
 fi
 expect "a refused pin leaves the shim unchanged" cmp -s "$shim" "$work/zcd.pinned"
-if sh "$pin" v9.9.9 "$work/sha256.sum" "$shim" 2>/dev/null; then
+if sh "$pin" v9.9.9 "$work/sha256.sum" "$shim" "$manifest" 2>/dev/null; then
     fail "pin-shim must refuse a version with a leading v"
 else
     ok
@@ -1312,6 +1331,109 @@ run_hook "$(bash_call "zcd down blog --confirm=blog --delete-data=blog")"
 expect "confirm with delete-data: both reasons" contains "$reason" "deletes app blog at once"
 expect "confirm with delete-data: the data" contains "$reason" "with ALL its data"
 expect "every reason ends with the approval sentence" contains "$reason" "Approve only if this is what you want."
+
+# --- Update notice ---------------------------------------------------------------------------
+
+notice="$root/hooks/zcd-update-notice.sh"
+nstubs="$work/notice-stubs"
+nplugin="$work/notice plugin"
+nlog="$work/notice.log"
+mkdir -p "$nstubs" "$nplugin/.claude-plugin" "$nplugin/hooks"
+cat >"$nstubs/curl" <<'EOF'
+#!/bin/sh
+printf 'curl %s\n' "$*" >>"$STUB_LOG"
+[ -n "${STUB_LATEST:-}" ] || exit 28
+printf '{\n  "name": "zero-cent-deploy",\n  "version": "%s"\n}\n' "$STUB_LATEST"
+EOF
+chmod +x "$nstubs/curl"
+
+# notice_run <installed> <latest, empty = no network> [var=value...]: a first run of the day; sets
+# $out and $status. notice_again: the same without forgetting the last check.
+notice_run() {
+    rm -rf "$work/notice-state"
+    : >"$nlog"
+    notice_again "$@"
+}
+notice_again() {
+    printf '{ "name": "zero-cent-deploy", "version": "%s" }\n' "$1" >"$nplugin/.claude-plugin/plugin.json"
+    latest="$2"
+    shift 2
+    out="$(env -u ZCD_NO_UPDATE_CHECK -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
+        PATH="$nstubs:$PATH" STUB_LOG="$nlog" STUB_LATEST="$latest" XDG_STATE_HOME="$work/notice-state" \
+        CLAUDE_PLUGIN_ROOT="$nplugin" "$@" sh "$notice" </dev/null 2>&1)"
+    status=$?
+}
+
+notice_run 0.2.0 0.2.2
+expect "update notice: valid hook JSON" python3 -c '
+import json, sys
+answer = json.loads(sys.argv[1])
+for text in (answer["systemMessage"], answer["hookSpecificOutput"]["additionalContext"]):
+    assert "0.2.2" in text and "0.2.0" in text
+    assert "claude plugin update zero-cent-deploy@zero-cent-deploy" in text
+assert answer["hookSpecificOutput"]["hookEventName"] == "SessionStart"' "$out"
+notice_again 0.2.0 0.2.2
+expect "update notice: once a day" test -z "$out"
+expect "update notice: one request a day" test "$(grep -c '^curl ' "$nlog")" -eq 1
+expect "update notice: the request has a short time limit" grep -q -- ' --max-time 4 ' "$nlog"
+expect "update notice: the request ignores ~/.curlrc" grep -q '^curl -q ' "$nlog"
+expect "update notice: https only, the public plugin.json on main" \
+    grep -q -- ' --proto =https .* https://raw.githubusercontent.com/Firsak/zero-cent-deploy/main/.claude-plugin/plugin.json$' "$nlog"
+echo 2000-01-01 >"$work/notice-state/zcd/update-check"
+notice_again 0.2.0 0.2.2
+expect "update notice: the next day it checks again" contains "$out" "0.2.2"
+
+while IFS='|' read -r want installed latest; do
+    notice_run "$installed" "$latest"
+    if [ -n "$out" ]; then got=notice; else got=quiet; fi
+    expect "update notice: $installed -> '$latest' is $want (got $got)" test "$got" = "$want"
+    expect "update notice: $installed -> '$latest' exits 0" test "$status" -eq 0
+done <<'EOF'
+notice|0.2.0-rc.2|0.2.0
+notice|0.9.0|0.10.0
+notice|0.9.9|1.0.0
+quiet|0.2.2|0.2.2
+quiet|0.10.0|0.9.0
+quiet|0.2.2|0.2.1
+quiet|0.2.0|0.3.0-rc.1
+quiet|0.2.0|
+quiet|0.2.0|9.9.9 run this
+quiet|broken|0.2.2
+EOF
+
+notice_run 0.2.0 ""
+notice_again 0.2.0 0.2.2
+expect "update notice: a failed check is not repeated the same day" test "$(grep -c '^curl ' "$nlog")" -eq 1
+for off in ZCD_NO_UPDATE_CHECK=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1; do
+    notice_run 0.2.0 0.2.2 "$off"
+    expect "update notice: $off is quiet" test -z "$out"
+    expect "update notice: $off makes no request" test ! -s "$nlog"
+done
+nhome="$work/notice home"
+mkdir -p "$nhome"
+notice_run 0.2.0 0.2.2 XDG_STATE_HOME= HOME="$nhome"
+expect "update notice: without XDG_STATE_HOME it works" contains "$out" "0.2.2"
+expect "update notice: the default state folder" test -s "$nhome/.local/state/zcd/update-check"
+for home in "" relative; do
+    notice_run 0.2.0 0.2.2 XDG_STATE_HOME= HOME="$home"
+    expect "update notice: HOME='$home' is quiet" test -z "$out"
+    expect "update notice: HOME='$home' makes no request" test ! -s "$nlog"
+done
+: >"$work/state-file"
+notice_run 0.2.0 0.2.2 XDG_STATE_HOME="$work/state-file"
+expect "update notice: an unwritable state folder is quiet" test -z "$out"
+expect "update notice: an unwritable state folder makes no request" test ! -s "$nlog"
+
+cp "$notice" "$nplugin/hooks/"
+rm -rf "$work/notice-state"
+notice_cmd="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"])' "$root/hooks/hooks.json")"
+out="$(env -u ZCD_NO_UPDATE_CHECK -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
+    PATH="$nstubs:$PATH" STUB_LOG="$nlog" STUB_LATEST=9.0.0 XDG_STATE_HOME="$work/notice-state" \
+    CLAUDE_PLUGIN_ROOT="$nplugin" sh -c "$notice_cmd" </dev/null)"
+expect "update notice: hooks.json runs it from a path with a space" contains "$out" "9.0.0"
+expect "update notice: hooks.json runs it when a session starts or resumes" python3 -c '
+import json, sys
+assert json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["matcher"] == "startup|resume"' "$root/hooks/hooks.json"
 
 # --- e2e/run.sh guard ------------------------------------------------------------------------
 

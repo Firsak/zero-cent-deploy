@@ -1,8 +1,12 @@
 #!/bin/sh
 # Pins the plugin shim to a release: rewrites ZCD_VERSION and every ZCD_SHA256_<target>
-# line of bin/zcd from the release's sha256.sum.
+# line of bin/zcd from the release's sha256.sum, and sets the version of the plugin manifest.
 #
-#   .github/scripts/pin-shim.sh <version> <sha256.sum> [shim]     (shim defaults to bin/zcd)
+#   .github/scripts/pin-shim.sh <version> <sha256.sum> [<shim> <plugin.json>]
+#
+# The last two default to bin/zcd and .claude-plugin/plugin.json. They change together: Claude Code
+# updates a plugin only when its version changes, so whoever got a new version with the old pin
+# would keep the old zcd until the next release.
 #
 # sha256.sum lines look like `<64 hex>  zcd-cli-<target>.tar.xz` (`*` before the name is
 # accepted too). Every target pinned in the shim must be in the file, otherwise nothing changes:
@@ -14,19 +18,25 @@ die() {
     exit 1
 }
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then die "usage: pin-shim.sh <version> <sha256.sum> [shim]"; fi
+if [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; then
+    die "usage: pin-shim.sh <version> <sha256.sum> [<shim> <plugin.json>]"
+fi
 version="$1"
 sums="$2"
 shim="${3:-bin/zcd}"
+plugin="${4:-.claude-plugin/plugin.json}"
 
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
     die "version '$version' is not <major>.<minor>.<patch>[-pre] (no leading v)"
 [ -f "$sums" ] || die "no such file: $sums"
 [ -f "$shim" ] || die "no such file: $shim"
 grep -q '^ZCD_VERSION="' "$shim" || die "$shim has no ZCD_VERSION line"
+[ -f "$plugin" ] || die "no such file: $plugin"
+[ "$(grep -c '^ *"version": "[^"]*",*$' "$plugin")" -eq 1 ] || die "$plugin has no single \"version\" line"
 
 out="$shim.pin.$$"
-trap 'rm -f "$out"' EXIT
+plugin_out="$plugin.pin.$$"
+trap 'rm -f "$out" "$plugin_out"' EXIT
 
 # awk reads the sums first (target -> hash), then rewrites the shim. No regex intervals: older
 # mawk does not support them.
@@ -68,6 +78,9 @@ if ! awk -v version="$version" '
     die "nothing changed"
 fi
 
+sed 's/^\( *"version": \)"[^"]*"/\1"'"$version"'"/' "$plugin" >"$plugin_out" || die "nothing changed"
+
 # Keep the shim executable: copy the new content over it instead of replacing the file.
 cat "$out" >"$shim"
-echo "pin-shim: $shim pinned to $version"
+cat "$plugin_out" >"$plugin"
+echo "pin-shim: $shim and $plugin set to $version"

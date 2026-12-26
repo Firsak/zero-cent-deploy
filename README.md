@@ -8,7 +8,7 @@
 project.**
 
 > [!NOTE]
-> **Status: 0.2.2.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
+> **Status: 0.2.3.** Linux x86_64 and macOS (Apple Silicon and Intel). Expect breaking changes before 1.0.
 
 [Install](#install) · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Roadmap](ROADMAP.md) · [Security](#security)
@@ -151,6 +151,18 @@ zcd doctor --project <project-id>   # also checks the billing side
 /plugin marketplace add Firsak/zero-cent-deploy
 /plugin install zero-cent-deploy@zero-cent-deploy
 ```
+
+**Turn on auto-update.** Claude Code leaves it off for third-party plugins, so without this step you stay on
+the version you installed: run `/plugin`, open **Marketplaces**, pick `zero-cent-deploy` and choose **Enable
+auto-update**. To update by hand, run this in a terminal and restart Claude Code:
+
+```text
+claude plugin update zero-cent-deploy@zero-cent-deploy
+```
+
+When a newer version is out, the plugin says so when you start or resume a session. For that it downloads
+its public `plugin.json` from GitHub once a day: GitHub sees your IP address, as with any download, and
+nothing about you or your projects is sent. `ZCD_NO_UPDATE_CHECK=1` turns the check off.
 
 The plugin puts a `zcd` shim on the PATH of Claude Code's Bash tool. On first use the shim downloads the
 pinned zcd release from GitHub Releases and checks it against the sha256 pinned in the shim; on a mismatch
