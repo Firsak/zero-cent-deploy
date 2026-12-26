@@ -13,7 +13,7 @@ How the repository is laid out, and how to build, test and release zcd.
 | `crates/` | Rust workspace: `zcd-core` (domain, no I/O), `zcd-gcp`, `zcd-ext`, `zcd-testkit`, `zcd-dashboard`, `zcd-cli` |
 | `killswitch/` | Python 3.12 budget kill switch (Cloud Run, Pub/Sub push) |
 | `skills/` | Claude Code skill that drives `zcd` |
-| `hooks/` | Plugin hook that asks for approval before destructive `zcd` commands |
+| `hooks/` | Plugin hooks: one asks for approval before destructive `zcd` commands, one says when a newer plugin version is out |
 | `bin/` | `zcd` shim: downloads and verifies the pinned release; `zcd-launcher` installs a `zcd` for the user's own terminal |
 | `templates/` | Files `zcd` renders into projects (nginx overlays and similar) |
 | `recipes/`, `examples/` | Deploy recipes and sample projects |
@@ -38,7 +38,7 @@ Linux ones) run it alone, by hand, with `gh workflow run macos.yml --ref <branch
 
 | Command | What it checks | Where it runs |
 |---|---|---|
-| `sh tests/plugin/run.sh` | Shell parts (shim `bin/zcd` on Linux and macOS, `bin/zcd-launcher`, consent hook, release pin script, e2e guard), offline with stubs | `scripts/check.sh` and CI (Linux and macOS) |
+| `sh tests/plugin/run.sh` | Shell parts (shim `bin/zcd` on Linux and macOS, `bin/zcd-launcher`, consent hook, update notice, release pin script, e2e guard), offline with stubs | `scripts/check.sh` and CI (Linux and macOS) |
 | `bash scripts/check-macos.sh` | Without a Mac: clippy for both macOS targets (cross-compiled with `cargo-zigbuild`, nothing linked or run) and the shell tests with bash 3.2 as `/bin/sh`, the sh a Mac ships (Docker) | `scripts/check.sh`; skipped loudly when `cargo-zigbuild`, zig or Docker is missing |
 | `claude plugin validate .` | The plugin and marketplace manifests, the hook and the skill | `scripts/check.sh`, when Claude Code is installed |
 | `sh tests/plugin/headless.sh` | Sends three requests through `claude -p` with a fake `zcd` and checks the commands they turn into | By hand only, not in CI |
@@ -89,16 +89,20 @@ zcd init
 
 ## Releases
 
-A version tag (`v<version>`, matching `version` in `Cargo.toml` and `.claude-plugin/plugin.json`) runs the
-dist-generated `release.yml`: Linux gnu and musl archives, macOS archives for Apple Silicon and Intel
-(built on GitHub's macOS runners), and `sha256.sum` in GitHub Releases. Afterwards `pin-shim.yml` opens a
-pull request that pins `bin/zcd` to the new release: the version and the sha256 of each archive the shim
-downloads (musl and both macOS builds). It refuses a release that lacks one of them. A pre-release tag
-(`v0.2.0-rc.1`) gets no pull request: the default branch keeps the last full release, and the pre-release
-is pinned by hand on its own branch with `.github/scripts/pin-shim.sh`.
+A version tag (`v<version>`, matching `version` in `Cargo.toml`) runs the dist-generated `release.yml`:
+Linux gnu and musl archives, macOS archives for Apple Silicon and Intel (built on GitHub's macOS runners),
+and `sha256.sum` in GitHub Releases. Afterwards `pin-shim.yml` opens a pull request that pins `bin/zcd` to
+the new release: the version and the sha256 of each archive the shim downloads (musl and both macOS builds).
+It refuses a release that lacks one of them. The same pull request raises `version` in
+`.claude-plugin/plugin.json`; do not raise it by hand. Claude Code updates a plugin only when that version
+changes, so whoever got it before the pin would keep the old zcd. The tagged commit therefore still carries
+the previous plugin version and pin: install the plugin from the default branch, not from a tag. A
+pre-release tag (`v0.2.0-rc.1`) gets no pull request: the default branch keeps the last full release, and
+the pre-release is pinned by hand on its own branch with `.github/scripts/pin-shim.sh`.
 
-`python3 scripts/check-versions.py` (in CI) checks that `Cargo.toml`, `Cargo.lock`, `plugin.json` and the
-shim agree. The shim may lag behind until the pin pull request is merged; `--exact` checks that it caught up.
+`python3 scripts/check-versions.py` (in CI) checks that `Cargo.toml` and `Cargo.lock` agree, and that
+`plugin.json` has the version the shim pins. These two may lag behind `Cargo.toml` until the pin pull request
+is merged; `--exact` checks that they caught up.
 
 > [!WARNING]
 > Do not tag with `claude plugin tag`: its `<plugin>--v<version>` tag also starts `release.yml`, and dist

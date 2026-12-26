@@ -8,15 +8,21 @@ One version is released at a time, and every place that names it must agree:
 * each workspace crate: `version.workspace = true`, or the same version;
 * Cargo.lock, for each workspace crate (a stale lock fails `cargo deny --locked` and every
   `--locked` build);
+* `ZCD_VERSION` of the shim bin/zcd: the zcd release the plugin downloads and runs;
 * `version` of .claude-plugin/plugin.json (Claude Code offers a plugin update when it changes);
-* `version` of the plugin's entry in .claude-plugin/marketplace.json, when the entry has one;
-* `ZCD_VERSION` of the shim bin/zcd: the zcd release the plugin downloads and runs.
+* `version` of the plugin's entry in .claude-plugin/marketplace.json, when the entry has one.
 
-The shim can only pin a release that exists, with the sha256 of its archives, so it moves after
-the release: the release workflow builds the tagged commit, then pin-shim.yml opens a pull
-request that pins the shim. Until that is merged, the shim pins an older version than Cargo.toml
-and this check passes with a note. A shim ahead of Cargo.toml always fails. With --exact the
-shim must match as well (run it once the pin pull request is merged).
+The shim can only pin a release that exists, with the sha256 of its archives, so it moves
+after the release: the release workflow builds the tagged commit, then pin-shim.yml opens a
+pull request that pins the shim. Until that is merged, the shim pins an older version than
+Cargo.toml and this check passes with a note. A shim ahead of Cargo.toml always fails, and so
+does one that pins a pre-release under a full version: the default branch would hand it to
+every user. With --exact the shim must match as well (run it once the pin pull request is
+merged).
+
+plugin.json always has the version the shim pins, never the one of Cargo.toml while the two
+differ: Claude Code updates a plugin only when its version changes, so whoever got the new version
+before the pin would keep the old zcd until the next release.
 
 Usage: scripts/check-versions.py [--exact] [--root DIR]
 Prints one line per problem and exits 1 when there is any.
@@ -120,6 +126,12 @@ def problems(root: Path, exact: bool) -> tuple[str | None, list[str], list[str]]
                     " (run `cargo check` to refresh the lock)"
                 )
 
+    # The version the plugin runs: the shim's pin. Without a readable one (reported below) the
+    # manifests are not compared.
+    shim_text = read("bin/zcd")
+    pins = SHIM_VERSION.findall(shim_text) if shim_text is not None else []
+    pinned = pins[0] if len(pins) == 1 else None
+
     plugin_name = None
     plugin_text = read(".claude-plugin/plugin.json")
     if plugin_text is not None:
@@ -129,10 +141,10 @@ def problems(root: Path, exact: bool) -> tuple[str | None, list[str], list[str]]
             plugin = {}
             found.append(f".claude-plugin/plugin.json: not valid JSON ({err})")
         plugin_name = plugin.get("name")
-        if plugin.get("version") != version:
+        if pinned is not None and plugin.get("version") != pinned:
             found.append(
-                f".claude-plugin/plugin.json: version {plugin.get('version')!r},"
-                f" Cargo.toml says {version}"
+                f".claude-plugin/plugin.json: version {plugin.get('version')!r}, bin/zcd pins"
+                f" {pinned} (they change together, in the pin-shim pull request)"
             )
 
     market_text = read(".claude-plugin/marketplace.json")
@@ -143,15 +155,15 @@ def problems(root: Path, exact: bool) -> tuple[str | None, list[str], list[str]]
             market = {}
             found.append(f".claude-plugin/marketplace.json: not valid JSON ({err})")
         for entry in market.get("plugins", []):
-            if entry.get("name") == plugin_name and "version" in entry and entry["version"] != version:
+            if entry.get("name") != plugin_name or "version" not in entry or pinned is None:
+                continue
+            if entry["version"] != pinned:
                 found.append(
                     f".claude-plugin/marketplace.json: plugin {plugin_name} has version"
-                    f" {entry['version']!r}, Cargo.toml says {version}"
+                    f" {entry['version']!r}, bin/zcd pins {pinned}"
                 )
 
-    shim_text = read("bin/zcd")
     if shim_text is not None:
-        pins = SHIM_VERSION.findall(shim_text)
         if len(pins) != 1:
             found.append(f'bin/zcd: expected one ZCD_VERSION="<version>" line, found {len(pins)}')
         elif SEMVER.match(pins[0]) is None:
@@ -162,6 +174,11 @@ def problems(root: Path, exact: bool) -> tuple[str | None, list[str], list[str]]
                     f"bin/zcd: pins {pins[0]}, newer than {version} of Cargo.toml"
                     " (the shim can only pin a released version)"
                 )
+            elif "-" in pins[0] and "-" not in version:
+                found.append(
+                    f"bin/zcd: pins the pre-release {pins[0]}, but Cargo.toml is at {version}"
+                    " (keep the last full release pinned until this one is out)"
+                )
             elif exact:
                 found.append(
                     f"bin/zcd: pins {pins[0]}, Cargo.toml says {version}"
@@ -169,8 +186,8 @@ def problems(root: Path, exact: bool) -> tuple[str | None, list[str], list[str]]
                 )
             else:
                 notes.append(
-                    f"bin/zcd still pins {pins[0]}: release v{version}, then merge the pull"
-                    " request pin-shim.yml opens"
+                    f"bin/zcd and plugin.json are still at {pins[0]}: release v{version}, then"
+                    " merge the pull request pin-shim.yml opens"
                 )
     return version, found, notes
 

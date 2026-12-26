@@ -111,7 +111,7 @@ jobs:
         run: python3 scripts/export-public-tree.py --check-only
       - name: every action is pinned by commit SHA
         run: python3 scripts/check-action-pins.py
-      # Cargo.toml, Cargo.lock, the plugin manifests and the shim name the same release.
+      # Cargo.toml and Cargo.lock agree; the plugin has the version its shim pins.
       - name: release versions agree
         run: python3 scripts/check-versions.py
       - name: tests of the release version check
